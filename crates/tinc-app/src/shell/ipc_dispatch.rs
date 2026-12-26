@@ -183,8 +183,8 @@ impl TincShell {
                 if !tags.is_empty() {
                     if wait.is_some() {
                         let _ = reply.send(crate::ipc::json_error(crate::i18n::tr(
-                            "批量 --tags 发送暂不支持与 --wait 同时使用，请先执行 tinc send --tags 再配合 tinc wait --tags",
-                            "Batch send with --tags cannot be combined with --wait; run `tinc send --tags` followed by `tinc wait --tags`",
+                            "--tags 不能与 --wait 同时使用，请先 send 再 wait",
+                            "--tags cannot be used with --wait; run send then wait",
                         )));
                         return;
                     }

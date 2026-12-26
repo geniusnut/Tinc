@@ -204,8 +204,8 @@ impl TincApp {
             self.show_notice_level(
                 NoticeLevel::Error,
                 tr(
-                    "未找到 tinc-pty（请先构建 tinc-pty 或设置环境变量 TINC_PTY）",
-                    "tinc-pty not found (build tinc-pty or set TINC_PTY)",
+                    "未找到 tinc-pty（可设置 TINC_PTY 指定路径）",
+                    "tinc-pty not found (set TINC_PTY to override)",
                 )
                 .to_owned(),
             );

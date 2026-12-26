@@ -156,8 +156,8 @@ fn connect_client_socket() -> Result<UnixStream, String> {
         ));
     }
     Err(crate::i18n::tr(
-        "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）",
-        "No running Tinc instance found (launch Tinc first, or run inside a Tinc terminal)",
+        "未找到运行中的 Tinc 实例，请先启动 Tinc",
+        "No running Tinc instance found; launch Tinc first",
     )
     .to_owned())
 }

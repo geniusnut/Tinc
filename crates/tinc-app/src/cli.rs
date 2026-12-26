@@ -510,8 +510,8 @@ fn cmd_send(args: &[String]) -> ExitCode {
         eprintln!(
             "{}",
             crate::i18n::tr(
-                "tinc send: --tags 暂不支持与 --wait 同时使用，请先执行 tinc send --tags ... 再执行 tinc wait --tags ...",
-                "tinc send: --tags cannot be combined with --wait; run `tinc send --tags ...` followed by `tinc wait --tags ...`",
+                "tinc send: --tags 不能与 --wait 同时使用，请先 send 再 wait",
+                "tinc send: --tags cannot be used with --wait; run send then wait",
             )
         );
         return ExitCode::FAILURE;

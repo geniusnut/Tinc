@@ -741,8 +741,8 @@ impl TincApp {
                 self.show_notice_level(
                     NoticeLevel::Warning,
                     crate::i18n::tr_fmt!(
-                        "全局快捷键注册失败（错误码 {status}），可能已被系统或其他应用占用",
-                        "Failed to register global shortcut (code {status}); it may already be in use by the system or another app"
+                        "全局快捷键注册失败（{status}），可能已被占用",
+                        "Failed to register global shortcut ({status}); may already be in use"
                     ),
                 );
             }

@@ -471,22 +471,22 @@ fn draw_pending_banner(
         ShortcutPending::Conflict { other, .. } => {
             let other_title = other.spec().title;
             std::borrow::Cow::Owned(crate::i18n::tr_fmt!(
-                "与「{other_title}」冲突，点击替换或再按一次确认",
+                "与「{other_title}」冲突，点击替换或再按确认",
                 "Conflicts with \"{other_title}\" — click Replace or press again"
             ))
         }
         ShortcutPending::Warning { reason, .. } => std::borrow::Cow::Borrowed(match reason {
             BindingWarningReason::TerminalCtrlKey => tr(
-                "可能覆盖终端控制键（如 Ctrl+C/D/Z），再按一次确认",
-                "May shadow terminal Ctrl keys (Ctrl+C/D/Z) — press again to confirm",
+                "可能覆盖终端控制键（Ctrl+C/D/Z），再按确认",
+                "May shadow terminal Ctrl keys — press again to confirm",
             ),
             BindingWarningReason::OptionAsMetaConflict => tr(
-                "与当前 Option 作为 Meta 键冲突，再按一次确认",
+                "与 Option 作 Meta 键冲突，再按确认",
                 "Conflicts with Option as Meta — press again to confirm",
             ),
             BindingWarningReason::SystemAppMenuKey => tr(
-                "与系统标准菜单快捷键重叠，再按一次确认",
-                "Overlaps with a standard system shortcut — press again to confirm",
+                "与系统菜单快捷键重叠，再按确认",
+                "Overlaps with a system shortcut — press again to confirm",
             ),
         }),
     };

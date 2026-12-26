@@ -76,15 +76,15 @@ pub(super) fn valid_team_identifier(team_identifier: &str) -> bool {
 pub(super) fn expected_team_identifier(identity: &CodeSignIdentity) -> Result<String, String> {
     if identity.adhoc {
         return Err(crate::i18n::tr(
-            "当前运行的 Tinc 使用临时签名（ad-hoc），无法建立更新信任锚，已取消自动安装",
-            "The running Tinc is ad-hoc signed; cannot establish an update trust anchor",
+            "当前应用为临时签名，无法自动更新",
+            "Current app is ad-hoc signed; cannot auto-update",
         )
         .to_owned());
     }
     if identity.identifier.as_deref() != Some(TINC_BUNDLE_IDENTIFIER) {
         return Err(crate::i18n::tr_fmt!(
-            "当前运行的 Tinc 签名标识不是 {}，无法建立更新信任锚",
-            "The running Tinc is not signed with identifier {}; cannot establish an update trust anchor";
+            "当前应用签名标识不是 {}，无法自动更新",
+            "Current app signing ID is not {}; cannot auto-update";
             TINC_BUNDLE_IDENTIFIER
         ));
     }
@@ -94,15 +94,15 @@ pub(super) fn expected_team_identifier(identity: &CodeSignIdentity) -> Result<St
         .filter(|team| valid_team_identifier(team))
     else {
         return Err(crate::i18n::tr(
-            "当前运行的 Tinc 缺少有效的签名 TeamIdentifier，无法建立更新信任锚",
-            "The running Tinc has no valid signing TeamIdentifier; cannot establish an update trust anchor",
+            "当前应用缺少有效 TeamIdentifier，无法自动更新",
+            "Current app lacks a valid TeamIdentifier; cannot auto-update",
         )
         .to_owned());
     };
     if !identity.has_apple_signature_authority() {
         return Err(crate::i18n::tr(
-            "当前运行的 Tinc 不是由 Apple 开发者证书签名，无法建立更新信任锚",
-            "The running Tinc is not signed by an Apple developer certificate; cannot establish an update trust anchor",
+            "当前应用非 Apple 开发者签名，无法自动更新",
+            "Current app lacks an Apple developer signature; cannot auto-update",
         )
         .to_owned());
     }
@@ -157,8 +157,8 @@ pub(super) fn verify_downloaded_app_identity(
     }
     if !identity.has_developer_id_authority() {
         return Err(crate::i18n::tr(
-            "更新包不是 Developer ID Application 签名，已拒绝安装",
-            "Update package is not signed with a Developer ID Application certificate; installation rejected",
+            "更新包非 Developer ID 签名，已拒绝安装",
+            "Update lacks Developer ID signature; rejected",
         )
         .to_owned());
     }
@@ -181,8 +181,8 @@ fn read_codesign_identity(app: &Path) -> Result<CodeSignIdentity, String> {
     combined.push_str(&String::from_utf8_lossy(&output.stdout));
     if !output.status.success() {
         return Err(crate::i18n::tr_fmt!(
-            "无法读取 {} 的签名身份（codesign 退出状态 {}）：{}",
-            "Failed to read signing identity of {} (codesign exited with {}): {}";
+            "读取 {} 签名失败（{}）：{}",
+            "Failed to read signature of {} ({}): {}";
             app.display(),
             output.status,
             combined.trim()
@@ -314,8 +314,8 @@ pub(super) fn validate_bundle_symlinks(bundle_root: &Path, mount_root: &Path) ->
     })?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(crate::i18n::tr(
-            "更新包中的 Tinc.app 不是真实目录（疑似符号链接），已拒绝安装",
-            "Tinc.app in the update image is not a real directory (symlink suspected); installation rejected",
+            "更新包中的 Tinc.app 目录异常，已拒绝安装",
+            "Invalid Tinc.app bundle in update; rejected",
         )
         .to_owned());
     }

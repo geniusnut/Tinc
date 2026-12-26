@@ -232,8 +232,8 @@ fn merge_json_hooks(
             if let Some(winc_config::Json::Object(obj)) = winc_config::Json::parse(&existing) {
                 if obj.iter().any(|(k, _)| k == "hooks") {
                     return Ok(crate::i18n::tr_fmt!(
-                        "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
-                        "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}";
+                        "已写入桥接脚本：{}；{} 已有 hooks，请手动合并：\n\n{snippet}",
+                        "Wrote {}; merge hooks manually into {}:\n\n{snippet}";
                         script_path.display(),
                         settings_path.display()
                     ));
@@ -312,8 +312,8 @@ fn merge_codex_toml(
             });
             if has_notify {
                 return Ok(crate::i18n::tr_fmt!(
-                    "已写入桥接脚本：{}。检测到 {} 已有 notify 配置，为避免覆盖请手动合并：\n\n{snippet}",
-                    "Wrote bridge script: {}. Existing notify config detected in {}; please merge manually:\n\n{snippet}";
+                    "已写入桥接脚本：{}；{} 已有 notify，请手动合并：\n\n{snippet}",
+                    "Wrote {}; merge notify manually into {}:\n\n{snippet}";
                     script_path.display(),
                     config_path.display()
                 ));

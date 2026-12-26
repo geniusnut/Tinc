@@ -1139,7 +1139,7 @@ impl TincApp {
             [] => {
                 self.show_notice_level(
                     NoticeLevel::Info,
-                    tr("未检测到其他运行中的 Agent 窗格：请先在另一标签或窗格启动 Claude / Antigravity / Codex 等 CLI Agent", "No other running Agent pane detected: start a CLI Agent (Claude / Antigravity / Codex) in another tab or pane first")
+                    tr("未检测到其他运行中的 Agent 窗格", "No other running Agent pane found")
                         .to_owned(),
                 );
             }
