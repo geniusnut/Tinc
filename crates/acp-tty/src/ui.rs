@@ -19,7 +19,7 @@ use super::osc::{
     sanitize_multiline, sanitize_title, terminal_cols, truncate_display_width,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamMode {
     None,
     Thought,
@@ -78,6 +78,43 @@ impl OutputState {
             let _ = stdout.write_all(b"\n");
             self.need_newline = false;
         }
+    }
+
+    /// 流式输出思考片段（`agent_thought_chunk`）：仅在进入思考段时输出前缀，连续片段同行拼接。
+    fn write_thought_chunk(
+        &mut self,
+        stdout: &mut impl Write,
+        is_tty: bool,
+        raw_text: &str,
+    ) -> bool {
+        let text = sanitize_multiline(raw_text);
+        if text.is_empty() {
+            return false;
+        }
+        if self.stream_mode != StreamMode::Thought {
+            let trimmed_start = text.trim_start_matches('\n');
+            if trimmed_start.trim().is_empty() {
+                return false;
+            }
+            self.begin_block_line(stdout, is_tty);
+            if is_tty {
+                let _ = write!(stdout, "\x1b[2m◌ {trimmed_start}\x1b[0m");
+            } else {
+                let _ = write!(stdout, "[thought] {trimmed_start}");
+            }
+            self.need_newline = !trimmed_start.ends_with('\n');
+            self.stream_mode = StreamMode::Thought;
+        } else {
+            self.suspend_busy_draft(stdout);
+            if is_tty {
+                let _ = write!(stdout, "\x1b[2m{text}\x1b[0m");
+            } else {
+                let _ = stdout.write_all(text.as_bytes());
+            }
+            self.need_newline = !text.ends_with('\n');
+        }
+        self.resume_busy_draft(stdout, is_tty);
+        true
     }
 
     /// 闭合当前整轮对话的 `OSC 133` 可折叠区块（保留尚未发送的 `busy_draft`，避免紧接着执行排队追问时丢失草稿显示）。
@@ -611,17 +648,8 @@ impl TerminalUI {
                     .and_then(|c| c.get("text"))
                     .and_then(Json::as_str)
                     .unwrap_or("");
-                let snip = preview_text(text, 160);
-                if !snip.is_empty() {
-                    st.begin_block_line(&mut stdout, self.is_tty);
-                    if self.is_tty {
-                        let _ = writeln!(stdout, "\x1b[2m◌ {snip}\x1b[0m");
-                    } else {
-                        let _ = writeln!(stdout, "[thought] {snip}");
-                    }
-                    st.resume_busy_draft(&mut stdout, self.is_tty);
+                if st.write_thought_chunk(&mut stdout, self.is_tty, text) {
                     let _ = stdout.flush();
-                    st.stream_mode = StreamMode::Thought;
                 }
             }
             "tool_call" => {
@@ -1327,5 +1355,56 @@ mod tests {
         // Shutdown sentinel `None` is preserved
         assert!(matches!(q.pop_timeout(Duration::from_millis(10)), Some(None)));
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn thought_chunks_stream_inline_without_per_chunk_newlines() {
+        let new_state = || OutputState {
+            stream_mode: StreamMode::None,
+            need_newline: false,
+            tool_started_at: None,
+            osc133_turn_open: false,
+            busy_draft: None,
+            busy_draft_shown: false,
+            md: crate::md_render::StreamAnsiRenderer::default(),
+        };
+
+        // TTY 模式：跳过开头空白/换行，连续片段同行拼接且仅首次输出 `◌ ` 前缀，保留模型换行
+        let mut st = new_state();
+        let mut buf = Vec::new();
+        assert!(!st.write_thought_chunk(&mut buf, true, "\n  \n"));
+        assert!(buf.is_empty());
+        assert_eq!(st.stream_mode, StreamMode::None);
+
+        assert!(st.write_thought_chunk(&mut buf, true, "\nLet's "));
+        assert!(st.write_thought_chunk(&mut buf, true, "check "));
+        assert!(st.write_thought_chunk(&mut buf, true, "this.\n"));
+        assert!(!st.need_newline);
+        assert!(st.write_thought_chunk(&mut buf, true, "Next line"));
+        assert!(st.need_newline);
+        assert_eq!(
+            String::from_utf8(buf).expect("utf8"),
+            "\x1b[2m◌ Let's \x1b[0m\x1b[2mcheck \x1b[0m\x1b[2mthis.\n\x1b[0m\x1b[2mNext line\x1b[0m"
+        );
+
+        // 切换到块输出时自动补齐换行，下一段思考重新输出前缀
+        let mut next = Vec::new();
+        st.begin_block_line(&mut next, true);
+        st.stream_mode = StreamMode::None;
+        assert!(st.write_thought_chunk(&mut next, true, "Second turn"));
+        assert_eq!(
+            String::from_utf8(next).expect("utf8"),
+            "\n\x1b[2m◌ Second turn\x1b[0m"
+        );
+
+        // 非 TTY 模式：使用 `[thought] ` 前缀，同样同行流式拼接
+        let mut plain_st = new_state();
+        let mut plain = Vec::new();
+        assert!(plain_st.write_thought_chunk(&mut plain, false, "Step 1: "));
+        assert!(plain_st.write_thought_chunk(&mut plain, false, "inspect"));
+        assert_eq!(
+            String::from_utf8(plain).expect("utf8"),
+            "[thought] Step 1: inspect"
+        );
     }
 }
