@@ -1083,6 +1083,31 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         }
         None
     };
+    // 标题里的 `provider/model`、`claude-sonnet`、路径名不能当作 Agent 身份；
+    // 只接受两侧是词边界、且不紧邻 `-` / `/` / 反斜杠 / `.` 的名称。
+    let match_title = |text: &str| -> Option<&'static str> {
+        // TUI 标题常用 `<Agent> · <folder> · <model> · <state>`；只有第一段代表 Agent，
+        // 后面的文件夹与模型显示名（如 Killi 的 `DeepSeek V4.1 Flash`）不能作为身份依据。
+        let text = text.split('·').next().unwrap_or(text);
+        let is_boundary = |byte: Option<u8>| {
+            byte.is_none_or(|b| {
+                !b.is_ascii_alphanumeric() && !matches!(b, b'-' | b'/' | b'\\' | b'.')
+            })
+        };
+        let haystack = text.as_bytes();
+        for &agent in AGENTS {
+            let needle = agent.as_bytes();
+            for (start, window) in haystack.windows(needle.len()).enumerate() {
+                if window.eq_ignore_ascii_case(needle)
+                    && is_boundary(start.checked_sub(1).map(|i| haystack[i]))
+                    && is_boundary(haystack.get(start + needle.len()).copied())
+                {
+                    return Some(agent);
+                }
+            }
+        }
+        None
+    };
     if let Some(hit) = match_text(&tab.process)
         .or_else(|| active_block_command_name(tab).and_then(match_text))
     {
@@ -1091,7 +1116,8 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
     if !allow_title_fallback(tab) {
         return None;
     }
-    match_text(&tab.title)
+    detect_agent_from_screen(tab)
+        .or_else(|| match_title(&tab.title))
         .or_else(|| {
             let trimmed = tab.title.trim_start();
             trimmed
@@ -1102,7 +1128,6 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
                 })
                 .map(|_| "pi")
         })
-        .or_else(|| detect_agent_from_screen(tab))
 }
 
 /// 按用户自定义 Agent 的 `probe_binary_name()` 匹配前台进程名、OSC 133 运行中命令或窗口标题（词边界匹配，避免子串误判），
@@ -1679,5 +1704,77 @@ mod tests {
         tab.process = "acp-tty".to_owned();
         tab.title = "dsh · Tinc".to_owned();
         assert_eq!(super::detect_agent_name(&tab), Some("dsh"));
+    }
+
+    #[test]
+    fn remote_agent_title_model_names_do_not_look_like_deepseek() {
+        use crate::app::terminal::TermTab;
+        use winc_pty::protocol::{Block, Size};
+
+        let new_remote_tab = || {
+            let mut tab = TermTab::new(
+                1,
+                Size {
+                    cols: 80,
+                    rows: 24,
+                    width: 0,
+                    height: 0,
+                },
+            );
+            tab.process = "ssh".to_owned();
+            tab.remote_target = Some(winc_backend::Target::new("prod"));
+            tab.blocks.push(Block {
+                id: 1,
+                prompt: 0,
+                command: 0,
+                output: Some(1),
+                end: None,
+                exit: None,
+                duration: None,
+                text: "ssh prod".to_owned(),
+                cwd: Vec::new(),
+            });
+            tab
+        };
+
+        let mut tab = new_remote_tab();
+        // Real Killi title shape: <agent> · <folder> · <model display name> · <state>.
+        for title in [
+            "killi · Tinc · DeepSeek V4.1 Flash · working",
+            "killi · Tinc · DeepSeek-V4.1-Flash · working",
+            "killi · deepseek/deepseek-chat",
+        ] {
+            tab.title = title.to_owned();
+            assert_eq!(super::detect_agent_name(&tab), None);
+        }
+        tab.title = "killi · Tinc · DeepSeek V4.1 Flash · working".to_owned();
+
+        let custom = [super::super::settings::prefs::CustomAgentConfig {
+            name: "Killi".to_owned(),
+            command: "killi".to_owned(),
+            inline_args: String::new(),
+            continue_args: String::new(),
+        }];
+        assert_eq!(
+            super::pane_agent_name_with_custom(&tab, &custom),
+            Some("Killi")
+        );
+
+        // Screen fingerprints outrank a title that only happens to mention a model.
+        tab.rows[0].text = "OpenCode v0.15.0".to_owned();
+        assert_eq!(super::detect_agent_name(&tab), Some("opencode"));
+
+        // A real DSH window title may also mention a model; it must still resolve to dsh.
+        tab.rows[0].text.clear();
+        tab.title = "dsh · Tinc · DeepSeek V4.1 Flash · working".to_owned();
+        assert_eq!(super::detect_agent_name(&tab), Some("dsh"));
+
+        // Local panes launched through a generic runner use the same title fallback; the guard applies there too.
+        let mut local = new_remote_tab();
+        local.remote_target = None;
+        local.blocks.clear();
+        local.process = "node".to_owned();
+        local.title = "killi · Tinc · DeepSeek V4.1 Flash · working".to_owned();
+        assert_eq!(super::detect_agent_name(&local), None);
     }
 }
