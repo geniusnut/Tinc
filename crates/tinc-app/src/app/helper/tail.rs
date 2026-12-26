@@ -193,6 +193,10 @@ impl TincApp {
             std::mem::take(&mut pane.credit_due)
         };
         self.note_manual_pane_input(pane_id, submitted);
+        self.tabs_state
+            .agent_panel
+            .inline_agent
+            .mark_prompt_user_typed(pane_id);
         let mut rest = bytes.len() as u64;
         for chunk in bytes.chunks(INPUT_CHUNK) {
             rest -= chunk.len() as u64;

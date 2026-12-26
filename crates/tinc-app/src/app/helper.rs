@@ -1033,6 +1033,7 @@ impl TincApp {
                 if active {
                     self.fetch_missing_history_for(id);
                 }
+                self.sync_prompt_idle_col(id);
                 self.notify_ipc_waiters(id, WaitEvent::Frame);
                 active
             }
@@ -1378,6 +1379,7 @@ impl TincApp {
                 if notify_attention {
                     self.request_attention();
                 }
+                self.sync_prompt_idle_col(id);
                 self.notify_ipc_waiters(id, WaitEvent::Blocks);
                 is_active || unseen_changed || restored || folded
             }

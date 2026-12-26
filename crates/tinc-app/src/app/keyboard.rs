@@ -1318,6 +1318,14 @@ impl TincApp {
             }
             Focus::AgentPanel | Focus::ShortcutRecord => {}
             Focus::InlineAgent => {
+                if self
+                    .tabs_state
+                    .agent_panel
+                    .inline_agent
+                    .consume_duplicate_question_ime(text)
+                {
+                    return;
+                }
                 let empty = self
                     .tabs_state.agent_panel.inline_agent
                     .active
@@ -1335,6 +1343,14 @@ impl TincApp {
             }
             Focus::Terminal => {
                 if !self.settings.open {
+                    if self
+                        .tabs_state
+                        .agent_panel
+                        .inline_agent
+                        .consume_duplicate_question_ime(text)
+                    {
+                        return;
+                    }
                     if super::inline_agent::is_inline_agent_trigger_text(text)
                         && self.can_trigger_inline_agent()
                     {
@@ -1419,8 +1435,16 @@ impl TincApp {
             && super::inline_agent::is_question_key_event(event)
         {
             self.escape_inline_agent_with_question();
+            self.tabs_state
+                .agent_panel
+                .inline_agent
+                .note_question_key_handled();
             return;
         }
+        self.tabs_state
+            .agent_panel
+            .inline_agent
+            .clear_question_key_guard();
         // `Tab` 循环切换目标 Agent。
         if event.logical_key == Key::Named(NamedKey::Tab)
             && !m.control_key()

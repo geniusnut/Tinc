@@ -82,6 +82,16 @@ impl InlineAgentPrompt {
     }
 }
 
+/// 记录窗格在某个 OSC 133 空提示符上首次稳定渲染时的光标列（避免未知 Shell 主题无法匹配行尾字符）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PromptIdleCol {
+    pub pane_id: u16,
+    pub block_id: u32,
+    pub abs_line: u64,
+    pub col: u16,
+    pub user_typed: bool,
+}
+
 /// 窗口级行内 `?` Agent 状态容器（整体装箱挂载于 `TincApp`，仅占 8 字节）。
 #[derive(Default)]
 pub(crate) struct InlineAgentState {
@@ -95,11 +105,15 @@ pub(crate) struct InlineAgentState {
     pub pane_agents: Vec<(u16, InlineAgentTarget)>,
     /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, target, cwd)`，用于同窗格同目录自动续接对话。
     pub pane_sessions: Vec<(u16, InlineAgentTarget, Vec<u8>)>,
+    /// 每个窗格最近一个 OSC 133 空提示符的空闲光标列记录。
+    pub prompt_idle_cols: Vec<PromptIdleCol>,
     /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
     /// 避免截获 `Esc -> ?` Vi 反向搜索历史；回到插入态或提交/中止命令时自动清除）。
     pub vi_esc_panes: Vec<u16>,
     /// 窗口最近一次获得系统焦点的时间戳，用于识别「点击终端激活窗口」时不误收起/失焦行内输入框。
     pub last_window_focus_at: Option<std::time::Instant>,
+    /// 最近一次由键盘事件直接处理 `?` / `？` 的时刻（唤起或 `??` 逃逸），用于抑制同一次物理按键随后产生的重复 `Ime::Commit`。
+    pub last_question_key_at: Option<std::time::Instant>,
 }
 
 /// 终端按键对 Shell Vi 模式 `Esc` 抑制态的状态转移动作。
@@ -197,6 +211,97 @@ impl InlineAgentState {
     /// 清除指定窗格记录的快捷指令续接上下文。
     pub(crate) fn clear_pane_session(&mut self, pane_id: u16) {
         self.pane_sessions.retain(|(id, _, _)| *id != pane_id);
+    }
+
+    /// 记录或刷新指定窗格在当前 OSC 133 空提示符上的光标列；用户已开始输入后不再随异步重绘前移。
+    pub(crate) fn record_prompt_idle_col(
+        &mut self,
+        pane_id: u16,
+        block_id: u32,
+        abs_line: u64,
+        col: u16,
+    ) {
+        if let Some(entry) = self
+            .prompt_idle_cols
+            .iter_mut()
+            .find(|e| e.pane_id == pane_id)
+        {
+            if entry.block_id == block_id && entry.abs_line == abs_line {
+                if !entry.user_typed {
+                    entry.col = col;
+                }
+            } else {
+                *entry = PromptIdleCol {
+                    pane_id,
+                    block_id,
+                    abs_line,
+                    col,
+                    user_typed: false,
+                };
+            }
+        } else {
+            self.prompt_idle_cols.push(PromptIdleCol {
+                pane_id,
+                block_id,
+                abs_line,
+                col,
+                user_typed: false,
+            });
+        }
+    }
+
+    /// 标记指定窗格当前提示符已有用户输入，冻结已记录的空闲列避免后续回显覆盖。
+    pub(crate) fn mark_prompt_user_typed(&mut self, pane_id: u16) {
+        if let Some(entry) = self
+            .prompt_idle_cols
+            .iter_mut()
+            .find(|e| e.pane_id == pane_id)
+        {
+            entry.user_typed = true;
+        }
+    }
+
+    /// 判断指定窗格当前是否恰好停留在已记录的 OSC 133 空提示符空闲列上。
+    pub(crate) fn is_at_osc133_idle_col(
+        &self,
+        pane_id: u16,
+        block_id: u32,
+        abs_line: u64,
+        col: u16,
+    ) -> bool {
+        self.prompt_idle_cols.iter().any(|e| {
+            e.pane_id == pane_id
+                && e.block_id == block_id
+                && e.abs_line == abs_line
+                && e.col == col
+        })
+    }
+
+    /// 清除指定窗格的 OSC 133 空提示符空闲列记录。
+    pub(crate) fn clear_prompt_idle_col(&mut self, pane_id: u16) {
+        self.prompt_idle_cols.retain(|e| e.pane_id != pane_id);
+    }
+
+    /// 记录最近一次由键盘事件处理 `?` / `？` 的时刻，用于一次性抑制随后紧邻到达的重复 `Ime::Commit`。
+    #[inline]
+    pub(crate) fn note_question_key_handled(&mut self) {
+        self.last_question_key_at = Some(std::time::Instant::now());
+    }
+
+    /// 清空重复 `?` IME 抑制守卫。
+    #[inline]
+    pub(crate) fn clear_question_key_guard(&mut self) {
+        self.last_question_key_at = None;
+    }
+
+    /// 消费并判断是否应忽略紧跟在 `?` 键盘事件之后的重复 `Ime::Commit`（60ms 窗口内仅抑制一次）。
+    #[inline]
+    pub(crate) fn consume_duplicate_question_ime(&mut self, text: &str) -> bool {
+        let Some(at) = self.last_question_key_at.take() else {
+            return false;
+        };
+        at.elapsed() < std::time::Duration::from_millis(60)
+            && is_inline_agent_trigger_text(text)
     }
 
     /// 按终端按键分类结果更新指定窗格的 Vi `Esc` 抑制态；替代屏幕下不置位也不改写。
@@ -394,6 +499,29 @@ fn split_line_at_col(line: &str, cursor_col: usize) -> (&str, &str, usize) {
     (line, "", col)
 }
 
+/// 判断切分后的光标右侧文本是否紧邻非空白命令文本（排除与光标间隔 ≥2 个空格的右侧 `RPROMPT`）。
+#[inline]
+fn after_has_adjacent_command(after: &str) -> bool {
+    !after.trim().is_empty() && !after.starts_with("  ")
+}
+
+/// 判断光标右侧是否紧邻非空白命令文本（排除与光标间隔 ≥2 个空格的右侧 `RPROMPT`）。
+fn has_adjacent_command_after_cursor(line_text: &str, cursor_col: usize) -> bool {
+    after_has_adjacent_command(split_line_at_col(line_text, cursor_col).1)
+}
+
+/// 若窗格当前光标落在尚未回车、无输出的最新 OSC 133 提示符块上，返回该块引用。
+fn current_osc133_idle_block(
+    tab: &TermTab,
+    cursor_abs_line: u64,
+) -> Option<&winc_pty::protocol::Block> {
+    tab.blocks.last().filter(|b| {
+        (b.prompt == cursor_abs_line || b.command == cursor_abs_line)
+            && b.output.is_none()
+            && b.end.is_none()
+    })
+}
+
 /// 判断光标所在行是否处于「空命令行提示符」态，确保在普通命令中间输入 `?`（如 `echo foo?`）绝不误触发。
 ///
 /// 兼容带右侧提示符（`RPROMPT`，如时间/Git 分支）的 Shell：右侧提示符与光标之间至少间隔 2 个空格，
@@ -405,7 +533,7 @@ pub(crate) fn is_empty_prompt_line(
 ) -> bool {
     let (before, after, before_cols) = split_line_at_col(line_text, cursor_col);
     // 光标右侧紧邻非空白字符（排除与光标隔开 ≥2 个空格的右侧 `RPROMPT`），说明正在行中编辑命令，绝不触发。
-    if !after.trim().is_empty() && !after.starts_with("  ") {
+    if after_has_adjacent_command(after) {
         return false;
     }
     let trimmed_before = before.trim_end();
@@ -418,8 +546,9 @@ pub(crate) fn is_empty_prompt_line(
         return true;
     };
     match last_ch {
-        // 常见现代 Shell 提示符专属符号（Starship / Oh-My-Zsh / Pure / Powerlevel10k / Fish 等）
-        '❯' | '➜' | 'λ' | '›' | '»' | '▸' | '▶' | '→' => has_trailing_space || has_osc133_prompt,
+        // 常见现代 Shell / Powerline / Nerd Font / Oh-My-Zsh 提示符专属符号
+        '❯' | '➜' | 'λ' | '›' | '»' | '▸' | '▶' | '→' | '' | '' | '' | '' | '' | '' | '⟩'
+        | '➔' | '➤' | '✗' | '✘' | '✔' | '✓' | '⚡' => has_trailing_space || has_osc133_prompt,
         // 经典 POSIX Shell 提示符结尾符号（$ / % / #）：要求后面有空格，避免 `echo $` 误判
         '$' | '%' | '#' => has_trailing_space,
         // `>` 仅在紧贴路径/前缀（非重定向 `cmd > `）时视为提示符（如 `PS C:\> ` 或 `~> `）
@@ -752,6 +881,24 @@ impl TincApp {
             .is_some()
     }
 
+    /// 若当前光标处于未运行、无输出的 OSC 133 空提示符行上，记录/刷新其空闲光标列。
+    pub(super) fn sync_prompt_idle_col(&mut self, pane_id: u16) {
+        let found = self.pane_by_id(pane_id).and_then(|tab| {
+            if tab.modes.has(Modes::ALT_SCREEN) {
+                return None;
+            }
+            let abs_line = tab.history.1 + u64::from(tab.cursor.row);
+            let block = current_osc133_idle_block(tab, abs_line)?;
+            Some((block.id, abs_line, tab.cursor.col))
+        });
+        if let Some((block_id, abs_line, col)) = found {
+            self.tabs_state
+                .agent_panel
+                .inline_agent
+                .record_prompt_idle_col(pane_id, block_id, abs_line, col);
+        }
+    }
+
     /// 判断当前终端状态是否满足呼出行内 `?` / `？` Agent 快捷指令的全部守卫条件。
     pub(crate) fn can_trigger_inline_agent(&self) -> bool {
         let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
@@ -760,21 +907,22 @@ impl TincApp {
         let (tab_alive, alt_screen, command_running, is_active_agent_pane) =
             self.active_pane_inline_agent_flags(tab);
         let cursor_abs_line = tab.history.1 + u64::from(tab.cursor.row);
-        let has_osc133_prompt = tab.blocks.last().is_some_and(|b| {
-            (b.prompt == cursor_abs_line || b.command == cursor_abs_line)
-                && b.output.is_none()
-                && !b.running()
-        });
+        let osc133_block = current_osc133_idle_block(tab, cursor_abs_line);
+        let has_osc133_prompt = osc133_block.is_some();
         let line_text = tab
             .rows
             .get(usize::from(tab.cursor.row))
             .map(|l| winc_pty::strip_ansi(l.trimmed()))
             .unwrap_or_default();
-        let on_empty_prompt = is_empty_prompt_line(
-            &line_text,
-            usize::from(tab.cursor.col),
-            has_osc133_prompt,
-        );
+        let cursor_col = usize::from(tab.cursor.col);
+        let at_osc133_idle_col = osc133_block.is_some_and(|b| {
+            self.tabs_state
+                .agent_panel
+                .inline_agent
+                .is_at_osc133_idle_col(tab.id, b.id, cursor_abs_line, tab.cursor.col)
+        }) && !has_adjacent_command_after_cursor(&line_text, cursor_col);
+        let on_empty_prompt =
+            at_osc133_idle_col || is_empty_prompt_line(&line_text, cursor_col, has_osc133_prompt);
         let has_custom_shortcut = self.has_custom_inline_agent_shortcut();
         let vi_esc_suppressed = self.tabs_state.agent_panel.inline_agent.is_vi_esc_suppressed(tab.id);
         should_trigger_inline_agent(
@@ -1001,6 +1149,17 @@ impl TincApp {
         }
     }
 
+    /// 通过 `?` / `？` 按键直接唤起行内 Agent 快捷指令，并记录唤起时间以抑制随后的重复 IME 提交。
+    pub(crate) fn open_inline_agent_from_key(&mut self) {
+        self.open_inline_agent();
+        if self.tabs_state.agent_panel.inline_agent.active.is_some() {
+            self.tabs_state
+                .agent_panel
+                .inline_agent
+                .note_question_key_handled();
+        }
+    }
+
     /// 在当前活动窗格的光标处打开行内 `?` / `？` Agent 快捷指令输入框；
     /// 若该窗格此前有未提交的非空草稿，则直接恢复该草稿。
     pub(crate) fn open_inline_agent(&mut self) {
@@ -1087,6 +1246,7 @@ impl TincApp {
 
     /// 显式取消并清空当前活动窗格的行内 Agent 快捷指令输入框，恢复终端焦点。
     pub(crate) fn cancel_inline_agent(&mut self) {
+        self.tabs_state.agent_panel.inline_agent.clear_question_key_guard();
         let active_pane = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id);
         let removed_active = self.tabs_state.agent_panel.inline_agent.active.take();
         if let Some(pane_id) = removed_active.as_ref().map(|p| p.pane_id).or(active_pane) {
@@ -1204,6 +1364,7 @@ impl TincApp {
         self.tabs_state.agent_panel.inline_agent.clear_vi_esc(pane_id);
         self.tabs_state.agent_panel.inline_agent.clear_pane_agent(pane_id);
         self.tabs_state.agent_panel.inline_agent.clear_pane_session(pane_id);
+        self.tabs_state.agent_panel.inline_agent.clear_prompt_idle_col(pane_id);
         self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
             .tabs_state.agent_panel.inline_agent
@@ -1225,6 +1386,8 @@ impl TincApp {
         self.tabs_state.agent_panel.inline_agent.vi_esc_panes.clear();
         self.tabs_state.agent_panel.inline_agent.pane_agents.clear();
         self.tabs_state.agent_panel.inline_agent.pane_sessions.clear();
+        self.tabs_state.agent_panel.inline_agent.prompt_idle_cols.clear();
+        self.tabs_state.agent_panel.inline_agent.clear_question_key_guard();
         self.tabs_state.agent_panel.inline_agent.stashed.clear();
         if self.tabs_state.agent_panel.inline_agent.active.take().is_some() {
             self.ime.field_preedit.clear();

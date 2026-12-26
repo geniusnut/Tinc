@@ -399,7 +399,7 @@ impl TincApp {
             && super::inline_agent::is_question_key_event(event)
             && self.can_trigger_inline_agent()
         {
-            self.open_inline_agent();
+            self.open_inline_agent_from_key();
             return;
         }
         // Shell Vi 模式空提示符 `Esc` 状态分类（仅终端焦点、无弹窗且非 IME 组字态时跟踪，不阻断按键透传 PTY）。

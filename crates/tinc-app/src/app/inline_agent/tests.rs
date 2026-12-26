@@ -326,8 +326,64 @@ fn empty_prompt_line_detects_prompts_and_rejects_mid_command_bang() {
     assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo > ", 25, false));
     // `echo $` 末尾无空格不应被误判为提示符
     assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo $", 24, false));
+    // Powerline / Nerd Font / Oh-My-Zsh 常见结尾符号兼容
+    assert!(is_empty_prompt_line("➜  Tinc git:(main) ✗ ", 21, false));
+    assert!(is_empty_prompt_line("ubuntu@box ~/Tinc  ", 20, false));
+
     // 光标退回提示符后但右侧已有命令文本，不触发
     assert!(!is_empty_prompt_line("user@mac ~/Tinc % ls -la", 18, true));
+}
+
+#[test]
+fn prompt_idle_col_tracks_async_redraw_and_freezes_on_input() {
+    let mut state = InlineAgentState::default();
+    let pane_id = 3u16;
+
+    // 首次提示符渲染，记录空闲列 6
+    state.record_prompt_idle_col(pane_id, 10, 42, 6);
+    assert!(state.is_at_osc133_idle_col(pane_id, 10, 42, 6));
+
+    // 用户尚未输入时，异步提示符重绘（如 git 分支就绪）可更新空闲列
+    state.record_prompt_idle_col(pane_id, 10, 42, 20);
+    assert!(!state.is_at_osc133_idle_col(pane_id, 10, 42, 6));
+    assert!(state.is_at_osc133_idle_col(pane_id, 10, 42, 20));
+
+    // 用户开始输入后冻结，回显推进的光标列不得覆盖空闲列
+    state.mark_prompt_user_typed(pane_id);
+    state.record_prompt_idle_col(pane_id, 10, 42, 21);
+    assert!(state.is_at_osc133_idle_col(pane_id, 10, 42, 20));
+    assert!(!state.is_at_osc133_idle_col(pane_id, 10, 42, 21));
+
+    // 切换到新提示符块时自动重置并重新允许更新
+    state.record_prompt_idle_col(pane_id, 11, 45, 5);
+    assert!(!state.is_at_osc133_idle_col(pane_id, 10, 42, 20));
+    assert!(state.is_at_osc133_idle_col(pane_id, 11, 45, 5));
+    state.record_prompt_idle_col(pane_id, 11, 45, 12);
+    assert!(state.is_at_osc133_idle_col(pane_id, 11, 45, 12));
+
+    // 清除窗格记录
+    state.clear_prompt_idle_col(pane_id);
+    assert!(!state.is_at_osc133_idle_col(pane_id, 11, 45, 12));
+}
+
+#[test]
+fn duplicate_question_ime_guard_suppresses_once_and_clears_on_other_text() {
+    let mut state = InlineAgentState::default();
+
+    // 记录后首次 "?" 被抑制且消费守卫，紧随的二次 "?" 不再被抑制
+    state.note_question_key_handled();
+    assert!(state.consume_duplicate_question_ime("?"));
+    assert!(!state.consume_duplicate_question_ime("?"));
+
+    // 全角 "？" 同样在窗口内被抑制一次
+    state.note_question_key_handled();
+    assert!(state.consume_duplicate_question_ime("？"));
+    assert!(!state.consume_duplicate_question_ime("？"));
+
+    // 非问号文本返回 false 且同时清空守卫
+    state.note_question_key_handled();
+    assert!(!state.consume_duplicate_question_ime("a"));
+    assert!(!state.consume_duplicate_question_ime("?"));
 }
 
 #[test]
