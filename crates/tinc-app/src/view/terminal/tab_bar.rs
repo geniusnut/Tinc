@@ -117,7 +117,10 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             rect: connect,
             clip: header,
             hit: HeaderHit::ConnectMenu,
-            loading: app.runtime_caches.probes.pending_connect_menu.is_some(),
+            loading: matches!(
+                app.runtime_caches.probes.pending_connect_menu,
+                Some(crate::app::ui_state::PendingConnectPopup::Header(_))
+            ),
             active: false,
         },
         &mut hits,

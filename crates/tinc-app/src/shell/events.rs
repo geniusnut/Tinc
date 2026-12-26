@@ -159,6 +159,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             #[cfg(target_os = "macos")]
             {
                 let proxy = self.proxy.clone();
+                crate::macos::set_recent_ssh_targets(self.shared_state.recent_ssh_targets.clone());
                 crate::macos::install_menus(Arc::clone(&self.shortcuts), move |cmd| {
                     let _ = proxy.send_event(TincEvent::MenuCommand(cmd));
                 });

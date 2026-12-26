@@ -70,6 +70,7 @@ use ipc_ops::effective_status;
 pub(crate) mod layout;
 use layout::{PaneDir, SplitAxis, SplitDivider, TabLayout};
 mod menu_ops;
+pub(crate) use menu_ops::build_remote_terminal_submenus;
 mod mouse;
 pub(crate) mod output;
 pub(crate) mod palette;

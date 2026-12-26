@@ -1339,9 +1339,11 @@ impl TincApp {
                 let mut notify_attention = false;
                 let mut unseen_changed = false;
                 let mut was_busy = false;
+                let mut started_ssh_target: Option<String> = None;
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     was_busy = !ipc_ops::is_idle_shell_prompt(tab);
                     let prev_last = tab.blocks.last().map(|b| (b.id, b.exit));
+                    let prev_running_id = tab.blocks.last().filter(|b| b.running()).map(|b| b.id);
                     let new_last_id = blocks.last().map(|b| b.id);
                     let new_done = blocks.last().and_then(|b| {
                         let exit = b.exit?;
@@ -1352,6 +1354,13 @@ impl TincApp {
                         long_or_failed.then_some(exit != 0)
                     });
                     tab.set_blocks(blocks);
+                    if let Some(b) = tab.blocks.last()
+                        && b.running()
+                        && Some(b.id) != prev_running_id
+                    {
+                        started_ssh_target =
+                            ssh_config::extract_interactive_ssh_target(&b.text);
+                    }
                     if new_last_id != prev_last.map(|(bid, _)| bid)
                         && tab.status.as_ref().is_some_and(|s| {
                             matches!(s.state, StatusState::Error | StatusState::Done)
@@ -1378,6 +1387,9 @@ impl TincApp {
                 let restored = self.restore_pane_after_command_exit(id, was_busy);
                 if notify_attention {
                     self.request_attention();
+                }
+                if let Some(target) = started_ssh_target {
+                    self.record_recent_ssh(&target);
                 }
                 self.sync_prompt_idle_col(id);
                 self.notify_ipc_waiters(id, WaitEvent::Blocks);

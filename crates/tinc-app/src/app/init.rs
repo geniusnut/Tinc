@@ -27,6 +27,7 @@ impl TincApp {
         let state::SharedUiState {
             search_history,
             recent_remotes,
+            recent_ssh_targets,
         } = shared_state;
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
@@ -95,6 +96,7 @@ impl TincApp {
         let initial_shared_history = state::SharedUiState {
             search_history: search_history.clone(),
             recent_remotes: recent_remotes.clone(),
+            recent_ssh_targets: recent_ssh_targets.clone(),
         };
         Self {
             window_host: Box::new(WindowHost {
@@ -228,6 +230,7 @@ impl TincApp {
                     shared_history: Box::new(SharedHistory {
                         search_history,
                         recent_remotes,
+                        recent_ssh_targets,
                     }),
                 }),
                 agent_panel,
@@ -250,7 +253,6 @@ impl TincApp {
                 agent_panel_inval_due: None,
                 approve_cooldowns: HashMap::new(),
                 pending_ssh_drops: None,
-                ssh_hosts_cache: Vec::new(),
                 other_windows: Vec::new(),
                 last_link_probe_gen: 0,
                 update_channels: Box::new(UpdateChannels {

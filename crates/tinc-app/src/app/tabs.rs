@@ -475,6 +475,9 @@ impl TincApp {
                 }
                 OpenTarget::SshUrl(url) => {
                     if let Some(spec) = parse_ssh_url_spec(url) {
+                        if let Some(norm) = ssh_config::normalize_ssh_url_target(url) {
+                            self.record_recent_ssh(&norm);
+                        }
                         self.new_tab_with_ssh(spec.ssh_args, spec.host_name);
                     }
                 }

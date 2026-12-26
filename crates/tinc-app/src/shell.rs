@@ -466,6 +466,7 @@ impl TincShell {
         let shared_state = SharedUiState {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
+            recent_ssh_targets: state.recent_ssh_targets,
         };
         // 暂存后台启动清理与孤儿会话对账参数，延后到首窗显示完成后再触发，
         // 避免冷启动瞬间与 `spawn_pty_prewarm` 争抢 `SpawnLockGuard` 及磁盘 I/O。

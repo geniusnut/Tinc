@@ -37,7 +37,7 @@ pub(crate) fn refresh_ssh_hosts_blocking() {
 }
 
 /// 进程级带 TTL 缓存的 SSH 主机列表：缓存命中直接返回，过期或冷启动时后台异步刷新，避免阻塞 UI。
-pub(super) fn local_ssh_hosts_cached() -> Vec<String> {
+pub(crate) fn local_ssh_hosts_cached() -> Vec<String> {
     let guard = ssh_hosts_cache().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cached) = guard.as_ref() {
         let hosts = cached.hosts.clone();
@@ -206,6 +206,153 @@ pub(super) struct SshUrlSpec {
     pub(super) ssh_args: Vec<String>,
 }
 
+fn format_normalized_ssh_target(user: Option<&str>, host: &str, port: Option<u16>) -> String {
+    let mut out = String::new();
+    let custom_port = port.filter(|&p| p != 22);
+    if custom_port.is_some() {
+        out.push_str("ssh://");
+    }
+    if let Some(u) = user.filter(|u| !u.is_empty()) {
+        out.push_str(u);
+        out.push('@');
+    }
+    if custom_port.is_some() && host.contains(':') && !host.starts_with('[') {
+        out.push('[');
+        out.push_str(host);
+        out.push(']');
+    } else {
+        out.push_str(host);
+    }
+    if let Some(p) = custom_port {
+        out.push(':');
+        out.push_str(&p.to_string());
+    }
+    out
+}
+
+/// 将 `ssh://` URI 规范化为可持久化进 SSH 列表与菜单展示的目标字符串。
+pub(crate) fn normalize_ssh_url_target(url: &str) -> Option<String> {
+    let spec = parse_ssh_url_spec(url)?;
+    let dest = spec.ssh_args.last().map(String::as_str)?;
+    let (user, host) = match dest.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, dest),
+    };
+    let port = spec
+        .ssh_args
+        .windows(2)
+        .find_map(|w| (w[0] == "-p").then(|| w[1].parse::<u16>().ok()).flatten());
+    Some(format_normalized_ssh_target(user, host, port))
+}
+
+/// 从交互式命令行（如 OSC 133 `ssh -p 2222 user@host`）提取并规范化 SSH 目标。
+/// 遇到非交互选项（`-N` / `-O` / `-W` / `-V` / `-G`）或携带远端命令（如 `ssh prod ls`）时返回 `None`。
+pub(crate) fn extract_interactive_ssh_target(cmdline: &str) -> Option<String> {
+    const WITH_ARG: &[u8] = b"BbcDEeFIiJLlmOoPpQRSWw";
+    const NON_INTERACTIVE: &[u8] = b"NOWVG";
+
+    let (prog, rest) = super::terminal::command_words(cmdline)?;
+    let base = Path::new(&prog).file_name().and_then(|n| n.to_str())?;
+    if base != "ssh" {
+        return None;
+    }
+
+    let mut login_user: Option<String> = None;
+    let mut port: Option<u16> = None;
+    let mut target: Option<String> = None;
+    let mut i = 0;
+
+    while i < rest.len() {
+        let arg = &rest[i];
+        if arg == "--" {
+            target = rest.get(i + 1).cloned();
+            if i + 2 < rest.len() {
+                return None;
+            }
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            target = Some(arg.clone());
+            // 目标之后还有参数表示一次性远端命令（如 `ssh prod ls`），不收录进交互式列表。
+            if i + 1 < rest.len() {
+                return None;
+            }
+            break;
+        }
+        let flags = &arg.as_bytes()[1..];
+        if flags.is_empty() {
+            return None;
+        }
+        if WITH_ARG.contains(&flags[0]) {
+            let flag = flags[0];
+            if NON_INTERACTIVE.contains(&flag) {
+                return None;
+            }
+            let val = if flags.len() > 1 {
+                i += 1;
+                arg[2..].to_owned()
+            } else {
+                let v = rest.get(i + 1)?.clone();
+                i += 2;
+                v
+            };
+            match flag {
+                b'l' => {
+                    if val.is_empty()
+                        || val.starts_with('-')
+                        || val.chars().any(|c| c.is_whitespace() || c.is_control())
+                    {
+                        return None;
+                    }
+                    login_user = Some(val);
+                }
+                b'p' => {
+                    port = Some(val.parse::<u16>().ok().filter(|&n| n > 0)?);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if flags.iter().any(|b| NON_INTERACTIVE.contains(b)) {
+            return None;
+        }
+        i += 1;
+    }
+
+    let dest = target.filter(|s| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+    })?;
+    if dest
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("ssh://"))
+    {
+        return normalize_ssh_url_target(&dest);
+    }
+    let is_safe_token = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && !s
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '='))
+    };
+    let (user, host) = match dest.rsplit_once('@') {
+        Some((u, h)) if is_safe_token(u) && is_safe_token(h) => (Some(u), h),
+        Some(_) => return None,
+        None if is_safe_token(&dest) => {
+            if let Some(u) = login_user.as_deref()
+                && !is_safe_token(u)
+            {
+                return None;
+            }
+            (login_user.as_deref(), dest.as_str())
+        }
+        None => return None,
+    };
+    Some(format_normalized_ssh_target(user, host, port))
+}
+
 pub(super) fn parse_ssh_url_spec(url: &str) -> Option<SshUrlSpec> {
     let prefix = url.get(..6)?;
     if !prefix.eq_ignore_ascii_case("ssh://") {
@@ -322,5 +469,38 @@ Host dev-box
         let v6 = parse_ssh_url_spec("ssh://[::1]:2200").unwrap();
         assert_eq!(v6.host_name, "::1");
         assert_eq!(v6.ssh_args, vec!["-p", "2200", "--", "::1"]);
+    }
+
+    #[test]
+    fn extract_interactive_ssh_target_normalizes_and_filters_non_interactive() {
+        assert_eq!(
+            extract_interactive_ssh_target("ssh prod").as_deref(),
+            Some("prod")
+        );
+        assert_eq!(
+            extract_interactive_ssh_target("ssh deploy@10.0.0.8").as_deref(),
+            Some("deploy@10.0.0.8")
+        );
+        assert_eq!(
+            extract_interactive_ssh_target("ssh -p 2222 -l root 10.0.0.8").as_deref(),
+            Some("ssh://root@10.0.0.8:2222")
+        );
+        assert_eq!(
+            extract_interactive_ssh_target("ssh -p2222 -lroot 10.0.0.8").as_deref(),
+            Some("ssh://root@10.0.0.8:2222")
+        );
+        assert_eq!(
+            extract_interactive_ssh_target("ssh -p 22 user@host").as_deref(),
+            Some("user@host")
+        );
+        assert_eq!(
+            extract_interactive_ssh_target("ssh ssh://admin@10.0.0.9:2200/home").as_deref(),
+            Some("ssh://admin@10.0.0.9:2200")
+        );
+        assert_eq!(extract_interactive_ssh_target("ssh prod ls"), None);
+        assert_eq!(extract_interactive_ssh_target("ssh -O check prod"), None);
+        assert_eq!(extract_interactive_ssh_target("ssh -N -L 8080:localhost:80 prod"), None);
+        assert_eq!(extract_interactive_ssh_target("ssh -fN prod"), None);
+        assert_eq!(extract_interactive_ssh_target("scp file prod:"), None);
     }
 }

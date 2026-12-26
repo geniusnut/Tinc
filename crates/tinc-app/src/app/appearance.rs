@@ -470,15 +470,44 @@ impl TincApp {
         }
     }
 
-    /// 采用外壳后台按需探测到的「连接到…」就绪结果（`~/.ssh/config` 缓存）。
+    /// 采用外壳后台按需探测到的「连接到…」就绪结果（`~/.ssh/config` / Docker / Herdr 缓存）。
     pub(crate) fn adopt_connect_ready(&mut self) {
         self.runtime_caches.probes.connect_probed = true;
         self.refresh_palette_after_connect_updated();
-        if let Some(saved_rect) = self.runtime_caches.probes.pending_connect_menu.take() {
-            if let Some(rect) =
-                self.resolve_pending_header_menu(super::HeaderHit::ConnectMenu, saved_rect)
-            {
-                self.show_connect_menu(rect);
+        if let Some(pending) = self.runtime_caches.probes.pending_connect_menu.take() {
+            match pending {
+                super::ui_state::PendingConnectPopup::Header(saved_rect) => {
+                    if let Some(rect) =
+                        self.resolve_pending_header_menu(super::HeaderHit::ConnectMenu, saved_rect)
+                    {
+                        self.show_connect_menu(rect);
+                    }
+                }
+                super::ui_state::PendingConnectPopup::TabBar(x, y) => {
+                    if self.window_host.flags.focused
+                        && !self.window_host.flags.should_close
+                        && !self.settings.open
+                        && self.window_host.confirm.is_none()
+                    {
+                        self.show_tab_bar_context_menu(x, y);
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                super::ui_state::PendingConnectPopup::AppMenu => {
+                    if self.window_host.flags.focused
+                        && !self.window_host.flags.should_close
+                        && !self.window_host.flags.is_settings_window
+                        && !self.settings.open
+                        && self.window_host.confirm.is_none()
+                        && !self
+                            .window_host
+                            .popup_menu
+                            .as_ref()
+                            .is_some_and(|p| p.is_app_menu)
+                    {
+                        self.open_app_menu();
+                    }
+                }
             }
             self.request_redraw();
         }
@@ -596,6 +625,7 @@ impl TincApp {
             shared_history: crate::app::state::SharedUiState {
                 search_history: self.tabs_state.search_state.shared_history.search_history.clone(),
                 recent_remotes: self.tabs_state.search_state.shared_history.recent_remotes.clone(),
+                recent_ssh_targets: self.tabs_state.search_state.shared_history.recent_ssh_targets.clone(),
             },
             base_shared_history: self.prefs_state.settings_sync.base_shared_history.clone(),
             installed_agents: self.settings.installed_agents.clone(),

@@ -21,6 +21,15 @@ pub(crate) struct ToastState {
     pub(crate) action: Option<ToastAction>,
 }
 
+/// 后台「连接到…」探测完成后需要恢复弹出的菜单目标。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PendingConnectPopup {
+    Header(Rect),
+    TabBar(f32, f32),
+    #[cfg(not(target_os = "macos"))]
+    AppMenu,
+}
+
 /// 本机 Agent / Shell / 连接菜单的按需探测缓存。
 #[derive(Debug, Default)]
 pub(crate) struct ProbeState {
@@ -38,8 +47,8 @@ pub(crate) struct ProbeState {
     pub(crate) shells_probed: bool,
     /// 本机探测到的可用 Shell 列表。
     pub(crate) shells: Vec<ShellChoice>,
-    /// 首次点击「连接到…」按钮时暂存的按钮区域。
-    pub(crate) pending_connect_menu: Option<Rect>,
+    /// 首次触发连接/右键/应用菜单探测时暂存的待弹出目标。
+    pub(crate) pending_connect_menu: Option<PendingConnectPopup>,
 }
 
 /// 渲染帧、防抖写盘、输入滚动与后台拉起等运行时定时状态。
@@ -301,8 +310,6 @@ pub(crate) struct RuntimeCaches {
     pub(crate) approve_cooldowns: HashMap<u16, Instant>,
     /// 多文件拖入 SSH 窗格时的短时间批次聚合。
     pub(crate) pending_ssh_drops: Option<(u16, Vec<PathBuf>, Instant)>,
-    /// 最近一次从本机 `~/.ssh/config` 扫描出的 SSH 主机缓存。
-    pub(crate) ssh_hosts_cache: Vec<String>,
     /// 其他已打开的普通终端窗口 `(window_key, 显示标题)`。
     pub(crate) other_windows: Vec<(u32, String)>,
     /// 本窗口最近已处理的后台链接探测代数。
@@ -464,6 +471,8 @@ pub(crate) struct SharedHistory {
     pub(crate) search_history: Vec<String>,
     /// 跨窗口共享的最近连接远程主机列表（最新的在前）。
     pub(crate) recent_remotes: Vec<String>,
+    /// 跨窗口共享的最近连接交互式 SSH 目标列表（最新的在前）。
+    pub(crate) recent_ssh_targets: Vec<String>,
 }
 
 

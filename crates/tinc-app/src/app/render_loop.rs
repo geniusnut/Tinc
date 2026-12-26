@@ -289,7 +289,10 @@ impl TincApp {
             .upload_progress
             .as_deref()
             .is_some_and(|up| up.total == 0 && up.visible_elapsed().is_some());
-        self.runtime_caches.probes.pending_connect_menu.is_some()
+        matches!(
+            self.runtime_caches.probes.pending_connect_menu,
+            Some(super::ui_state::PendingConnectPopup::Header(_))
+        )
             || (self.runtime_caches.probes.agents_probe_started_at.is_some()
                 && (self.runtime_caches.probes.pending_new_agent_tab_menu.is_some()
                     || self

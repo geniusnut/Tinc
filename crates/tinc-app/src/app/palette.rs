@@ -32,7 +32,6 @@ use super::helper::os_bytes;
 use super::ipc_ops::effective_status;
 use super::keyboard::handle_field_key;
 use super::shortcuts::{KeyChord, ShortcutAction};
-use super::ssh_config::local_ssh_hosts_cached;
 use super::ui_state::CardMotion;
 use super::{Focus, GlobalFindHit, TincApp};
 
@@ -958,9 +957,10 @@ impl TincApp {
         let recents = &self.tabs_state.search_state.shared_history.recent_remotes;
         let mut candidates: Vec<(String, String, &'static str, ConnectTarget)> = Vec::new();
 
-        // 复用 `state::order_with_recents`（与顶栏「连接至…」菜单一致），让最近连接的 SSH / Herdr 置顶。
-        let mut ssh_hosts = local_ssh_hosts_cached();
-        super::state::order_with_recents(&mut ssh_hosts, String::as_str, recents);
+        // 复用 `menu_ops::ordered_ssh_hosts`（合并 `~/.ssh/config` 与历史手动 SSH，与各菜单一致）。
+        let ssh_hosts = super::menu_ops::ordered_ssh_hosts(
+            &self.tabs_state.search_state.shared_history.recent_ssh_targets,
+        );
         for host in ssh_hosts {
             candidates.push((
                 host.clone(),

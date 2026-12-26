@@ -101,6 +101,8 @@ pub(crate) struct SharedUiState {
     pub search_history: Vec<String>,
     /// 最近连接过的远程主机名（SSH / Herdr 机器，最新的在前）。
     pub recent_remotes: Vec<String>,
+    /// 最近连接过的交互式 SSH 目标（含未写入 `~/.ssh/config` 的手动主机与 `ssh://` URL，最新的在前）。
+    pub recent_ssh_targets: Vec<String>,
 }
 
 /// Tinc 独立多窗口会话状态。
@@ -112,6 +114,8 @@ pub(crate) struct TincState {
     pub search_history: Vec<String>,
     /// 最近连接过的远程主机名（SSH / Herdr 机器，最新的在前，跨窗口共用，重启后保留）。
     pub recent_remotes: Vec<String>,
+    /// 最近连接过的交互式 SSH 目标（含未写入 `~/.ssh/config` 的手动主机与 `ssh://` URL，最新的在前）。
+    pub recent_ssh_targets: Vec<String>,
     /// 上次关闭设置窗口时停留的分类页与滚动位置。
     pub settings_view: Option<SettingsView>,
     /// 最后聚焦的窗口在 `windows` 中的下标。
@@ -211,6 +215,12 @@ pub(crate) fn merge_shared_ui_state(
             &target.recent_remotes,
             MAX_RECENT_REMOTES,
         ),
+        recent_ssh_targets: merge_mru(
+            &base.recent_ssh_targets,
+            &current.recent_ssh_targets,
+            &target.recent_ssh_targets,
+            MAX_RECENT_REMOTES,
+        ),
     }
 }
 
@@ -303,6 +313,7 @@ impl TincState {
             .map(str::to_owned);
         let search_history = parse_string_list(obj, "searchHistory", MAX_SEARCH_HISTORY);
         let recent_remotes = parse_string_list(obj, "recentRemotes", MAX_RECENT_REMOTES);
+        let recent_ssh_targets = parse_string_list(obj, "recentSshTargets", MAX_RECENT_REMOTES);
         let settings_view = obj
             .get("settingsView")
             .and_then(Json::as_object)
@@ -331,6 +342,7 @@ impl TincState {
                 last_version,
                 search_history,
                 recent_remotes,
+                recent_ssh_targets,
                 settings_view,
                 focused,
                 windows,
@@ -348,6 +360,7 @@ impl TincState {
             last_version,
             search_history,
             recent_remotes,
+            recent_ssh_targets,
             settings_view,
             focused: 0,
             windows,
@@ -387,6 +400,12 @@ impl TincState {
         }
         write_string_list_json(&mut out, "searchHistory", &self.search_history, MAX_SEARCH_HISTORY);
         write_string_list_json(&mut out, "recentRemotes", &self.recent_remotes, MAX_RECENT_REMOTES);
+        write_string_list_json(
+            &mut out,
+            "recentSshTargets",
+            &self.recent_ssh_targets,
+            MAX_RECENT_REMOTES,
+        );
         if let Some(view) = &self.settings_view
             && !view.page.is_empty()
         {
@@ -885,6 +904,7 @@ mod tests {
             last_version: Some("0.1.0".to_owned()),
             search_history: vec!["error".to_owned(), "panic".to_owned()],
             recent_remotes: vec!["prod-api".to_owned(), "staging".to_owned()],
+            recent_ssh_targets: vec!["deploy@10.0.0.8".to_owned()],
             settings_view: Some(SettingsView {
                 page: "agent".to_owned(),
                 scroll: 142.5,
@@ -971,6 +991,7 @@ mod tests {
         assert_eq!(parsed.last_version.as_deref(), Some("0.1.0"));
         assert_eq!(parsed.search_history, vec!["error", "panic"]);
         assert_eq!(parsed.recent_remotes, vec!["prod-api", "staging"]);
+        assert_eq!(parsed.recent_ssh_targets, vec!["deploy@10.0.0.8"]);
         assert_eq!(parsed.settings_view, state.settings_view);
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
@@ -1128,6 +1149,7 @@ mod tests {
             last_version: Some("0.1.0".to_owned()),
             search_history: Vec::new(),
             recent_remotes: Vec::new(),
+            recent_ssh_targets: Vec::new(),
             settings_view: None,
             focused: 0,
             windows: vec![SavedWindow {
@@ -1226,14 +1248,20 @@ mod tests {
         let source = SharedUiState {
             search_history: vec!["source-query".to_owned()],
             recent_remotes: vec!["source-host".to_owned()],
+            recent_ssh_targets: vec!["deploy@source".to_owned()],
         };
         let target = SharedUiState {
             search_history: vec!["target-query".to_owned()],
             recent_remotes: vec!["target-host".to_owned()],
+            recent_ssh_targets: vec!["deploy@target".to_owned()],
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["source-query", "target-query"]);
         assert_eq!(merged.recent_remotes, vec!["source-host", "target-host"]);
+        assert_eq!(
+            merged.recent_ssh_targets,
+            vec!["deploy@source", "deploy@target"]
+        );
     }
 
     #[test]
@@ -1241,11 +1269,13 @@ mod tests {
         let base = SharedUiState {
             search_history: vec!["old-a".to_owned(), "old-b".to_owned()],
             recent_remotes: Vec::new(),
+            recent_ssh_targets: Vec::new(),
         };
         let source = SharedUiState::default();
         let target = SharedUiState {
             search_history: vec!["new-target".to_owned(), "old-a".to_owned(), "old-b".to_owned()],
             recent_remotes: Vec::new(),
+            recent_ssh_targets: Vec::new(),
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["new-target"]);
@@ -1256,14 +1286,17 @@ mod tests {
         let base = SharedUiState {
             search_history: vec!["a".to_owned(), "b".to_owned()],
             recent_remotes: Vec::new(),
+            recent_ssh_targets: Vec::new(),
         };
         let source = SharedUiState {
             search_history: vec!["b".to_owned(), "a".to_owned()],
             recent_remotes: Vec::new(),
+            recent_ssh_targets: Vec::new(),
         };
         let target = SharedUiState {
             search_history: vec!["c".to_owned(), "a".to_owned(), "b".to_owned()],
             recent_remotes: Vec::new(),
+            recent_ssh_targets: Vec::new(),
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["b", "c", "a"]);

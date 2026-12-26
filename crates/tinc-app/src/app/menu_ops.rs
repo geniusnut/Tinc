@@ -1,5 +1,6 @@
 //! 原生菜单栏、右键上下文菜单及字体/Shell/SSH 弹出菜单处理。
 
+use std::borrow::Cow;
 use crate::i18n::tr;
 use super::*;
 
@@ -318,7 +319,12 @@ impl TincApp {
                 }
             }
             MenuCommand::ConnectSshHost(i) => {
-                if let Some(host) = self.runtime_caches.ssh_hosts_cache.get(i).cloned() {
+                if let Some(host) = ordered_ssh_hosts(
+                    &self.tabs_state.search_state.shared_history.recent_ssh_targets,
+                )
+                .into_iter()
+                .nth(i)
+                {
                     self.connect_ssh_host(host);
                 }
             }
@@ -364,23 +370,6 @@ impl TincApp {
         }
     }
 
-    /// 按最近连接置顶 + 字母排序重排列表并追加到弹出菜单，置顶与常规项之间自动插入分隔线。
-    pub(super) fn append_ordered_entries<T>(
-        entries: &mut Vec<crate::menu::PopupEntry>,
-        items: &mut [T],
-        key: impl Fn(&T) -> &str,
-        recents: &[String],
-        mut make: impl FnMut(usize, &T) -> crate::menu::PopupEntry,
-    ) {
-        let recent_count = state::order_with_recents(items, key, recents);
-        for (i, item) in items.iter().enumerate() {
-            if recent_count > 0 && i == recent_count {
-                entries.push(crate::menu::PopupEntry::Separator);
-            }
-            entries.push(make(i, item));
-        }
-    }
-
     /// 记录最近连接的远程主机名（SSH / Herdr 机器）并跨窗口同步落盘。
     pub(super) fn record_recent_remote(&mut self, host: &str) {
         if state::remember_recent_in(&mut self.tabs_state.search_state.shared_history.recent_remotes, host, state::MAX_RECENT_REMOTES) {
@@ -388,10 +377,32 @@ impl TincApp {
         }
     }
 
-    /// 在新标签中连接到本机 `~/.ssh/config` 中的指定 SSH 主机。
+    /// 记录最近连接的交互式 SSH 目标（同步更新 `recent_ssh_targets` 与 `recent_remotes`）。
+    pub(super) fn record_recent_ssh(&mut self, target: &str) {
+        let shared = &mut self.tabs_state.search_state.shared_history;
+        let a = state::remember_recent_in(&mut shared.recent_ssh_targets, target, state::MAX_RECENT_REMOTES);
+        let b = state::remember_recent_in(&mut shared.recent_remotes, target, state::MAX_RECENT_REMOTES);
+        if a || b {
+            self.notify_settings_changed();
+        }
+    }
+
+    /// 在新标签中连接到指定的 SSH 主机或规范化 `ssh://` 目标。
     pub(super) fn connect_ssh_host(&mut self, host: String) {
-        self.record_recent_remote(&host);
-        self.new_tab_with_ssh(vec![host.clone()], host);
+        self.record_recent_ssh(&host);
+        if host
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ssh://"))
+            && let Some(spec) = parse_ssh_url_spec(&host)
+        {
+            self.new_tab_with_ssh(spec.ssh_args, spec.host_name);
+            return;
+        }
+        let display_host = host
+            .rsplit_once('@')
+            .map_or(host.as_str(), |(_, h)| h)
+            .to_owned();
+        self.new_tab_with_ssh(vec!["--".to_owned(), host], display_host);
     }
 
     /// 在新标签中进入指定运行中 Docker 容器的交互式 Shell。
@@ -599,6 +610,21 @@ impl TincApp {
             self.dismiss_popup();
             return;
         }
+        if !self.window_host.flags.is_settings_window
+            && !self.settings.open
+            && (!self.runtime_caches.probes.connect_probed || !connect_sources::is_cached_fresh())
+        {
+            self.runtime_caches.probes.pending_connect_menu =
+                Some(super::ui_state::PendingConnectPopup::AppMenu);
+            self.window_host.shell.request_connect_probe();
+            self.request_redraw();
+            return;
+        }
+        self.open_app_menu();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn open_app_menu(&mut self) {
         let anchor = if self.window_host.flags.is_settings_window {
             self.settings
                 .rect_of(settings::Hit::WinControl(crate::linux_chrome::WindowControl::Menu))
@@ -627,7 +653,6 @@ impl TincApp {
     /// 构造非 macOS 顶栏应用菜单（Shell / 编辑 / 视图 / 窗口 / 帮助，底部直放设置、检查更新、关于与退出）。
     #[cfg(not(target_os = "macos"))]
     fn build_app_menu_entries(&self) -> Vec<crate::menu::PopupEntry> {
-        use std::borrow::Cow;
         use crate::menu::PopupEntry;
 
         let is_settings = self.window_host.flags.is_settings_window;
@@ -643,43 +668,55 @@ impl TincApp {
             .as_ref()
             .is_some_and(|w| w.is_maximized());
 
+        let mut shell_items = vec![
+            PopupEntry::item(tr("新建标签", "New Tab"), MenuCommand::NewTab, in_terminal),
+            PopupEntry::item(tr("新建窗口", "New Window"), MenuCommand::NewWindow, true),
+        ];
+        if in_terminal {
+            let remote_submenus = build_remote_terminal_submenus(
+                &self.tabs_state.search_state.shared_history.recent_ssh_targets,
+            );
+            if !remote_submenus.is_empty() {
+                shell_items.push(PopupEntry::Separator);
+                shell_items.extend(remote_submenus);
+            }
+        }
+        shell_items.extend([
+            PopupEntry::Separator,
+            PopupEntry::item(
+                tr("向右拆分", "Split Right"),
+                MenuCommand::SplitRight,
+                in_terminal,
+            ),
+            PopupEntry::item(
+                tr("向下拆分", "Split Down"),
+                MenuCommand::SplitDown,
+                in_terminal,
+            ),
+            PopupEntry::Separator,
+            PopupEntry::item(
+                tr("广播输入到所有窗格", "Broadcast Input to All Panes"),
+                MenuCommand::ToggleBroadcastInput,
+                in_terminal,
+            ),
+            PopupEntry::item(
+                tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane"),
+                MenuCommand::ToggleLockPane,
+                in_terminal,
+            )
+            .with_subtitle(tr("防止外部写入", "Prevent external writes")),
+            PopupEntry::item(
+                tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"),
+                MenuCommand::SendToAgent,
+                in_terminal,
+            ),
+            PopupEntry::Separator,
+            PopupEntry::item(tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, true),
+            PopupEntry::item(tr("关闭窗口", "Close Window"), MenuCommand::CloseWindow, true),
+        ]);
         let shell_menu = PopupEntry::Submenu {
             title: Cow::Borrowed("Shell"),
-            items: vec![
-                PopupEntry::item(tr("新建标签", "New Tab"), MenuCommand::NewTab, in_terminal),
-                PopupEntry::item(tr("新建窗口", "New Window"), MenuCommand::NewWindow, true),
-                PopupEntry::Separator,
-                PopupEntry::item(
-                    tr("向右拆分", "Split Right"),
-                    MenuCommand::SplitRight,
-                    in_terminal,
-                ),
-                PopupEntry::item(
-                    tr("向下拆分", "Split Down"),
-                    MenuCommand::SplitDown,
-                    in_terminal,
-                ),
-                PopupEntry::Separator,
-                PopupEntry::item(
-                    tr("广播输入到所有窗格", "Broadcast Input to All Panes"),
-                    MenuCommand::ToggleBroadcastInput,
-                    in_terminal,
-                ),
-                PopupEntry::item(
-                    tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane"),
-                    MenuCommand::ToggleLockPane,
-                    in_terminal,
-                )
-                .with_subtitle(tr("防止外部写入", "Prevent external writes")),
-                PopupEntry::item(
-                    tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"),
-                    MenuCommand::SendToAgent,
-                    in_terminal,
-                ),
-                PopupEntry::Separator,
-                PopupEntry::item(tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, true),
-                PopupEntry::item(tr("关闭窗口", "Close Window"), MenuCommand::CloseWindow, true),
-            ],
+            items: shell_items,
         };
 
         let edit_menu = PopupEntry::Submenu {
@@ -1039,73 +1076,12 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    fn build_connect_menu_entries(
-        &mut self,
-        include_empty_placeholder: bool,
-    ) -> Vec<crate::menu::PopupEntry> {
+    fn build_connect_menu_entries(&self) -> Vec<crate::menu::PopupEntry> {
         use crate::menu::PopupEntry;
-        self.runtime_caches.ssh_hosts_cache = local_ssh_hosts_cached();
-        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.runtime_caches.ssh_hosts_cache.len() + 5);
-        Self::append_ordered_entries(
-            &mut entries,
-            &mut self.runtime_caches.ssh_hosts_cache,
-            String::as_str,
-            &self.tabs_state.search_state.shared_history.recent_remotes,
-            |i, host| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true),
+        let mut entries = build_remote_terminal_submenus(
+            &self.tabs_state.search_state.shared_history.recent_ssh_targets,
         );
-        let item_with_opt_sub = |title: String, subtitle: &str, cmd: MenuCommand| {
-            let item = PopupEntry::item(title, cmd, true);
-            if subtitle.is_empty() {
-                item
-            } else {
-                item.with_subtitle(subtitle.to_owned())
-            }
-        };
-        let snap = connect_sources::cached_snapshot();
-        if !snap.docker_containers.is_empty() {
-            if !entries.is_empty() {
-                entries.push(PopupEntry::Separator);
-            }
-            let items = snap
-                .docker_containers
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    item_with_opt_sub(c.name.clone(), &c.image, MenuCommand::ConnectDockerContainer(i))
-                })
-                .collect();
-            entries.push(PopupEntry::Submenu {
-                title: Cow::Borrowed("Docker"),
-                items,
-            });
-        }
-        if snap.hc_bin.is_some() {
-            if !entries.is_empty() {
-                entries.push(PopupEntry::Separator);
-            }
-            let mut items = vec![PopupEntry::item(
-                tr("新建 Herdr 终端", "New Herdr Terminal"),
-                MenuCommand::ConnectHcNew,
-                true,
-            )];
-            if !snap.hc_live.is_empty() {
-                items.push(PopupEntry::Separator);
-                items.extend(snap.hc_live.iter().enumerate().map(|(i, live)| {
-                    item_with_opt_sub(live.address.clone(), &live.cwd, MenuCommand::ConnectHcLive(i))
-                }));
-            }
-            if !snap.hc_machines.is_empty() {
-                items.push(PopupEntry::Separator);
-                items.extend(snap.hc_machines.iter().enumerate().map(|(i, m)| {
-                    item_with_opt_sub(m.name.clone(), &m.target, MenuCommand::ConnectHcMachine(i))
-                }));
-            }
-            entries.push(PopupEntry::Submenu {
-                title: Cow::Borrowed("Herdr"),
-                items,
-            });
-        }
-        if entries.is_empty() && include_empty_placeholder {
+        if entries.is_empty() {
             entries.push(PopupEntry::item(
                 tr("未找到可用的 SSH / Docker / Herdr 目标", "No SSH, Docker, or Herdr targets found"),
                 MenuCommand::NewTab,
@@ -1117,12 +1093,13 @@ impl TincApp {
 
     pub(super) fn show_connect_menu(&mut self, rect: Rect) {
         if !self.runtime_caches.probes.connect_probed || !connect_sources::is_cached_fresh() {
-            self.runtime_caches.probes.pending_connect_menu = Some(rect);
+            self.runtime_caches.probes.pending_connect_menu =
+                Some(super::ui_state::PendingConnectPopup::Header(rect));
             self.window_host.shell.request_connect_probe();
             self.request_redraw();
             return;
         }
-        let entries = self.build_connect_menu_entries(true);
+        let entries = self.build_connect_menu_entries();
         self.popup_menu_below_right(rect, &entries);
     }
 
@@ -1161,15 +1138,18 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {
+    pub(super) fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
         if !self.runtime_caches.probes.shells_probed {
             self.runtime_caches.probes.shells = terminal::detect_local_shells();
             self.runtime_caches.probes.shells_probed = true;
         }
-        if !self.runtime_caches.probes.connect_probed {
-            ssh_config::refresh_ssh_hosts_blocking();
-            self.runtime_caches.probes.connect_probed = true;
+        if !self.runtime_caches.probes.connect_probed || !connect_sources::is_cached_fresh() {
+            self.runtime_caches.probes.pending_connect_menu =
+                Some(super::ui_state::PendingConnectPopup::TabBar(x, y));
+            self.window_host.shell.request_connect_probe();
+            self.request_redraw();
+            return;
         }
         let can_reopen = !self.tabs_state.session_lifecycle.closed_tabs.is_empty();
 
@@ -1198,13 +1178,12 @@ impl TincApp {
             can_reopen,
         ));
 
-        let connect_items = self.build_connect_menu_entries(false);
-        if !connect_items.is_empty() {
+        let remote_submenus = build_remote_terminal_submenus(
+            &self.tabs_state.search_state.shared_history.recent_ssh_targets,
+        );
+        if !remote_submenus.is_empty() {
             entries.push(PopupEntry::Separator);
-            entries.push(PopupEntry::Submenu {
-                title: tr("新建远程终端…", "New Remote Terminal…").into(),
-                items: connect_items,
-            });
+            entries.extend(remote_submenus);
         }
 
         self.popup_menu_at(x, y, &entries);
@@ -1434,5 +1413,234 @@ impl TincApp {
             PopupEntry::item(tr("清屏", "Clear"), MenuCommand::Clear, true),
         ]);
         self.popup_menu_at(x, y, &entries);
+    }
+}
+
+/// 将本机 `~/.ssh/config` 主机与历史交互式 SSH 目标合并去重，并按最近连接置顶排序（与 `ConnectSshHost(i)` 下标严格一致）。
+pub(crate) fn merge_ssh_hosts(
+    mut config_hosts: Vec<String>,
+    recent_ssh: &[String],
+) -> (Vec<String>, usize) {
+    for target in recent_ssh {
+        let valid = !target.is_empty()
+            && !target.starts_with('-')
+            && !target.chars().any(|c| c.is_whitespace() || c.is_control());
+        if valid && !config_hosts.iter().any(|h| h == target) {
+            config_hosts.push(target.clone());
+        }
+    }
+    let recent_count = state::order_with_recents(&mut config_hosts, String::as_str, recent_ssh);
+    (config_hosts, recent_count)
+}
+
+/// 按最近连接置顶 + 字母排序返回合并后的 SSH 主机列表（与 `ConnectSshHost(i)` 下标严格一致）。
+pub(crate) fn ordered_ssh_hosts(recent_ssh: &[String]) -> Vec<String> {
+    merge_ssh_hosts(local_ssh_hosts_cached(), recent_ssh).0
+}
+
+fn item_with_opt_sub(
+    title: String,
+    subtitle: &str,
+    cmd: MenuCommand,
+) -> crate::menu::PopupEntry {
+    let item = crate::menu::PopupEntry::item(title, cmd, true);
+    if subtitle.is_empty() {
+        item
+    } else {
+        item.with_subtitle(subtitle.to_owned())
+    }
+}
+
+fn build_docker_submenu(
+    snap: &connect_sources::ConnectSourcesSnapshot,
+) -> Option<crate::menu::PopupEntry> {
+    if snap.docker_containers.is_empty() {
+        return None;
+    }
+    let items = snap
+        .docker_containers
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            item_with_opt_sub(c.name.clone(), &c.image, MenuCommand::ConnectDockerContainer(i))
+        })
+        .collect();
+    Some(crate::menu::PopupEntry::Submenu {
+        title: Cow::Borrowed(tr("连接到 Docker", "Connect to Docker")),
+        items,
+    })
+}
+
+fn build_herdr_submenu(
+    snap: &connect_sources::ConnectSourcesSnapshot,
+) -> Option<crate::menu::PopupEntry> {
+    snap.hc_bin.as_ref()?;
+    let mut items = vec![crate::menu::PopupEntry::item(
+        tr("新建 Herdr 终端", "New Herdr Terminal"),
+        MenuCommand::ConnectHcNew,
+        true,
+    )];
+    if !snap.hc_live.is_empty() {
+        items.push(crate::menu::PopupEntry::Separator);
+        items.extend(snap.hc_live.iter().enumerate().map(|(i, live)| {
+            item_with_opt_sub(live.address.clone(), &live.cwd, MenuCommand::ConnectHcLive(i))
+        }));
+    }
+    if !snap.hc_machines.is_empty() {
+        items.push(crate::menu::PopupEntry::Separator);
+        items.extend(snap.hc_machines.iter().enumerate().map(|(i, m)| {
+            item_with_opt_sub(m.name.clone(), &m.target, MenuCommand::ConnectHcMachine(i))
+        }));
+    }
+    Some(crate::menu::PopupEntry::Submenu {
+        title: Cow::Borrowed(tr("连接到 Herdr", "Connect to Herdr")),
+        items,
+    })
+}
+
+fn build_remote_terminal_submenus_from_parts(
+    ssh_hosts: Vec<String>,
+    recent_ssh: &[String],
+    snap: &connect_sources::ConnectSourcesSnapshot,
+) -> Vec<crate::menu::PopupEntry> {
+    let mut submenus = Vec::with_capacity(3);
+    let (hosts, recent_count) = merge_ssh_hosts(ssh_hosts, recent_ssh);
+    if !hosts.is_empty() {
+        let mut items = Vec::with_capacity(hosts.len() + usize::from(recent_count > 0));
+        for (i, host) in hosts.into_iter().enumerate() {
+            if recent_count > 0 && i == recent_count {
+                items.push(crate::menu::PopupEntry::Separator);
+            }
+            items.push(crate::menu::PopupEntry::item(
+                host,
+                MenuCommand::ConnectSshHost(i),
+                true,
+            ));
+        }
+        submenus.push(crate::menu::PopupEntry::Submenu {
+            title: Cow::Borrowed(tr("连接到 SSH", "Connect to SSH")),
+            items,
+        });
+    }
+    if let Some(docker) = build_docker_submenu(snap) {
+        submenus.push(docker);
+    }
+    if let Some(herdr) = build_herdr_submenu(snap) {
+        submenus.push(herdr);
+    }
+    submenus
+}
+
+/// 构造当前可用的 `SSH` / `Docker` / `Herdr` 远程终端子菜单列表（仅包含存在可用目标的类别）。
+pub(crate) fn build_remote_terminal_submenus(recent_ssh: &[String]) -> Vec<crate::menu::PopupEntry> {
+    let ssh_hosts = local_ssh_hosts_cached();
+    let snap = connect_sources::cached_snapshot();
+    build_remote_terminal_submenus_from_parts(ssh_hosts, recent_ssh, &snap)
+}
+
+#[cfg(test)]
+mod remote_menu_tests {
+    use super::*;
+    use crate::menu::PopupEntry;
+    use std::path::PathBuf;
+
+    fn submenu_titles(entries: &[PopupEntry]) -> Vec<&str> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                PopupEntry::Submenu { title, .. } => Some(title.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn remote_terminal_submenus_include_only_available_categories_and_pin_recent_ssh() {
+        let empty = connect_sources::ConnectSourcesSnapshot::default();
+        assert!(build_remote_terminal_submenus_from_parts(Vec::new(), &[], &empty).is_empty());
+
+        let mut partial = connect_sources::ConnectSourcesSnapshot::default();
+        partial.docker_containers.push(connect_sources::DockerContainer {
+            name: "web".to_owned(),
+            image: "nginx:alpine".to_owned(),
+        });
+        let partial_entries = build_remote_terminal_submenus_from_parts(Vec::new(), &[], &partial);
+        assert_eq!(
+            submenu_titles(&partial_entries),
+            vec![tr("连接到 Docker", "Connect to Docker")]
+        );
+
+        let mut full = partial;
+        full.hc_bin = Some(PathBuf::from("/usr/local/bin/hc"));
+        let full_entries = build_remote_terminal_submenus_from_parts(
+            vec!["alpha".to_owned(), "prod".to_owned(), "beta".to_owned()],
+            &["prod".to_owned()],
+            &full,
+        );
+        assert_eq!(
+            submenu_titles(&full_entries),
+            vec![
+                tr("连接到 SSH", "Connect to SSH"),
+                tr("连接到 Docker", "Connect to Docker"),
+                tr("连接到 Herdr", "Connect to Herdr"),
+            ]
+        );
+        match &full_entries[0] {
+            PopupEntry::Submenu { title, items } => {
+                assert_eq!(title, tr("连接到 SSH", "Connect to SSH"));
+                assert_eq!(items.len(), 4);
+                assert!(matches!(
+                    &items[0],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(0), .. } if title == "prod"
+                ));
+                assert!(matches!(&items[1], PopupEntry::Separator));
+                assert!(matches!(
+                    &items[2],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(1), .. } if title == "alpha"
+                ));
+                assert!(matches!(
+                    &items[3],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(2), .. } if title == "beta"
+                ));
+            }
+            _ => panic!("expected SSH submenu"),
+        }
+
+        // 不在 `~/.ssh/config` 中的手动 SSH 目标同样合并进「连接到 SSH」并置顶在分隔线之上
+        let merged = build_remote_terminal_submenus_from_parts(
+            vec!["alpha".to_owned(), "beta".to_owned()],
+            &[
+                "deploy@10.0.0.8".to_owned(),
+                "ssh://root@10.0.0.9:2222".to_owned(),
+            ],
+            &empty,
+        );
+        assert_eq!(
+            submenu_titles(&merged),
+            vec![tr("连接到 SSH", "Connect to SSH")]
+        );
+        match &merged[0] {
+            PopupEntry::Submenu { items, .. } => {
+                assert_eq!(items.len(), 5);
+                assert!(matches!(
+                    &items[0],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(0), .. } if title == "deploy@10.0.0.8"
+                ));
+                assert!(matches!(
+                    &items[1],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(1), .. } if title == "ssh://root@10.0.0.9:2222"
+                ));
+                assert!(matches!(&items[2], PopupEntry::Separator));
+                assert!(matches!(
+                    &items[3],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(2), .. } if title == "alpha"
+                ));
+                assert!(matches!(
+                    &items[4],
+                    PopupEntry::Item { title, command: MenuCommand::ConnectSshHost(3), .. } if title == "beta"
+                ));
+            }
+            _ => panic!("expected SSH submenu"),
+        }
     }
 }

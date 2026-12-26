@@ -43,6 +43,24 @@ unsafe impl Send for DockMenu {}
 
 static DOCK_MENU: Mutex<Option<DockMenu>> = Mutex::new(None);
 
+/// 与 Shell 菜单远程子菜单（SSH / Docker / Herdr）关联的哨兵 tag（负值不与 `MenuCommand` 冲突）。
+const SHELL_REMOTE_ITEM_TAG: isize = -1001;
+
+/// 全局缓存的最近连接交互式 SSH 目标列表（供 macOS 顶部 Shell 菜单合并并置顶 SSH 主机）。
+static RECENT_SSH_TARGETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 更新 macOS 顶部 Shell 菜单合并排序 SSH 子菜单所用的历史 SSH 目标列表。
+pub(crate) fn set_recent_ssh_targets(targets: Vec<String>) {
+    *RECENT_SSH_TARGETS.lock().unwrap_or_else(|e| e.into_inner()) = targets;
+}
+
+fn current_recent_ssh_targets() -> Vec<String> {
+    RECENT_SSH_TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// 控件时，将标准编辑命令（`⌘C`/`⌘V`/`⌘A`）沿 `AppKit` 响应链派发给系统，避免被 Tinc 主菜单截获。
 fn dispatch_system_edit_action(cmd: MenuCommand) -> bool {
     let action = match cmd {
@@ -146,6 +164,43 @@ pub(crate) fn install_menus(
             .map_or(std::ptr::null_mut(), Retained::autorelease_return)
     }
 
+    extern "C-unwind" fn menu_will_open(
+        this: *mut AnyObject,
+        _cmd: Sel,
+        menu: *mut AnyObject,
+    ) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: AppKit 在主线程实际展开菜单前调用 `menuWillOpen:`（不在快捷键匹配时触发），
+            // 参数均为有效对象指针。
+            unsafe {
+                let (Some(delegate), Some(menu)) = (this.as_ref(), menu.as_ref()) else {
+                    return;
+                };
+                let title_obj: *mut AnyObject = msg_send![menu, title];
+                let Some(title_obj) = title_obj.as_ref() else {
+                    return;
+                };
+                let utf8: *const c_char = msg_send![title_obj, UTF8String];
+                if utf8.is_null() || CStr::from_ptr(utf8).to_bytes() != b"Shell" {
+                    return;
+                }
+                if !crate::app::ssh_config::is_ssh_hosts_cached() {
+                    crate::app::ssh_config::refresh_ssh_hosts_blocking();
+                }
+                if !crate::app::connect_sources::is_cached_fresh() {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    if crate::worker::run_blocking(move || {
+                        let _ = crate::app::connect_sources::refresh_blocking();
+                        let _ = tx.send(());
+                    }) {
+                        let _ = rx.recv_timeout(std::time::Duration::from_millis(150));
+                    }
+                }
+                refresh_shell_remote_submenus(menu, delegate);
+            }
+        }));
+    }
+
     let Some(delegate_cls) = AnyClass::get(DELEGATE) else {
         return;
     };
@@ -154,6 +209,7 @@ pub(crate) fn install_menus(
     type ReopenImp = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, Bool) -> Bool;
     type LocalizeImp = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
     type DockImp = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> *mut AnyObject;
+    type MenuUpdateImp = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 
     let reopen_types = CString::new(format!("{0}@:@{0}", Bool::ENCODING)).unwrap_or_default();
     let localize_types = CString::new(format!("{}@:@", Bool::ENCODING)).unwrap_or_default();
@@ -183,6 +239,12 @@ pub(crate) fn install_menus(
             sel!(applicationDockMenu:),
             std::mem::transmute::<DockImp, Imp>(dock_menu),
             c"@@:@",
+        );
+        add_raw_method(
+            delegate_cls,
+            sel!(menuWillOpen:),
+            std::mem::transmute::<MenuUpdateImp, Imp>(menu_will_open),
+            c"v@:@",
         );
 
         build_main_menu(&shortcuts);
@@ -910,6 +972,8 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
             add_separator(&menu);
             add_mapped_cmd_item(&menu, tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, shortcuts, delegate);
             add_mapped_cmd_item(&menu, tr("关闭窗口", "Close Window"), MenuCommand::CloseWindow, shortcuts, delegate);
+            let () = msg_send![&*menu, setDelegate: delegate];
+            refresh_shell_remote_submenus(&menu, delegate);
             append_submenu(main_menu, "Shell", &menu);
         }
 
@@ -1119,6 +1183,61 @@ unsafe fn append_submenu(main_menu: &AnyObject, title: &str, submenu: &AnyObject
         ];
         let () = msg_send![&*heading, setSubmenu: submenu];
         let () = msg_send![main_menu, addItem: &*heading];
+    }
+}
+
+/// 在 macOS 顶部「Shell」菜单中刷新可用的 SSH / Docker / Herdr 远程终端子菜单。
+/// 仅替换带 [`SHELL_REMOTE_ITEM_TAG`] 的动态项，保留所有固定菜单项与加速键。
+unsafe fn refresh_shell_remote_submenus(menu: &AnyObject, delegate: &AnyObject) {
+    // SAFETY: 主线程调用 AppKit `NSMenu` 公开 API，`SHELL_REMOTE_ITEM_TAG` 仅用于本函数插入的动态项。
+    unsafe {
+        let count: isize = msg_send![menu, numberOfItems];
+        for i in (0..count).rev() {
+            let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+            if let Some(item) = item.as_ref() {
+                let tag: isize = msg_send![item, tag];
+                if tag == SHELL_REMOTE_ITEM_TAG {
+                    let () = msg_send![menu, removeItemAtIndex: i];
+                }
+            }
+        }
+        let recents = current_recent_ssh_targets();
+        let submenus = crate::app::build_remote_terminal_submenus(&recents);
+        if submenus.is_empty() {
+            return;
+        }
+        let current_count: isize = msg_send![menu, numberOfItems];
+        let mut insert_at = 2isize.min(current_count);
+        let sep: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
+        if let Some(sep) = sep.as_ref() {
+            let () = msg_send![sep, setTag: SHELL_REMOTE_ITEM_TAG];
+            let () = msg_send![menu, insertItem: sep, atIndex: insert_at];
+            insert_at += 1;
+        }
+        let Some(empty) = ns_string("") else {
+            return;
+        };
+        for entry in submenus {
+            let PopupEntry::Submenu { title, items } = entry else {
+                continue;
+            };
+            let (Some(ns_title), Some(sub)) = (ns_string(&title), new_menu(&title)) else {
+                continue;
+            };
+            let () = msg_send![&*sub, setAutoenablesItems: false];
+            populate_popup_menu(&sub, &items, delegate);
+            let heading: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
+            let heading: Retained<AnyObject> = msg_send![
+                heading,
+                initWithTitle: &*ns_title,
+                action: None::<Sel>,
+                keyEquivalent: &*empty
+            ];
+            let () = msg_send![&*heading, setTag: SHELL_REMOTE_ITEM_TAG];
+            let () = msg_send![&*heading, setSubmenu: &*sub];
+            let () = msg_send![menu, insertItem: &*heading, atIndex: insert_at];
+            insert_at += 1;
+        }
     }
 }
 

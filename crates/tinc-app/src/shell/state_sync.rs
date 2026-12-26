@@ -150,6 +150,10 @@ impl TincShell {
         self.config = merged_config.clone();
         self.prefs = prefs.clone();
         self.shared_state = merged_shared.clone();
+        #[cfg(target_os = "macos")]
+        if shared_changed {
+            crate::macos::set_recent_ssh_targets(merged_shared.recent_ssh_targets.clone());
+        }
         if shortcuts_changed {
             self.shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&self.prefs));
         }
@@ -221,6 +225,7 @@ impl TincShell {
                     .adopt_search_history(merged_shared.search_history.clone());
             }
             slot.app.tabs_state.search_state.shared_history.recent_remotes = merged_shared.recent_remotes.clone();
+            slot.app.tabs_state.search_state.shared_history.recent_ssh_targets = merged_shared.recent_ssh_targets.clone();
             slot.app.record_settings_synced(
                 new_rev,
                 &merged_config,
@@ -376,6 +381,7 @@ pub(super) fn build_state_for_save(
         existing.quick_terminal = Some(quick);
         existing.search_history = shared_state.search_history;
         existing.recent_remotes = shared_state.recent_remotes;
+        existing.recent_ssh_targets = shared_state.recent_ssh_targets;
         if settings_view.is_some() {
             existing.settings_view = settings_view;
         }
@@ -387,6 +393,7 @@ pub(super) fn build_state_for_save(
         windows: saved,
         search_history: shared_state.search_history,
         recent_remotes: shared_state.recent_remotes,
+        recent_ssh_targets: shared_state.recent_ssh_targets,
         settings_view,
         quick_terminal: quick,
     })
