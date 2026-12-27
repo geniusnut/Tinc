@@ -110,6 +110,10 @@ pub(crate) struct ConfirmDialog {
     pub cached_detail_max_w: Option<(u32, f32)>,
     /// 正文折行缓存 `(wrap_w_bits, detail_size_bits, lines)`（`Arc` 共享，滚动时零堆分配）。
     pub cached_detail_lines: Option<(u32, u32, std::sync::Arc<[String]>)>,
+    /// 是否为信息展示型对话框（使用手册、更新日志等）：
+    /// - `true`：右上角图标按钮（关闭 `X` + 语义操作图标）；
+    /// - `false`：提问/确认型对话框，右下角文字按钮（`取消` + 主操作）。
+    pub is_info: bool,
     /// 是否展示结构化产品使用手册（与普通说明文本互斥）。
     pub manual: bool,
     /// 当前选中的使用手册章节。
@@ -196,7 +200,7 @@ impl ConfirmDialog {
 }
 
 impl TincApp {
-    /// 打开窗口内非阻塞确认浮层（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
+    /// 打开窗口内非阻塞确认浮层（提问/确认型：右下角文字按钮）。
     pub(super) fn open_confirm(
         &mut self,
         title: String,
@@ -205,10 +209,10 @@ impl TincApp {
         destructive: bool,
         action: ConfirmAction,
     ) {
-        self.open_confirm_dialog(title, detail, action_label, destructive, action);
+        self.open_confirm_dialog(title, detail, action_label, destructive, action, false);
     }
 
-    /// 打开窗口内非阻塞确认浮层；右上角采用图标按钮（关闭 X + 有语义图标的操作）。
+    /// 打开窗口内非阻塞确认浮层底层构造。
     pub(super) fn open_confirm_dialog(
         &mut self,
         title: String,
@@ -216,6 +220,7 @@ impl TincApp {
         action_label: String,
         destructive: bool,
         action: ConfirmAction,
+        is_info: bool,
     ) {
         self.dismiss_tooltip();
         self.dismiss_popover(false);
@@ -251,6 +256,7 @@ impl TincApp {
             motion: ui_state::CardMotion::new(),
             cached_detail_max_w: None,
             cached_detail_lines: None,
+            is_info,
             manual: false,
             manual_tab: ManualTab::Agent,
             manual_tab_rects: [Rect::new(0.0, 0.0, 0.0, 0.0); 3],
@@ -264,7 +270,7 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 打开带滚动正文的信息浮层（更新说明、命令行手册等共用）；主按钮执行 action，次按钮关闭。
+    /// 打开带滚动正文的信息浮层（更新说明、使用手册等共用）：右上角图标按钮。
     pub(super) fn open_info_dialog(
         &mut self,
         title: String,
@@ -272,7 +278,7 @@ impl TincApp {
         action_label: String,
         action: ConfirmAction,
     ) {
-        self.open_confirm_dialog(title, detail, action_label, false, action);
+        self.open_confirm_dialog(title, detail, action_label, false, action, true);
     }
 
     /// 打开内置「使用手册」浮层（Agent 协作 / 终端特性 / 命令行），复用信息卡片与正文滚动。

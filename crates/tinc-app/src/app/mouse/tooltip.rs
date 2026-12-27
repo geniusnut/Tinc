@@ -261,6 +261,9 @@ impl TincApp {
         &self,
     ) -> Option<(Rect, Cow<'static, str>, Option<Cow<'static, str>>)> {
         if let Some(confirm) = self.window_host.confirm.as_ref() {
+            if !confirm.is_info {
+                return None;
+            }
             let hit = confirm.hover?;
             let (rect, label) = match hit {
                 ConfirmHit::Confirm => (confirm.confirm_rect, Cow::Owned(confirm.action_label.clone())),

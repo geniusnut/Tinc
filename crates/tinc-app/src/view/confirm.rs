@@ -15,12 +15,12 @@ const PAD: f32 = SETTINGS_PAD;
 const BUTTON_H: f32 = SETTINGS_CONTROL_H;
 /// 按钮间距（逻辑像素）。
 const BUTTON_GAP: f32 = 8.0;
-/// 主句行高（逻辑像素）。
-const TITLE_LINE: f32 = 22.0;
-/// 说明行高（逻辑像素）。
-const DETAIL_LINE: f32 = 19.0;
-/// 卡片最小 / 最大宽度（逻辑像素）。
-const MIN_W: f32 = 340.0;
+/// 主句行高（逻辑像素，对齐 Winc `view/alert.rs` `LINE`）。
+const TITLE_LINE: f32 = 20.0;
+/// 说明行高（逻辑像素，对齐 Winc `view/alert.rs` `LINE - 2.0`）。
+const DETAIL_LINE: f32 = 18.0;
+/// 卡片最小 / 最大宽度（逻辑像素，对齐 Winc `view/alert.rs`）。
+const MIN_W: f32 = 320.0;
 const MAX_W: f32 = 500.0;
 /// 命令行手册的固定阅读尺寸（窗口不足时按可用空间收缩）。
 const MANUAL_W: f32 = 640.0;
@@ -69,9 +69,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let detail_size = app.theme_state.fonts.ui_small;
     let title_text = confirm.title.clone();
     let detail_text = confirm.detail.clone();
+    let is_info = confirm.is_info;
     let has_confirm_btn = !matches!(confirm.action, ConfirmAction::DismissOnly);
     let action_label = confirm.action_label.clone();
-    let action_icon = confirm_action_icon(&confirm.action);
+    let action_icon = is_info.then(|| confirm_action_icon(&confirm.action)).flatten();
     let destructive = confirm.destructive;
     let hover = confirm.hover;
     let focused_btn = confirm.focused;
@@ -89,7 +90,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         pill_button_width(frame, app, &action_label, 28.0, 72.0)
     };
-    let cancel_w = BUTTON_H;
+    let cancel_label = tr("取消", "Cancel");
+    let cancel_w = if is_info {
+        BUTTON_H
+    } else {
+        pill_button_width(frame, app, cancel_label, 28.0, 72.0)
+    };
     let buttons_w = if has_confirm_btn {
         action_w + BUTTON_GAP + cancel_w
     } else {
@@ -127,7 +133,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let text_w = (card_w - PAD * 2.0).max(120.0);
     let wrap_w = (text_w - 8.0).max(120.0);
     let wrap_w_bits = wrap_w.to_bits();
-    let title_w = (text_w - buttons_w - HEADER_GAP).max(80.0);
+    let title_w = if is_info {
+        (text_w - buttons_w - HEADER_GAP).max(80.0)
+    } else {
+        text_w
+    };
     let mut title_lines = wrap_lines(frame, title_size, &title_text, title_w);
 
     let search_block_h = if manual {
@@ -135,8 +145,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         0.0
     };
+    let vertical_buttons = !is_info && has_confirm_btn && buttons_w > text_w;
+    let footer_buttons_h = if vertical_buttons {
+        BUTTON_H * 2.0 + BUTTON_GAP
+    } else {
+        BUTTON_H
+    };
+    let footer_h = if is_info { 0.0 } else { PAD + footer_buttons_h };
     let max_card_h = (full.h - 24.0).max(PAD * 2.0 + BUTTON_H + TITLE_LINE);
-    let max_title_lines = (((max_card_h - PAD * 2.0 - search_block_h).max(TITLE_LINE)) / TITLE_LINE)
+    let max_title_lines = (((max_card_h - PAD * 2.0 - search_block_h - footer_h).max(TITLE_LINE)) / TITLE_LINE)
         .floor() as usize;
     if title_lines.len() > max_title_lines.max(1) {
         title_lines.truncate(max_title_lines.max(1));
@@ -146,7 +163,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
     let title_h = title_lines.len() as f32 * TITLE_LINE;
-    let header_h = title_h.max(BUTTON_H);
+    let header_h = if is_info { title_h.max(BUTTON_H) } else { title_h };
 
     let detail_lines: std::sync::Arc<[String]> = if manual || release_notes || detail_text.is_empty() {
         std::sync::Arc::from([])
@@ -232,12 +249,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         detail_lines.len() as f32 * DETAIL_LINE
     };
     let (detail_view_h, detail_max_scroll, card_h) = if manual {
-        let minimum_h = PAD * 2.0 + header_h + search_block_h + 6.0;
+        let minimum_h = PAD * 2.0 + header_h + search_block_h + footer_h + 6.0;
         let card_h = MANUAL_H.min(max_card_h).max(minimum_h).round();
-        let view_h = (card_h - PAD * 2.0 - header_h - search_block_h - 6.0).max(0.0);
+        let view_h = (card_h - PAD * 2.0 - header_h - search_block_h - footer_h - 6.0).max(0.0);
         (view_h, (detail_content_h - view_h).max(0.0), card_h)
     } else {
-        let max_detail_h = (max_card_h - PAD * 2.0 - header_h - search_block_h - 6.0)
+        let max_detail_h = (max_card_h - PAD * 2.0 - header_h - search_block_h - footer_h - 6.0)
             .clamp(0.0, 320.0);
         let view_h = detail_content_h.min(max_detail_h);
         let max_scroll = (detail_content_h - view_h).max(0.0);
@@ -247,7 +264,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 6.0 + view_h
             } else {
                 0.0
-            };
+            }
+            + footer_h;
         let card_h = (PAD * 2.0 + text_h).min(max_card_h).round();
         (view_h, max_scroll, card_h)
     };
@@ -261,12 +279,34 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     let header_y = card.y + PAD;
     let title_y = header_y + ((header_h - title_h) / 2.0).max(0.0);
-    let button_y = header_y + ((header_h - BUTTON_H) / 2.0).max(0.0);
-    let cancel_rect = Rect::new(card.right() - PAD - cancel_w, button_y, cancel_w, BUTTON_H);
-    let confirm_rect = if has_confirm_btn {
-        Rect::new(cancel_rect.x - BUTTON_GAP - action_w, button_y, action_w, BUTTON_H)
+    let (confirm_rect, cancel_rect) = if is_info {
+        let button_y = header_y + ((header_h - BUTTON_H) / 2.0).max(0.0);
+        let cancel = Rect::new(card.right() - PAD - cancel_w, button_y, cancel_w, BUTTON_H);
+        let confirm = if has_confirm_btn {
+            Rect::new(cancel.x - BUTTON_GAP - action_w, button_y, action_w, BUTTON_H)
+        } else {
+            Rect::new(0.0, 0.0, 0.0, 0.0)
+        };
+        (confirm, cancel)
+    } else if vertical_buttons {
+        // 窄窗放不下横向一排时对齐 Winc `view/alert.rs`：纵向满宽排列，主操作在上、取消在下。
+        let top = card.bottom() - PAD - footer_buttons_h;
+        let confirm = Rect::new(card.x + PAD, top, text_w, BUTTON_H);
+        let cancel = Rect::new(card.x + PAD, top + BUTTON_H + BUTTON_GAP, text_w, BUTTON_H);
+        (confirm, cancel)
     } else {
-        Rect::new(0.0, 0.0, 0.0, 0.0)
+        let button_y = card.bottom() - PAD - BUTTON_H;
+        let confirm = if has_confirm_btn {
+            Rect::new(card.right() - PAD - action_w, button_y, action_w, BUTTON_H)
+        } else {
+            Rect::new(0.0, 0.0, 0.0, 0.0)
+        };
+        let cancel = if has_confirm_btn {
+            Rect::new(confirm.x - BUTTON_GAP - cancel_w, button_y, cancel_w, BUTTON_H)
+        } else {
+            Rect::new(card.right() - PAD - cancel_w, button_y, cancel_w, BUTTON_H)
+        };
+        (confirm, cancel)
     };
     let tab_bar_rect = if manual {
         Rect::new(card.x + PAD, header_y + header_h + MANUAL_TAB_GAP, text_w, MANUAL_TAB_H)
@@ -315,13 +355,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             y += TITLE_LINE;
         }
 
-        // 操作按钮放在标题栏右侧，内容区因此从干净的标题下方开始。
+        // 信息展示型对话框（更新日志、使用手册）：右上角图标按钮；
+        // 提问/确认型对话框（关窗、粘贴、权限确认等）：右下角文字按钮。
         if has_confirm_btn {
+            if focused_btn == ConfirmHit::Confirm {
+                let ring_color = if destructive { p.error } else { p.accent };
+                draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
+            }
             if let Some(icon) = action_icon {
-                if focused_btn == ConfirmHit::Confirm {
-                    let ring_color = if destructive { p.error } else { p.accent };
-                    draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
-                }
                 draw_action_icon_button(
                     frame,
                     p,
@@ -332,10 +373,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                     destructive,
                 );
             } else {
-                if focused_btn == ConfirmHit::Confirm {
-                    let ring_color = if destructive { p.error } else { p.accent };
-                    draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
-                }
                 let confirm_role = if destructive {
                     PillButtonRole::Destructive
                 } else {
@@ -358,9 +395,24 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         if focused_btn == ConfirmHit::Cancel {
             draw_focus_ring(frame, cancel_rect, RADIUS_ROW, p.accent, p.editor_bg, card);
         }
-        draw_button(frame, p, cancel_rect, card, hover == Some(ConfirmHit::Cancel), false);
-        let cancel_color = if hover == Some(ConfirmHit::Cancel) { p.text } else { p.text_muted };
-        icons::close(frame, center(cancel_rect), 9.0, cancel_color, card);
+        if is_info {
+            draw_button(frame, p, cancel_rect, card, hover == Some(ConfirmHit::Cancel), false);
+            let cancel_color = if hover == Some(ConfirmHit::Cancel) { p.text } else { p.text_muted };
+            icons::close(frame, center(cancel_rect), 9.0, cancel_color, card);
+        } else {
+            draw_pill_button(
+                app,
+                frame,
+                PillButton {
+                    rect: cancel_rect,
+                    label: cancel_label,
+                    role: PillButtonRole::Secondary,
+                    hovered: hover == Some(ConfirmHit::Cancel),
+                    enabled: true,
+                },
+                card,
+            );
+        }
 
         if manual {
             frame.rect_clipped(tab_bar_rect, RADIUS_ROW + 2.0, tab_track_bg(p), card);
@@ -470,6 +522,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                         clip: detail_clip,
                     },
                 );
+                if !is_info {
+                    let sep_y = (detail_clip.bottom() + PAD / 2.0).round();
+                    frame.rect_clipped(
+                        Rect::new(card.x + PAD, sep_y, text_w, 1.0),
+                        0.0,
+                        p.separator,
+                        card,
+                    );
+                }
             }
         }
     });
