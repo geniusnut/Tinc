@@ -24,10 +24,8 @@ impl TincApp {
             return;
         }
         let hit = self.settings.hit_at(x, y);
-        // 鼠标点选也更新键盘导航焦点；点遮罩/卡片/关闭按钮时退出导航。
-        if !hit.is_some_and(settings::is_keyboard_navigable) {
-            self.settings.keyboard_hit = None;
-        }
+        // 鼠标点选时退出键盘导航焦点，避免点击控件后残留蓝色焦点环（对齐 Winc）。
+        self.settings.keyboard_hit = None;
         #[cfg(not(target_os = "macos"))]
         if let Some(settings::Hit::WinControl(control)) = hit {
             self.trigger_window_control(control);
@@ -66,9 +64,6 @@ impl TincApp {
             self.cancel_shortcut_recording();
             return;
         };
-        if settings::is_keyboard_navigable(hit) {
-            self.settings.keyboard_hit = Some(hit);
-        }
         if self.settings.recorder.is_some()
             && !matches!(
                 hit,

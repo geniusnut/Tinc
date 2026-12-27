@@ -676,7 +676,6 @@ impl TincApp {
     pub(crate) fn open_settings_page(&mut self, page: Option<settings::Page>) {
         self.commit_active_settings_field();
         self.cancel_shortcut_recording();
-        let open_search = page.is_none();
         if let Some(page) = page {
             if page == settings::Page::About {
                 self.settings.search.set_text("");
@@ -685,9 +684,7 @@ impl TincApp {
             self.settings.scroll = 0.0;
         }
         self.open_settings();
-        if open_search {
-            self.set_focus(Focus::SettingsField(settings::SettingsTextField::Search));
-        }
+        self.set_focus(Focus::Terminal);
         self.request_redraw();
     }
 
