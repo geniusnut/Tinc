@@ -309,7 +309,15 @@ impl TtyEditor {
     fn sync_busy_draft(&mut self, ui: &Arc<TerminalUI>) {
         let text = self.line_text();
         self.busy_draft_pending = !text.is_empty();
-        ui.set_busy_draft(&text);
+        ui.set_busy_draft(&text, self.cursor);
+    }
+
+    fn redraw_active_input(&mut self, ui: &Arc<TerminalUI>) {
+        if ui.busy.load(Ordering::SeqCst) {
+            self.sync_busy_draft(ui);
+        } else {
+            self.redraw_composer(ui);
+        }
     }
 
     fn is_single_line(&self) -> bool {
@@ -599,30 +607,34 @@ impl TtyEditor {
     }
 
     fn move_left(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor > 0 && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor > 0 && (busy || self.is_single_line()) {
             self.cursor -= 1;
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
     fn move_right(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor < self.line_chars.len() && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor < self.line_chars.len() && (busy || self.is_single_line()) {
             self.cursor += 1;
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
     fn move_home(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor > 0 && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor > 0 && (busy || self.is_single_line()) {
             self.cursor = 0;
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
     fn move_end(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor < self.line_chars.len() && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor < self.line_chars.len() && (busy || self.is_single_line()) {
             self.cursor = self.line_chars.len();
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
@@ -650,16 +662,18 @@ impl TtyEditor {
     }
 
     fn move_word_left(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor > 0 && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor > 0 && (busy || self.is_single_line()) {
             self.cursor = self.word_left_pos();
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
     fn move_word_right(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor < self.line_chars.len() && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor < self.line_chars.len() && (busy || self.is_single_line()) {
             self.cursor = self.word_right_pos();
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
@@ -672,26 +686,24 @@ impl TtyEditor {
         self.line_chars.drain(target..self.cursor);
         self.cursor = target;
         self.slash_dismissed = false;
-        if busy {
-            self.sync_busy_draft(ui);
-        } else {
-            self.redraw_composer(ui);
-        }
+        self.redraw_active_input(ui);
     }
 
     fn kill_to_end(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor < self.line_chars.len() && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor < self.line_chars.len() && (busy || self.is_single_line()) {
             self.line_chars.truncate(self.cursor);
             self.slash_dismissed = false;
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
     fn delete_at_cursor(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor < self.line_chars.len() && self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor < self.line_chars.len() && (busy || self.is_single_line()) {
             self.line_chars.remove(self.cursor);
             self.slash_dismissed = false;
-            self.redraw_composer(ui);
+            self.redraw_active_input(ui);
         }
     }
 
@@ -831,19 +843,20 @@ impl TtyEditor {
                             if p.selected != prev {
                                 p.redraw(ui);
                             }
-                        } else if !ui.has_pending_permission() && !ui.busy.load(Ordering::SeqCst) {
+                        } else if !ui.has_pending_permission() {
+                            let busy = ui.busy.load(Ordering::SeqCst);
                             match key {
                                 EscKey::Left => self.move_left(ui),
                                 EscKey::Right => self.move_right(ui),
-                                EscKey::Up => self.history_prev(ui),
-                                EscKey::Down => self.history_next(ui),
+                                EscKey::Up if !busy => self.history_prev(ui),
+                                EscKey::Down if !busy => self.history_next(ui),
                                 EscKey::Home => self.move_home(ui),
                                 EscKey::End => self.move_end(ui),
                                 EscKey::Delete => self.delete_at_cursor(ui),
                                 EscKey::WordLeft => self.move_word_left(ui),
                                 EscKey::WordRight => self.move_word_right(ui),
-                                EscKey::Newline => self.insert_newline(ui),
-                                EscKey::Other => {}
+                                EscKey::Newline if !busy => self.insert_newline(ui),
+                                _ => {}
                             }
                         }
                         continue;
@@ -885,16 +898,14 @@ impl TtyEditor {
             match b {
                 0x01 => {
                     self.raw_buf.drain(..1);
-                    if !ui.busy.load(Ordering::SeqCst) {
-                        self.move_home(ui);
-                    }
+                    self.move_home(ui);
                 }
                 0x03 => {
                     self.raw_buf.drain(..1);
                     let was_single = self.is_single_line();
                     self.clear_line_state();
                     if ui.busy.load(Ordering::SeqCst) {
-                        ui.set_busy_draft("");
+                        ui.set_busy_draft("", 0);
                         let sid = ui.current_session_id();
                         let dropped = ui.queue.clear_pending();
                         if dropped > 0 {
@@ -903,7 +914,7 @@ impl TtyEditor {
                                 "\x1b[2m^C (cleared {dropped} queued)\x1b[0m"
                             ));
                         } else {
-                            ui.write_stdout("^C\n");
+                            ui.print_line("^C");
                         }
                         let _ = bridge.notify("session/cancel", |w| {
                             w.field_str("sessionId", &sid);
@@ -925,15 +936,11 @@ impl TtyEditor {
                 }
                 0x05 => {
                     self.raw_buf.drain(..1);
-                    if !ui.busy.load(Ordering::SeqCst) {
-                        self.move_end(ui);
-                    }
+                    self.move_end(ui);
                 }
                 0x0B => {
                     self.raw_buf.drain(..1);
-                    if !ui.busy.load(Ordering::SeqCst) {
-                        self.kill_to_end(ui);
-                    }
+                    self.kill_to_end(ui);
                 }
                 0x0C => {
                     self.raw_buf.drain(..1);
@@ -1100,9 +1107,14 @@ impl TtyEditor {
                                 }
                             }
                         }
-                    } else if !text.trim().is_empty() {
-                        self.push_history(&text);
-                        ui.enqueue_followup(&text);
+                    } else {
+                        self.busy_draft_pending = false;
+                        if !text.trim().is_empty() {
+                            self.push_history(&text);
+                            ui.enqueue_followup(&text);
+                        } else if !text.is_empty() {
+                            ui.set_busy_draft("", 0);
+                        }
                     }
                 }
                 0x7F | 0x08 => {
@@ -1135,7 +1147,7 @@ impl TtyEditor {
                     self.utf8_pending.clear();
                     if ui.busy.load(Ordering::SeqCst) {
                         self.clear_line_state();
-                        ui.set_busy_draft("");
+                        ui.set_busy_draft("", 0);
                     } else if self.is_single_line() {
                         self.line_chars.drain(..self.cursor);
                         self.cursor = 0;

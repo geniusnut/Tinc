@@ -26,38 +26,181 @@ enum StreamMode {
     Message,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BusyDockShown {
+    None,
+    /// 绘制在全新空行起始处（挂起时只需上移 1 行清屏）。
+    FreshLine,
+    /// 绘制在未换行输出行下方（挂起时清掉 Dock 后还需回到原输出行 `col` 列）。
+    MidLine { col: usize },
+}
+
+/// 将运行中输入草稿压平为单行并围绕光标按可视列宽 `budget` 滑动裁切，
+/// 确保持久底部 Dock 的输入行严格不折行（恒占 4 行）。
+fn fit_dock_input(text: &str, cursor_char_idx: usize, budget: usize) -> (String, usize) {
+    let budget = budget.max(1);
+    let chars: Vec<(char, usize)> = text
+        .chars()
+        .map(|c| {
+            let ch = if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            };
+            (ch, crate::tty::char_display_width(ch).max(1))
+        })
+        .collect();
+    let cursor = cursor_char_idx.min(chars.len());
+    let total_w: usize = chars.iter().map(|&(_, w)| w).sum();
+    if total_w <= budget {
+        let s: String = chars.iter().map(|&(c, _)| c).collect();
+        let col: usize = chars[..cursor].iter().map(|&(_, w)| w).sum();
+        return (s, col);
+    }
+
+    // 若光标不在末尾，先为光标下字符预留显示宽度，再尽量向左保留上下文并向右补齐剩余列宽。
+    let right_min = if cursor < chars.len() {
+        chars[cursor].1.min(budget)
+    } else {
+        0
+    };
+    let left_budget = budget - right_min;
+    let mut start = cursor;
+    let mut used = 0usize;
+    while start > 0 {
+        let w = chars[start - 1].1;
+        if used + w > left_budget {
+            break;
+        }
+        start -= 1;
+        used += w;
+    }
+    let mut end = cursor;
+    while end < chars.len() {
+        let w = chars[end].1;
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        end += 1;
+    }
+    let s: String = chars[start..end].iter().map(|&(c, _)| c).collect();
+    let col: usize = chars[start..cursor].iter().map(|&(_, w)| w).sum();
+    (s, col)
+}
+
+/// 按可见显示列宽更新当前不完整输出行的光标列：跳过 CSI/OSC ANSI 转义序列，遇到 `\n`/`\r` 归零。
+fn advance_display_col(col: &mut usize, text: &str) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    let mut prev = '\0';
+                    for c in chars.by_ref() {
+                        if c == '\x07' || (prev == '\x1b' && c == '\\') {
+                            break;
+                        }
+                        prev = c;
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => break,
+            }
+            continue;
+        }
+        if matches!(ch, '\n' | '\r') {
+            *col = 0;
+        } else if !ch.is_control() {
+            *col = col.saturating_add(crate::tty::char_display_width(ch));
+        }
+    }
+}
+
 struct OutputState {
     stream_mode: StreamMode,
     need_newline: bool,
     tool_started_at: Option<Instant>,
     /// 当前是否打开着整轮对话的 `OSC 133` 可折叠区块（`emit_prompt` 发出 `133;A/B`，提交后 `133;C`，整轮结束统一 `133;D`）。
     osc133_turn_open: bool,
-    /// 运行中（`busy`）用户正在键入的排队追问草稿；流式输出前先擦除底部草稿行，输出后再重绘，避免文字交错。
-    busy_draft: Option<String>,
-    /// 当前终端最底行是否正显示着 `busy_draft`。
-    busy_draft_shown: bool,
+    /// 当前是否应显示运行中持久底部 Dock（仅 `is_tty && interactive && busy && !perm_pending` 为真）。
+    busy_dock_active: bool,
+    /// 当前终端最底部是否正显示着 4 行持久 Dock 及其锚定方式。
+    busy_dock_shown: BusyDockShown,
+    /// 运行中（`busy`）用户正在编辑的追问草稿文本。
+    busy_draft_text: String,
+    /// 运行中追问草稿的光标字符下标。
+    busy_draft_cursor: usize,
+    /// 当前未换行流式输出行的累计显示列宽。
+    stream_col: usize,
     md: crate::md_render::StreamAnsiRenderer,
 }
 
 impl OutputState {
-    fn suspend_busy_draft(&mut self, stdout: &mut impl Write) {
-        if self.busy_draft_shown {
-            let _ = stdout.write_all(b"\r\x1b[2K");
-            self.busy_draft_shown = false;
+    fn suspend_busy_dock(&mut self, stdout: &mut impl Write) {
+        match self.busy_dock_shown {
+            BusyDockShown::None => {}
+            BusyDockShown::FreshLine => {
+                let _ = stdout.write_all(b"\x1b[1A\r\x1b[J");
+            }
+            BusyDockShown::MidLine { col } => {
+                let _ = stdout.write_all(b"\x1b[1A\r\x1b[J\x1b[1A\r");
+                if col > 0 {
+                    let _ = write!(stdout, "\x1b[{col}C");
+                }
+            }
         }
+        self.busy_dock_shown = BusyDockShown::None;
     }
 
-    fn resume_busy_draft(&mut self, stdout: &mut impl Write, is_tty: bool) {
-        if !is_tty || self.busy_draft_shown || self.need_newline {
+    fn resume_busy_dock(
+        &mut self,
+        stdout: &mut impl Write,
+        is_tty: bool,
+        cols: usize,
+        footer: &str,
+    ) {
+        if !is_tty || !self.busy_dock_active || self.busy_dock_shown != BusyDockShown::None {
             return;
         }
-        if let Some(ref draft) = self.busy_draft {
-            let cols = terminal_cols().saturating_sub(4).max(10);
-            let single = draft.replace('\n', " ");
-            let shown = truncate_display_width(&single, cols);
-            let _ = write!(stdout, "\r\x1b[2m↳ {shown}\x1b[0m");
-            self.busy_draft_shown = true;
-        }
+        let width = cols.max(1);
+        let shown = if self.need_newline {
+            let col = self.stream_col % width;
+            // 恰好停在终端右边界延迟折行点时暂不挂 Dock，避免上移行数歧义。
+            if self.stream_col > 0 && col == 0 {
+                return;
+            }
+            let _ = stdout.write_all(b"\n");
+            BusyDockShown::MidLine { col }
+        } else {
+            BusyDockShown::FreshLine
+        };
+        let rule = hairline_rule(cols, true);
+        let budget = cols.saturating_sub(3).max(1);
+        let (input_disp, target_col) = if self.busy_draft_text.is_empty() {
+            let ph = truncate_display_width(TerminalUI::busy_input_placeholder(), budget);
+            (format!("\x1b[2m{ph}\x1b[0m"), 2)
+        } else {
+            let (fit, cursor_col) =
+                fit_dock_input(&self.busy_draft_text, self.busy_draft_cursor, budget);
+            (fit, 2 + cursor_col)
+        };
+        let _ = write!(
+            stdout,
+            "{rule}\n\x1b[1;36m❯\x1b[0m {input_disp}\n{rule}\n{footer}\x1b[2A\r\x1b[{target_col}C"
+        );
+        self.busy_dock_shown = shown;
     }
 
     fn flush_markdown(&mut self, stdout: &mut impl Write, reset_state: bool) {
@@ -65,18 +208,24 @@ impl OutputState {
         if !tail.is_empty() {
             let _ = stdout.write_all(tail.as_bytes());
             self.need_newline = !tail.ends_with('\n');
+            if self.need_newline {
+                advance_display_col(&mut self.stream_col, &tail);
+            } else {
+                self.stream_col = 0;
+            }
         }
     }
 
     /// 冲刷待输出的流式 Markdown 尾部并在需要时补齐换行，为新一行状态/工具/权限输出做准备。
     fn begin_block_line(&mut self, stdout: &mut impl Write, is_tty: bool) {
-        self.suspend_busy_draft(stdout);
+        self.suspend_busy_dock(stdout);
         if is_tty {
             self.flush_markdown(stdout, false);
         }
         if self.need_newline {
             let _ = stdout.write_all(b"\n");
             self.need_newline = false;
+            self.stream_col = 0;
         }
     }
 
@@ -86,6 +235,8 @@ impl OutputState {
         stdout: &mut impl Write,
         is_tty: bool,
         raw_text: &str,
+        cols: usize,
+        footer: &str,
     ) -> bool {
         let text = sanitize_multiline(raw_text);
         if text.is_empty() {
@@ -99,31 +250,42 @@ impl OutputState {
             self.begin_block_line(stdout, is_tty);
             if is_tty {
                 let _ = write!(stdout, "\x1b[2m◌ {trimmed_start}\x1b[0m");
+                self.stream_col = 2;
             } else {
                 let _ = write!(stdout, "[thought] {trimmed_start}");
+                self.stream_col = 10;
             }
+            advance_display_col(&mut self.stream_col, trimmed_start);
             self.need_newline = !trimmed_start.ends_with('\n');
+            if !self.need_newline {
+                self.stream_col = 0;
+            }
             self.stream_mode = StreamMode::Thought;
         } else {
-            self.suspend_busy_draft(stdout);
+            self.suspend_busy_dock(stdout);
             if is_tty {
                 let _ = write!(stdout, "\x1b[2m{text}\x1b[0m");
             } else {
                 let _ = stdout.write_all(text.as_bytes());
             }
+            advance_display_col(&mut self.stream_col, &text);
             self.need_newline = !text.ends_with('\n');
+            if !self.need_newline {
+                self.stream_col = 0;
+            }
         }
-        self.resume_busy_draft(stdout, is_tty);
+        self.resume_busy_dock(stdout, is_tty, cols, footer);
         true
     }
 
-    /// 闭合当前整轮对话的 `OSC 133` 可折叠区块（保留尚未发送的 `busy_draft`，避免紧接着执行排队追问时丢失草稿显示）。
+    /// 闭合当前整轮对话的 `OSC 133` 可折叠区块（彻底擦除运行中 Dock，避免污染折叠块内容）。
     fn close_osc133_turn(&mut self, stdout: &mut impl Write, exit_code: i32) {
-        self.suspend_busy_draft(stdout);
+        self.suspend_busy_dock(stdout);
         if self.osc133_turn_open {
             if self.need_newline {
                 let _ = stdout.write_all(b"\n");
                 self.need_newline = false;
+                self.stream_col = 0;
             }
             let _ = write!(stdout, "\x1b]133;D;{exit_code}\x07");
             self.osc133_turn_open = false;
@@ -189,6 +351,13 @@ impl PromptQueue {
 
     fn is_empty(&self) -> bool {
         self.items.lock().map(|q| q.is_empty()).unwrap_or(true)
+    }
+
+    pub(super) fn pending_count(&self) -> usize {
+        self.items
+            .lock()
+            .map(|q| q.iter().filter(|x| x.is_some()).count())
+            .unwrap_or(0)
     }
 }
 
@@ -395,8 +564,11 @@ impl TerminalUI {
                 need_newline: false,
                 tool_started_at: None,
                 osc133_turn_open: false,
-                busy_draft: None,
-                busy_draft_shown: false,
+                busy_dock_active: false,
+                busy_dock_shown: BusyDockShown::None,
+                busy_draft_text: String::new(),
+                busy_draft_cursor: 0,
+                stream_col: 0,
                 md: crate::md_render::StreamAnsiRenderer::default(),
             }),
             stop: AtomicBool::new(false),
@@ -561,8 +733,15 @@ impl TerminalUI {
         format!("{color}{badge}\x1b[0m\x1b[2m{rest_fit}\x1b[0m")
     }
 
-    /// 格式化底部 1 行就绪微状态栏。
-    pub(super) fn format_ready_footer(&self, cols: usize) -> String {
+    /// 底部运行中输入框占位提示文案（中英双语）。
+    pub(super) fn busy_input_placeholder() -> &'static str {
+        tr(
+            "正在运行，输入可排队追问…",
+            "Working — type to queue a follow-up…",
+        )
+    }
+
+    fn footer_meta_prefix(&self) -> String {
         let model = self.status_model_label();
         let mut meta = format!(" · {model}");
         if let Some(usage) = self.status_usage_label() {
@@ -572,11 +751,31 @@ impl TerminalUI {
         if self.skip_permissions() {
             meta.push_str(tr(" · 自动审批", " · auto"));
         }
+        meta
+    }
+
+    /// 格式化底部 1 行就绪微状态栏。
+    pub(super) fn format_ready_footer(&self, cols: usize) -> String {
+        let mut meta = self.footer_meta_prefix();
         meta.push_str(tr(
             "   Enter 发送 · / 命令 · ! 本地 · @ 文件 · ^D 退出",
             "   Enter send · / commands · ! local · @ files · ^D quit",
         ));
         Self::format_status_footer("\x1b[32m", tr("● 就绪", "● Ready"), &meta, cols)
+    }
+
+    /// 格式化底部 1 行运行中微状态栏（在获取 `self.out` 锁之前调用）。
+    pub(super) fn format_busy_footer(&self, cols: usize) -> String {
+        let mut meta = self.footer_meta_prefix();
+        let queued = self.queue.pending_count();
+        if queued > 0 {
+            meta.push_str(&tr_fmt!(" · 已排队 {queued} 条", " · {queued} queued"));
+        }
+        meta.push_str(tr(
+            "   Enter 排队追问 · ^C 取消",
+            "   Enter queue · ^C cancel",
+        ));
+        Self::format_status_footer("\x1b[33m", tr("● 运行中", "● Working"), &meta, cols)
     }
 
     /// 输出极简 1 行会话头；`with_rule` 为 `true` 时附带细分隔线（避免与紧随其后的 `emit_prompt` 叠出双横线）。
@@ -618,12 +817,16 @@ impl TerminalUI {
     }
 
     pub(super) fn print_line(&self, line: &str) {
+        let cols = terminal_cols();
+        let footer = self.format_busy_footer(cols);
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
             st.begin_block_line(&mut stdout, self.is_tty);
             let _ = writeln!(stdout, "{line}");
-            let _ = stdout.flush();
+            st.stream_col = 0;
             st.stream_mode = StreamMode::None;
+            st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
+            let _ = stdout.flush();
         }
     }
 
@@ -634,6 +837,8 @@ impl TerminalUI {
         let Some(kind) = upd.get("sessionUpdate").and_then(Json::as_str) else {
             return;
         };
+        let cols = terminal_cols();
+        let footer = self.format_busy_footer(cols);
         let Ok(mut st) = self.out.lock() else {
             return;
         };
@@ -648,7 +853,7 @@ impl TerminalUI {
                     .and_then(|c| c.get("text"))
                     .and_then(Json::as_str)
                     .unwrap_or("");
-                if st.write_thought_chunk(&mut stdout, self.is_tty, text) {
+                if st.write_thought_chunk(&mut stdout, self.is_tty, text, cols, &footer) {
                     let _ = stdout.flush();
                 }
             }
@@ -686,7 +891,8 @@ impl TerminalUI {
                     st.stream_mode = StreamMode::None;
                 }
                 let _ = stdout.write_all(osc.as_bytes());
-                st.resume_busy_draft(&mut stdout, self.is_tty);
+                st.stream_col = 0;
+                st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
                 let _ = stdout.flush();
             }
             "tool_call_update" => {
@@ -745,10 +951,11 @@ impl TerminalUI {
                 } else {
                     let _ = writeln!(stdout, "[tool {status}]{elapsed}{extra}");
                 }
-                st.resume_busy_draft(&mut stdout, self.is_tty);
-                let _ = stdout.flush();
                 st.need_newline = false;
+                st.stream_col = 0;
                 st.stream_mode = StreamMode::None;
+                st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
+                let _ = stdout.flush();
             }
             "agent_message_chunk" => {
                 if let Some(content) = upd.get("content")
@@ -757,20 +964,31 @@ impl TerminalUI {
                     && !text.is_empty()
                 {
                     let text = sanitize_multiline(text);
-                    st.suspend_busy_draft(&mut stdout);
-                    if st.stream_mode != StreamMode::Message && st.need_newline {
-                        let _ = stdout.write_all(b"\n");
-                        st.need_newline = false;
-                    }
                     if self.is_tty {
                         let rendered = st.md.push(&text);
                         if !rendered.is_empty() {
+                            st.suspend_busy_dock(&mut stdout);
+                            if st.stream_mode != StreamMode::Message && st.need_newline {
+                                let _ = stdout.write_all(b"\n");
+                                st.need_newline = false;
+                                st.stream_col = 0;
+                            }
                             let _ = stdout.write_all(rendered.as_bytes());
                             st.need_newline = !rendered.ends_with('\n');
+                            if st.need_newline {
+                                advance_display_col(&mut st.stream_col, &rendered);
+                            } else {
+                                st.stream_col = 0;
+                            }
+                            st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
+                            let _ = stdout.flush();
                         }
-                        st.resume_busy_draft(&mut stdout, self.is_tty);
-                        let _ = stdout.flush();
                     } else {
+                        if st.stream_mode != StreamMode::Message && st.need_newline {
+                            let _ = stdout.write_all(b"\n");
+                            st.need_newline = false;
+                            st.stream_col = 0;
+                        }
                         let _ = stdout.write_all(text.as_bytes());
                         let _ = stdout.flush();
                         st.need_newline = !text.ends_with('\n');
@@ -821,8 +1039,9 @@ impl TerminalUI {
                         }
                     }
                     st.need_newline = false;
+                    st.stream_col = 0;
                     st.stream_mode = StreamMode::None;
-                    st.resume_busy_draft(&mut stdout, self.is_tty);
+                    st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
                     let _ = stdout.flush();
                 }
             }
@@ -895,6 +1114,7 @@ impl TerminalUI {
         }
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
+            st.busy_dock_active = false;
             st.begin_block_line(&mut stdout, self.is_tty);
             let osc = format_osc7501(
                 &self.app_name,
@@ -957,6 +1177,17 @@ impl TerminalUI {
             }
         }
         let next_state = if self.busy.load(Ordering::SeqCst) {
+            if self.interactive && self.is_tty {
+                let cols = terminal_cols();
+                let footer = self.format_busy_footer(cols);
+                if let Ok(mut st) = self.out.lock() {
+                    let mut stdout = io::stdout().lock();
+                    st.busy_dock_active = true;
+                    st.stream_col = 0;
+                    st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
+                    let _ = stdout.flush();
+                }
+            }
             "working"
         } else {
             "idle"
@@ -1016,27 +1247,27 @@ impl TerminalUI {
         }
     }
 
-    /// 更新运行中（`busy`）底部实时显示的追问草稿；传空字符串时擦除草稿行。
-    pub(super) fn set_busy_draft(&self, text: &str) {
+    /// 更新运行中（`busy`）底部持久 Dock 的输入草稿与光标位置；传空字符串时重置为空占位。
+    pub(super) fn set_busy_draft(&self, text: &str, cursor: usize) {
         if !self.is_tty {
             return;
         }
+        let cols = terminal_cols();
+        let footer = self.format_busy_footer(cols);
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
-            st.suspend_busy_draft(&mut stdout);
-            if text.is_empty() {
-                st.busy_draft = None;
-            } else {
-                st.busy_draft = Some(text.to_owned());
-                st.resume_busy_draft(&mut stdout, self.is_tty);
-            }
+            st.suspend_busy_dock(&mut stdout);
+            st.busy_draft_text.clear();
+            st.busy_draft_text.push_str(text);
+            st.busy_draft_cursor = cursor.min(st.busy_draft_text.chars().count());
+            st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
             let _ = stdout.flush();
         }
     }
 
     /// 运行中排队一条追问，返回当前队列中的位置（1-based）；空文本返回 0。
     pub(super) fn enqueue_followup(&self, text: &str) -> usize {
-        self.set_busy_draft("");
+        self.set_busy_draft("", 0);
         let cleaned = text.trim();
         if cleaned.is_empty() {
             return 0;
@@ -1066,6 +1297,7 @@ impl TerminalUI {
         }
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
+            st.busy_dock_active = false;
             st.close_osc133_turn(&mut stdout, exit_code);
             let _ = stdout.flush();
         }
@@ -1086,29 +1318,35 @@ impl TerminalUI {
             let session_id = self.current_session_id();
             self.busy.store(true, Ordering::SeqCst);
             let prompt_preview = preview_text(&text, 80);
-            if self.interactive
-                && let Ok(mut st) = self.out.lock()
-            {
-                let mut stdout = io::stdout().lock();
-                if queued_followup {
-                    st.begin_block_line(&mut stdout, self.is_tty);
-                    let display = text.replace('\n', "\n  ");
-                    if self.is_tty {
-                        let _ = write!(
-                            stdout,
-                            "\x1b]133;A\x07\x1b[1;36m❯\x1b[0m {display}\x1b]133;B\x07\n\x1b]133;C\x07"
-                        );
+            if self.interactive {
+                let cols = terminal_cols();
+                let footer = self.format_busy_footer(cols);
+                if let Ok(mut st) = self.out.lock() {
+                    let mut stdout = io::stdout().lock();
+                    if queued_followup {
+                        st.begin_block_line(&mut stdout, self.is_tty);
+                        let display = text.replace('\n', "\n  ");
+                        if self.is_tty {
+                            let _ = write!(
+                                stdout,
+                                "\x1b]133;A\x07\x1b[1;36m❯\x1b[0m {display}\x1b]133;B\x07\n\x1b]133;C\x07"
+                            );
+                        } else {
+                            let _ = write!(
+                                stdout,
+                                "\x1b]133;A\x07❯ {display}\x1b]133;B\x07\n\x1b]133;C\x07"
+                            );
+                        }
                     } else {
-                        let _ = write!(
-                            stdout,
-                            "\x1b]133;A\x07❯ {display}\x1b]133;B\x07\n\x1b]133;C\x07"
-                        );
+                        let _ = stdout.write_all(b"\x1b]133;C\x07");
                     }
-                } else {
-                    let _ = stdout.write_all(b"\x1b]133;C\x07");
+                    st.osc133_turn_open = true;
+                    st.need_newline = false;
+                    st.stream_col = 0;
+                    st.busy_dock_active = self.is_tty;
+                    st.resume_busy_dock(&mut stdout, self.is_tty, cols, &footer);
+                    let _ = stdout.flush();
                 }
-                let _ = stdout.flush();
-                st.osc133_turn_open = true;
             }
             self.emit_status("working", None, Some(&prompt_preview), None);
             let res = bridge.request(
@@ -1134,6 +1372,9 @@ impl TerminalUI {
                             .unwrap_or_else(|| err.compact());
                         let msg = sanitize_multiline(&msg);
                         self.had_error.store(true, Ordering::SeqCst);
+                        if let Ok(mut st) = self.out.lock() {
+                            st.busy_dock_active = false;
+                        }
                         self.print_line(&tr_fmt!("\n[错误] {msg}", "\n[error] {msg}"));
                         self.finish_active_block(1);
                         let err_preview = preview_text(&msg, 180);
@@ -1147,18 +1388,24 @@ impl TerminalUI {
                             .and_then(|r| r.get("stopReason"))
                             .and_then(Json::as_str);
                         if stop_reason == Some("cancelled") {
+                            if let Ok(mut st) = self.out.lock() {
+                                st.busy_dock_active = false;
+                            }
                             self.print_line(tr("[已取消]", "[cancelled]"));
                             self.finish_active_block(130);
                             ("idle", None, None)
                         } else {
                             if let Ok(mut st) = self.out.lock() {
                                 let mut stdout = io::stdout().lock();
+                                st.busy_dock_active = false;
+                                st.suspend_busy_dock(&mut stdout);
                                 if self.is_tty {
                                     st.flush_markdown(&mut stdout, true);
                                 }
                                 if st.need_newline {
                                     let _ = stdout.write_all(b"\n");
                                     st.need_newline = false;
+                                    st.stream_col = 0;
                                 }
                                 let _ = stdout.flush();
                             }
@@ -1170,6 +1417,9 @@ impl TerminalUI {
                 Err(err) => {
                     let err = sanitize_multiline(&err);
                     self.had_error.store(true, Ordering::SeqCst);
+                    if let Ok(mut st) = self.out.lock() {
+                        st.busy_dock_active = false;
+                    }
                     self.print_line(&tr_fmt!("\n[错误] {err}", "\n[error] {err}"));
                     self.finish_active_block(1);
                     let err_preview = preview_text(&err, 180);
@@ -1178,20 +1428,24 @@ impl TerminalUI {
             };
             self.busy.store(false, Ordering::SeqCst);
             if let Ok(mut st) = self.out.lock() {
+                let mut stdout = io::stdout().lock();
+                st.busy_dock_active = false;
+                st.suspend_busy_dock(&mut stdout);
                 if self.is_tty {
-                    let mut stdout = io::stdout().lock();
                     st.flush_markdown(&mut stdout, true);
-                    let _ = stdout.flush();
                 }
+                let _ = stdout.flush();
                 st.tool_started_at = None;
                 st.stream_mode = StreamMode::None;
+                st.stream_col = 0;
             }
             let emitted_prompt =
                 self.interactive && self.queue.is_empty() && !self.stop.load(Ordering::SeqCst);
             if emitted_prompt {
                 if let Ok(mut st) = self.out.lock() {
-                    st.busy_draft = None;
-                    st.busy_draft_shown = false;
+                    st.busy_draft_text.clear();
+                    st.busy_draft_cursor = 0;
+                    st.busy_dock_shown = BusyDockShown::None;
                 }
                 self.emit_prompt();
                 // 唤醒 TTY 输入循环：若用户在运行中已输入半截草稿，可立即回显到新的 `❯ ` 输入框中。
@@ -1364,23 +1618,26 @@ mod tests {
             need_newline: false,
             tool_started_at: None,
             osc133_turn_open: false,
-            busy_draft: None,
-            busy_draft_shown: false,
+            busy_dock_active: false,
+            busy_dock_shown: BusyDockShown::None,
+            busy_draft_text: String::new(),
+            busy_draft_cursor: 0,
+            stream_col: 0,
             md: crate::md_render::StreamAnsiRenderer::default(),
         };
 
         // TTY 模式：跳过开头空白/换行，连续片段同行拼接且仅首次输出 `◌ ` 前缀，保留模型换行
         let mut st = new_state();
         let mut buf = Vec::new();
-        assert!(!st.write_thought_chunk(&mut buf, true, "\n  \n"));
+        assert!(!st.write_thought_chunk(&mut buf, true, "\n  \n", 80, "footer"));
         assert!(buf.is_empty());
         assert_eq!(st.stream_mode, StreamMode::None);
 
-        assert!(st.write_thought_chunk(&mut buf, true, "\nLet's "));
-        assert!(st.write_thought_chunk(&mut buf, true, "check "));
-        assert!(st.write_thought_chunk(&mut buf, true, "this.\n"));
+        assert!(st.write_thought_chunk(&mut buf, true, "\nLet's ", 80, "footer"));
+        assert!(st.write_thought_chunk(&mut buf, true, "check ", 80, "footer"));
+        assert!(st.write_thought_chunk(&mut buf, true, "this.\n", 80, "footer"));
         assert!(!st.need_newline);
-        assert!(st.write_thought_chunk(&mut buf, true, "Next line"));
+        assert!(st.write_thought_chunk(&mut buf, true, "Next line", 80, "footer"));
         assert!(st.need_newline);
         assert_eq!(
             String::from_utf8(buf).expect("utf8"),
@@ -1391,7 +1648,7 @@ mod tests {
         let mut next = Vec::new();
         st.begin_block_line(&mut next, true);
         st.stream_mode = StreamMode::None;
-        assert!(st.write_thought_chunk(&mut next, true, "Second turn"));
+        assert!(st.write_thought_chunk(&mut next, true, "Second turn", 80, "footer"));
         assert_eq!(
             String::from_utf8(next).expect("utf8"),
             "\n\x1b[2m◌ Second turn\x1b[0m"
@@ -1400,11 +1657,83 @@ mod tests {
         // 非 TTY 模式：使用 `[thought] ` 前缀，同样同行流式拼接
         let mut plain_st = new_state();
         let mut plain = Vec::new();
-        assert!(plain_st.write_thought_chunk(&mut plain, false, "Step 1: "));
-        assert!(plain_st.write_thought_chunk(&mut plain, false, "inspect"));
+        assert!(plain_st.write_thought_chunk(&mut plain, false, "Step 1: ", 80, "footer"));
+        assert!(plain_st.write_thought_chunk(&mut plain, false, "inspect", 80, "footer"));
         assert_eq!(
             String::from_utf8(plain).expect("utf8"),
             "[thought] Step 1: inspect"
         );
+    }
+
+    #[test]
+    fn busy_dock_suspends_and_resumes_cleanly_on_fresh_and_mid_line() {
+        let mut st = OutputState {
+            stream_mode: StreamMode::None,
+            need_newline: false,
+            tool_started_at: None,
+            osc133_turn_open: true,
+            busy_dock_active: true,
+            busy_dock_shown: BusyDockShown::None,
+            busy_draft_text: "hi".to_owned(),
+            busy_draft_cursor: 2,
+            stream_col: 0,
+            md: crate::md_render::StreamAnsiRenderer::default(),
+        };
+
+        // FreshLine: draws 4-line dock and suspends with `\x1b[1A\r\x1b[J`
+        let mut buf = Vec::new();
+        st.resume_busy_dock(&mut buf, true, 40, "BUSY");
+        assert_eq!(st.busy_dock_shown, BusyDockShown::FreshLine);
+        let drawn = String::from_utf8(buf).expect("utf8");
+        assert!(drawn.contains("❯\x1b[0m hi"));
+        assert!(drawn.contains("BUSY"));
+        assert!(drawn.ends_with("\x1b[2A\r\x1b[4C"));
+
+        let mut erase = Vec::new();
+        st.suspend_busy_dock(&mut erase);
+        assert_eq!(st.busy_dock_shown, BusyDockShown::None);
+        assert_eq!(erase, b"\x1b[1A\r\x1b[J");
+
+        // MidLine: suspends back to exact column of incomplete line
+        st.need_newline = true;
+        st.stream_col = 7;
+        let mut mid = Vec::new();
+        st.resume_busy_dock(&mut mid, true, 40, "BUSY");
+        assert_eq!(st.busy_dock_shown, BusyDockShown::MidLine { col: 7 });
+        assert!(mid.starts_with(b"\n"));
+
+        let mut close_buf = Vec::new();
+        st.close_osc133_turn(&mut close_buf, 0);
+        assert_eq!(st.busy_dock_shown, BusyDockShown::None);
+        assert!(!st.osc133_turn_open);
+        assert_eq!(
+            String::from_utf8(close_buf).expect("utf8"),
+            "\x1b[1A\r\x1b[J\x1b[1A\r\x1b[7C\n\x1b]133;D;0\x07"
+        );
+    }
+
+    #[test]
+    fn fit_dock_input_slides_window_around_cursor_without_wrapping() {
+        let (s, col) = fit_dock_input("你好世界abcd", 4, 8);
+        assert_eq!(s, "好世界ab");
+        assert_eq!(col, 6);
+
+        let (s2, col2) = fit_dock_input("abcdefghij", 9, 5);
+        assert_eq!(s2, "fghij");
+        assert_eq!(col2, 4);
+
+        let (s3, col3) = fit_dock_input("line1\nline2", 11, 20);
+        assert_eq!(s3, "line1 line2");
+        assert_eq!(col3, 11);
+
+        // `advance_display_col` skips CSI & OSC escapes and counts only visible width
+        let mut col = 0;
+        advance_display_col(
+            &mut col,
+            "\x1b[1;36m你好\x1b[0m\x1b]8;;https://example.com\x07ab\x1b]8;;\x07",
+        );
+        assert_eq!(col, 6);
+        advance_display_col(&mut col, "!\nxy");
+        assert_eq!(col, 2);
     }
 }
