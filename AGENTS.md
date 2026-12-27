@@ -10,7 +10,7 @@
 
 - **AI Agent 协作**：
   - 终端行内快捷指令（空提示符 `?` 呼出，支持 10 种内置核心 Agent 与自定义 CLI Agent、本机未知交互式 CLI Agent 静默 `--help` 语义自省与 Toast 一键添加、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
-  - 左侧可停靠/缩放 Agent 状态边栏（`⇧⌘A`，支持一键批准、写入锁定 `⇧⌘L`、发送选区/命令块 `⇧⌘E` 与远程 SSH/容器/Herdr 兜底识别）。
+  - 左侧可停靠/缩放单行 Agent 状态边栏（`⇧⌘A`，`36px` 行高：干净 Logo、标题、右侧 `7px` 状态点、底部 `2px` 激活色进度条与一键批准；`⇧⌘L` 写入锁定、`⇧⌘E` 发送选区/命令块与远程 SSH/容器/Herdr 兜底识别）。
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）。
   - 独立零 GUI 辅助进程与远端协作：
@@ -18,8 +18,8 @@
     - `crates/acp-tty/`（`acp-tty`）：纯净通用 stdio ACP 桥接 TUI（`--cmd` 直连 + 自动补全子进程 `PATH` + 自动注入 `tinc mcp` + 整轮 OSC 133 折叠 + 运行中排队追问 + 中/英双语跟随 `TINC_LANG`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
     - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、远端已安装 `acp-tty` 时行内 `?` 自动管道 `| acp-tty md-render`，以及 `cargo xtask remote-pack` Headless 远端工具包打包。
 - **后台保活与原生桌面体验（macOS & Linux）**：
-  - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）；外部会话环境（SSH / Docker / Herdr / Podman / kubectl 等，无论菜单或手动启动）由 `ipc_ops::remote_or_container_env_name` 统一归类，按环境名 FNV-1a 哈希复用上游 `Palette.badges` 前 9 个彩色槽位；本机 `sudo`/`su`/`doas`/`pkexec` 提权会话由 `tinc-pty` 按前台进程 UID（`uid == 0 && self_uid != 0`）识别为 `"Root"` 并固定使用主题危险色 `p.error`：标签背景统一染色（深浅主题均激活 `0.25` / 非激活 `0.15`），窗格外框统一绘制 1px 同色圆角细边框（激活 `0.55` / 非激活 `0.30`，与顶部 `broadcasting` 警告条和底部 `OSC 7501` 进度条互不冲突），并同步显示于 Tooltip；空闲/忙碌统一由 `ipc_ops::pane_effective_busy` / `pane_effective_mark` 判定（停在外部会话提示符时不亮 Busy 圆点、不弹关窗确认，`BusyOnly` 下仍保活）。
-  - 全局状态语义色统一（`agent_panel::agent_state_dot_color` 与 `tab_bar::mark_color`）：运行中 / 忙碌（`Working` / `Busy`）=`p.accent`（蓝/主题主色）、等待 / 阻塞（`Blocked`）=`p.warning`（黄）、已完成未读（`DoneUnread` / `Finished`）=`p.git_added`（绿）、出错 / 失败（`Error` / `Failed`）=`p.error`（红）。
+  - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；顶栏标签零轨道内边距（`TAB_PILL_HEIGHT = 36.0`、`TAB_GAP = 1.0`），统一标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）；外部会话环境（SSH / Docker / Herdr / Podman / kubectl 等，无论菜单或手动启动）由 `ipc_ops::remote_or_container_env_name` 统一归类，按环境名 FNV-1a 哈希复用上游 `Palette.badges` 前 9 个彩色槽位；本机 `sudo`/`su`/`doas`/`pkexec` 提权会话由 `tinc-pty` 按前台进程 UID（`uid == 0 && self_uid != 0`）识别为 `"Root"` 并固定使用主题危险色 `p.error`：标签背景与浮窗格子统一染色（深浅主题均激活 `0.25` / 非激活 `0.15`），窗格外框统一绘制 1px 同色圆角细边框（激活 `0.55` / 非激活 `0.30`；广播条与底部 OSC 7501 进度条均为离边缘 `2px`、圆角 `1px` 的 `2px` 细条，进度条统一 `p.accent`），标签 Tooltip 与浮窗格子右下角统一标注 `"保活"` / `"Keep-Alive"`。
+  - 双维度状态模型与统一视觉符号：**会话活跃维度**（`helper::PaneSessionActivity` / `classify_pane_session_activity`）决定 `BusyOnly` 保活（未退出的运行任务、Agent 会话含空闲、外部/提权会话含空闲均为 `Active`）；**任务忙闲维度**（`AgentVisualState` 与 `ipc_ops::pane_effective_busy` / `pane_effective_mark`）决定状态圆点、呼吸动画与关窗确认（空闲 Agent 不回退至 `TabMark::Busy`，停在外部会话提示符时不亮 Busy 圆点）。全局状态语义色统一（`agent_panel::agent_state_dot_color`、`tab_bar::resolve_status_dot`）：运行中 / 忙碌（`Working` / `Busy`）=`p.accent`（蓝/主题主色）、等待 / 阻塞（`Blocked`）=`p.warning`（黄）、已完成未读（`DoneUnread` / `Finished`）=`p.git_added`（绿）、出错 / 失败（`Error` / `Failed`）=`p.error`（红）；除顶栏 Agent 图标右上角标外，各处状态点统一为 `view::STATUS_DOT_D = 7.0`（对齐 `acp-tty` TUI），Agent Logo 下方不绘微进度条。
   - 顶栏「连接到…」与命令面板 `~` 支持零配置按需探测运行中 Docker 容器与 `herdr-core`（`hc`）终端/远程机器（15s TTL、1.5s 超时，零冷启动开销，直接以普通标签启动）。
   - 统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`，拼音搜索 + `>`/`@`/`~`/`/`/`:`/无前缀与全角归一化）、精选 4 套深色 + 4 套浅色内置主题（兼容自定义与历史主题配置）、跨平台统一窗口透明度与不透明度控制。
   - macOS 原生菜单栏/右键菜单、毛玻璃、`TrafficLights` 全屏适配、Quick Terminal 下拉终端、Quick Look 预览；Linux（Wayland & X11）自绘顶栏与真圆角、`wl_subsurface` 外阴影、GTK/GNOME `button-layout`/主题/字体实时监听、X11 XIM 输入法、基于 `$TINC_SOCKET` 的单实例唤醒与 `xdg-activation-v1`、Wayland DnD / Primary 粘贴 / 剪贴板 PNG 直读、自绘弹出菜单。

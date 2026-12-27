@@ -75,17 +75,13 @@ fn unified_dot_colors_and_priority_aggregation() {
             TabAgentBadge {
                 icon: AgentBadgeIcon::Builtin(AgentKind::Codex),
                 visual_state: AgentVisualState::Working,
-                progress: Some(65),
             },
             TabAgentBadge {
                 icon: AgentBadgeIcon::Builtin(AgentKind::Claude),
                 visual_state: AgentVisualState::DoneUnread,
-                progress: None,
             },
         ]
     );
-    assert_eq!(meta.progress, Some(65));
-    assert_eq!(meta.progress_state, Some(AgentVisualState::Working));
 
     // 全部已读（Idle）后标签与角标状态同步熄灭。
     map.get_mut(&1).unwrap().visual_state = AgentVisualState::Idle;
@@ -94,7 +90,6 @@ fn unified_dot_colors_and_priority_aggregation() {
     assert_eq!(aggregate_attention_level(map.values()), None);
     let idle_meta = aggregate_tab_header_from_panes(&[(0, 1, true), (1, 2, false)], &map);
     assert_eq!(idle_meta.visual_state, None);
-    assert_eq!(idle_meta.progress, None);
 }
 
 #[test]
@@ -344,11 +339,8 @@ fn tab_header_cache_returns_false_when_unchanged_and_true_on_icon_or_status_chan
         agent_badges: vec![TabAgentBadge {
             icon: AgentBadgeIcon::Builtin(AgentKind::Claude),
             visual_state: AgentVisualState::Working,
-            progress: Some(40),
         }],
         visual_state: Some(AgentVisualState::Working),
-        progress: Some(40),
-        progress_state: Some(AgentVisualState::Working),
     };
     assert!(refresh_tab_header_map(&mut cache, [(1, initial.clone())]));
     assert_eq!(cache.get(&1), Some(&initial));
@@ -362,12 +354,10 @@ fn tab_header_cache_returns_false_when_unchanged_and_true_on_icon_or_status_chan
             TabAgentBadge {
                 icon: AgentBadgeIcon::Builtin(AgentKind::Claude),
                 visual_state: AgentVisualState::Working,
-                progress: Some(40),
             },
             TabAgentBadge {
                 icon: AgentBadgeIcon::Builtin(AgentKind::Codex),
                 visual_state: AgentVisualState::Idle,
-                progress: None,
             },
         ],
         ..initial.clone()
@@ -380,8 +370,6 @@ fn tab_header_cache_returns_false_when_unchanged_and_true_on_icon_or_status_chan
     let status_changed = TabHeaderMeta {
         agent_badges: icon_changed.agent_badges.clone(),
         visual_state: Some(AgentVisualState::Blocked),
-        progress: None,
-        progress_state: None,
     };
     assert!(refresh_tab_header_map(&mut cache, [(1, status_changed.clone())]));
     assert_eq!(cache.get(&1), Some(&status_changed));
@@ -467,7 +455,6 @@ fn header_animation_gate_uses_only_visible_badges() {
     meta.agent_badges.push(TabAgentBadge {
         icon: AgentBadgeIcon::Builtin(AgentKind::Claude),
         visual_state: AgentVisualState::Error,
-        progress: None,
     });
     assert!(!super::header_meta_has_animated_badge(&meta));
     meta.agent_badges[0].visual_state = AgentVisualState::Blocked;
@@ -487,7 +474,6 @@ fn custom_agent_produces_tab_header_badge() {
         vec![TabAgentBadge {
             icon: AgentBadgeIcon::Custom("Killi".to_owned()),
             visual_state: AgentVisualState::Working,
-            progress: Some(30),
         }]
     );
 }

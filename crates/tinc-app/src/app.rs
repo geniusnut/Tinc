@@ -155,8 +155,8 @@ use crate::theme::{
 
 /// 主窗口顶栏总高度（52pt，对齐 macOS 访达统一工具栏与系统红绿灯中心）。
 pub(crate) const HEADER_HEIGHT: f32 = 2.0 * ISLAND_MARGIN + TOP_BAR;
-/// 顶栏标签项高度（32pt；加上下各 2pt 轨道内边距后外层轨道为 36pt，对齐 macOS 访达工具栏控件高度）。
-pub(crate) const TAB_PILL_HEIGHT: f32 = 32.0;
+/// 顶栏标签项高度（36pt，与标签轨道四边齐平，对齐 macOS 访达工具栏控件高度）。
+pub(crate) const TAB_PILL_HEIGHT: f32 = 36.0;
 use terminal::{
     Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
     logical_text, put_group, take_group,

@@ -143,7 +143,7 @@ fn draw_about_status_colors_row(
 ) {
     use crate::app::agent_panel::{AgentVisualState, agent_state_dot_color};
 
-    const DOT_D: f32 = 6.0;
+    let dot_d = crate::view::STATUS_DOT_D;
     const DOT_GAP: f32 = 5.0;
     const ITEM_GAP: f32 = 12.0;
 
@@ -172,20 +172,20 @@ fn draw_about_status_colors_row(
     for (i, (_, text)) in items.iter().enumerate() {
         let lw = frame.measure(font, text);
         widths[i] = lw;
-        total_w += DOT_D + DOT_GAP + lw;
+        total_w += dot_d + DOT_GAP + lw;
         if i + 1 < items.len() {
             total_w += ITEM_GAP;
         }
     }
 
     let mut cur_x = (row_clip.right() - total_w).max(row_clip.x);
-    let dot_y = (row.y + (row.h - DOT_D) / 2.0).round();
+    let dot_y = (row.y + (row.h - dot_d) / 2.0).round();
     for (i, (state, text)) in items.iter().enumerate() {
         if let Some(color) = agent_state_dot_color(p, *state) {
-            let dot = Rect::new(cur_x, dot_y, DOT_D, DOT_D);
-            frame.rect_clipped(dot, DOT_D / 2.0, color, row_clip);
+            let dot = Rect::new(cur_x, dot_y, dot_d, dot_d);
+            frame.rect_clipped(dot, dot_d / 2.0, color, row_clip);
         }
-        cur_x += DOT_D + DOT_GAP;
+        cur_x += dot_d + DOT_GAP;
         ui_text_small(frame, app, cur_x, row, text, p.text_muted, row_clip);
         cur_x += widths[i] + ITEM_GAP;
     }

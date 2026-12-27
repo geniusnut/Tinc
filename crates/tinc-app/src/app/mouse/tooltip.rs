@@ -246,14 +246,6 @@ impl TincApp {
             H::Approve(_) | H::PaneCellApprove(_) => {
                 (tr("一键允许（发送 y）", "Approve (send y)"), None)
             }
-            H::LockPane(id) => (
-                if self.is_pane_locked(id) {
-                    tr("已锁定，点击解锁", "Locked — click to unlock")
-                } else {
-                    tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)")
-                },
-                self.shortcut_tip(shortcuts::ShortcutAction::ToggleLockPane),
-            ),
             H::SendTarget(_) => (tr("粘贴到此 Agent（不自动回车）", "Paste to this Agent (no Enter)"), None),
             H::Close => (tr("取消发送", "Cancel"), Some(Cow::Borrowed("Esc"))),
             H::Resize
@@ -323,7 +315,7 @@ impl TincApp {
                 let backend = if let Some(env_name) = self.tab_session_env_name(tab) {
                     Cow::Borrowed(env_name)
                 } else if self.transport_state.daemon_pool.pane_sessions.contains_key(&tab.id) {
-                    Cow::Borrowed(tr("后台保活", "Keep-Alive"))
+                    Cow::Borrowed(tr("保活", "Keep-Alive"))
                 } else {
                     Cow::Borrowed(tr("本地", "Local"))
                 };

@@ -17,9 +17,9 @@ mod powerline;
 #[path = "../../../../vendor/winc/crates/winc-app/src/view/terminal/grid.rs"]
 mod grid;
 
-use cpui_render::{Color, Font, Frame, Rect, Stroke};
+use cpui_render::{Color, Font, Frame, Rect};
 use winc_pty::protocol::{
-    Attrs, Block, Color as TermColor, Line, Modes, StatusState, Style, Underline,
+    Attrs, Block, Color as TermColor, Line, Modes, Style, Underline,
 };
 use winc_pty::width::cells;
 
@@ -96,8 +96,8 @@ use overlays::{draw_error_toast, draw_find, draw_find_marks, draw_upload_toast};
 use overlays::FindMarkLayout;
 use tab_bar::draw_header;
 pub(super) use tab_bar::{
-    AgentAnim, AgentIconSpec, draw_agent_icon_with_status, draw_agent_status_indicator,
-    draw_status_dot, mark_color,
+    AgentAnim, AgentIconSpec, agent_dot_alpha, draw_agent_icon_with_status, resolve_status_dot,
+    tab_display_heading,
 };
 
 /// 在圆角岛屿区域内绘制窗格内容：
@@ -233,21 +233,15 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 .and_then(|anchor| draw_inline_agent_capsule(app, frame, rect, anchor));
             session_history::draw_session_history_rail(app, frame, pane_id, rect);
             if broadcasting {
-                frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
-                let border = p.warning.alpha(0.45);
-                frame.rect_clipped(
-                    Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0),
-                    0.0,
-                    border,
-                    rect,
-                );
-                frame.rect_clipped(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, border, rect);
-                frame.rect_clipped(
-                    Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.h),
-                    0.0,
-                    border,
-                    rect,
-                );
+                let bar_w = (rect.w - 2.0 * RADIUS_ISLAND).max(0.0);
+                if bar_w > 0.5 {
+                    frame.rect_clipped(
+                        Rect::new(rect.x + RADIUS_ISLAND, rect.y + 2.0, bar_w, 2.0),
+                        1.0,
+                        p.warning,
+                        rect,
+                    );
+                }
             }
 
             let flash_alpha = app.external_write_alpha(pane_id);
@@ -740,18 +734,19 @@ fn draw_pane(
         draw_sticky(app, frame, tab, &colors, block, card, is_active_pane);
     }
 
-    // 窗格底部 2px OSC 7501 状态/进度条（分屏多 Agent 并行时直观识别状态）。
-    if let Some(status) = &tab.status {
-        let bar = match (status.state, status.progress) {
-            (StatusState::Blocked, _) => Some((card.w, p.warning)),
-            (StatusState::Error, _) => Some((card.w, p.error)),
-            (_, Some(pct)) => Some((card.w * (f32::from(pct.min(100)) / 100.0), p.accent)),
-            _ => None,
-        };
-        if let Some((w, color)) = bar
-            && w > 0.5
-        {
-            frame.rect_clipped(Rect::new(card.x, card.bottom() - 2.0, w, 2.0), 0.0, color, card);
+    // 窗格底部 2px 正圆角 OSC 7501 进度条（统一使用激活色，离底边 2px，避开圆角边框）。
+    if let Some(status) = &tab.status
+        && let Some(pct) = status.progress
+    {
+        let track_w = (card.w - 2.0 * RADIUS_ISLAND).max(0.0);
+        let w = track_w * (f32::from(pct.min(100)) / 100.0);
+        if w > 0.5 {
+            frame.rect_clipped(
+                Rect::new(card.x + RADIUS_ISLAND, card.bottom() - 4.0, w, 2.0),
+                1.0,
+                p.accent,
+                card,
+            );
         }
     }
 

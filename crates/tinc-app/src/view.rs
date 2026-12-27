@@ -757,27 +757,17 @@ pub(in crate::view) fn draw_thin_scrollbar(
     draw_scrollbar_thumb(app, frame, thumb, spec);
 }
 
+/// 统一状态圆点直径（逻辑像素，对齐 `acp-tty` TUI 中 `●` 视觉大小，供 Agent 面板、浮动预览、命令面板与关于页共用）。
+pub(in crate::view) const STATUS_DOT_D: f32 = 7.0;
+
 /// 绘制支持确定进度（`Some(ratio)`）与不确定态滑动加载（`None`）的细水平进度条
-/// （供 SSH 上传 Toast、更新下载 Toast、设置页操作行等共用）。
+/// （统一使用主题激活色 `p.accent`，供 SSH 上传 Toast、更新下载 Toast、设置页操作行、Agent 面板与浮窗等共用）。
 pub(in crate::view) fn draw_progress_bar(
     app: &App,
     frame: &mut Frame<'_>,
     p: &Palette,
     track: Rect,
     ratio: Option<f32>,
-    clip: Rect,
-) {
-    draw_progress_bar_colored(app, frame, p, track, ratio, p.accent, clip);
-}
-
-/// 同 [`draw_progress_bar`]，允许按语义状态自定义填充色（如 Agent 网格单元的 OSC 7501 进度条）。
-pub(in crate::view) fn draw_progress_bar_colored(
-    app: &App,
-    frame: &mut Frame<'_>,
-    p: &Palette,
-    track: Rect,
-    ratio: Option<f32>,
-    fill_color: Color,
     clip: Rect,
 ) {
     if track.w <= 0.0 || track.h <= 0.0 {
@@ -790,7 +780,7 @@ pub(in crate::view) fn draw_progress_bar_colored(
             let ratio = ratio.clamp(0.0, 1.0);
             if ratio > 0.0 {
                 let fill_w = (track.w * ratio).max(track.h).min(track.w);
-                frame.rect_clipped(Rect::new(track.x, track.y, fill_w, track.h), radius, fill_color, clip);
+                frame.rect_clipped(Rect::new(track.x, track.y, fill_w, track.h), radius, p.accent, clip);
             }
         }
         None => {
@@ -805,7 +795,7 @@ pub(in crate::view) fn draw_progress_bar_colored(
             let x0 = start.max(track.x);
             let x1 = (start + seg_w).min(track.right());
             if x1 > x0 {
-                frame.rect_clipped(Rect::new(x0, track.y, x1 - x0, track.h), radius, fill_color, clip);
+                frame.rect_clipped(Rect::new(x0, track.y, x1 - x0, track.h), radius, p.accent, clip);
             }
         }
     }

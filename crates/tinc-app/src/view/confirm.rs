@@ -529,13 +529,13 @@ const AGENT_GUIDE_ZH: &str = "\
 终端快捷指令
   {inline_shortcut}，支持续接对话与失败上下文拼装
 Agent 状态边栏
-  ⇧⌘A 展开左侧栏：汇总活跃 Agent、一键批准与跳转
+  ⇧⌘A 展开左侧单行边栏：Logo、标题、7px 状态点、底部进度条与一键批准
 发送给 Agent
   ⇧⌘E 或右键将选区或失败命令块直接发给指定 Agent 窗格
 窗格写入锁定
   ⇧⌘L 锁定窗格，阻止外部 CLI / MCP 写入并高亮边框
 状态与通知
-  任务状态条、桌面通知与标签未读角标统一联动（蓝「运行」/ 黄「等待」/ 绿「完成」/ 红「出错」）
+  任务状态条、桌面通知与标签角标统一联动（蓝「运行」/ 黄「等待」/ 绿「完成」/ 红「出错」，空闲 Agent 不亮圆点）
 
 ## 生态与自动化
 多 Agent 集成
@@ -551,13 +551,13 @@ const AGENT_GUIDE_EN: &str = "\
 Inline Commands
   {inline_shortcut}, with session resume and error context
 Agent Panel
-  Press ⇧⌘A for the sidebar: monitor active Agents, approve & jump
+  Press ⇧⌘A for the single-row sidebar: Logo, title, 7px dot, bottom bar & approve
 Send to Agent
   Use ⇧⌘E or right-click to send selection or failed block to an Agent pane
 Pane Lock
   Press ⇧⌘L to block external CLI / MCP writes with border highlight
 Status & Alerts
-  Unified status bar, alerts & tab badges (Blue \"Busy\" / Yellow \"Wait\" / Green \"Done\" / Red \"Error\")
+  Unified status bar, alerts & badges (Blue \"Busy\" / Yellow \"Wait\" / Green \"Done\" / Red \"Error\"; idle Agents stay clean)
 
 ## Integration & Automation
 Multi-Agent Setup
@@ -570,8 +570,8 @@ Capture & Wait
 
 const TERMINAL_GUIDE_ZH: &str = "\
 ## 会话与远端
-后台保活
-  内置后台守护进程，提供「关闭」/「仅活跃」/「全部」三种策略，关窗或重启时自动保留活跃会话
+保活
+  内置守护进程，提供「关闭」/「仅活跃」/「全部」三种策略；「仅活跃」下未退出的任务、Agent（含空闲）与远端/Root 会话均自动保活，并在 Tooltip 与浮窗右下角标注「保活」
 远端与容器
   顶栏「连接到…」与「Shell」菜单支持 SSH / Docker / Herdr 按需直连与历史记录
 环境与 Root 标识
@@ -590,8 +590,8 @@ const TERMINAL_GUIDE_ZH: &str = "\
 
 const TERMINAL_GUIDE_EN: &str = "\
 ## Sessions & Remote
-Background Keep-Alive
-  Built-in background daemon with \"Off\" / \"Active Only\" / \"All\" policies to preserve active sessions across restarts
+Keep-Alive
+  Built-in daemon with \"Off\" / \"Active Only\" / \"All\"; \"Active Only\" preserves unexited tasks, Agents (even idle) & remote/Root sessions, labeled \"Keep-Alive\" in tooltips and pane previews
 Remote & Containers
   Header \"Connect\" & \"Shell\" menus offer on-demand SSH / Docker / Herdr with history
 Env & Root Highlight

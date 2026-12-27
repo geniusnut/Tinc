@@ -383,9 +383,6 @@ impl TincApp {
                     .is_some_and(|e| e.approve_enter_only);
                 self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
             }
-            Some(agent_panel::AgentPanelHit::LockPane(pane_id)) => {
-                self.toggle_lock_pane(pane_id);
-            }
             Some(agent_panel::AgentPanelHit::PaneCellApprove(pane_id)) => {
                 let enter_only = self
                     .pane_by_id(pane_id)

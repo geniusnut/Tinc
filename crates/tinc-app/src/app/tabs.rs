@@ -597,6 +597,7 @@ impl TincApp {
         }
         // `herdr-core` 与内置 `pty-daemon` 托管的窗格在关闭窗口时仅断开附加，进程会在后台继续保活，
         // 因此仅非保活的本地前台进程会因关窗被终止并需要确认。
+        self.sync_agent_snapshots();
         let (local_busy, kept_busy) = if self.window_host.flags.crashed {
             (Vec::new(), 0)
         } else {

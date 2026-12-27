@@ -36,13 +36,13 @@
 ### AI Agent Collaboration
 - **Inline Agent Commands (`?`)**: Press `?` on an empty prompt (or your custom shortcut) to send one-shot prompts in place to 10 built-in Agents (Claude Code, Codex, Antigravity, OpenCode, Copilot, DeepSeek, Qoder, Pi / Pig, Grok Build, Kimi) or custom CLI Agents, with `Tab` switching, per-pane session continuation, and automatic context from the last failed command.
 - **Auto-Discovery & Custom Agents**: Run any unconfigured local interactive CLI Agent and Tinc automatically detects its capabilities in the background and offers a one-click Toast to add it. Custom Agents display rich-color monogram badges on tabs and in the sidebar just like built-in Agents.
-- **Agent Status Sidebar (`⇧⌘A`)**: Track running, awaiting-approval, and completed Agents across local, SSH, Docker, and Herdr panes with one-click approval, **Pane Write Lock (`⇧⌘L`)**, and **Send to Agent (`⇧⌘E`)**.
+- **Agent Status Sidebar (`⇧⌘A`)**: Single-row view tracking Agents across local, SSH, Docker, and Herdr panes (clean Logo + title + unified 7px status dot + bottom progress bar; idle Agents show no busy dot), with one-click approval, **Pane Write Lock (`⇧⌘L`)**, and **Send to Agent (`⇧⌘E`)**.
 - **Built-in MCP Server, CLI & `acp-tty`**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, set up Agent Hooks/Skills via `tinc hooks` / `tinc skill`, and bridge any stdio ACP server or stream-render Markdown with the standalone `acp-tty` utility.
 
 ### Modern Terminal & Session Keep-Alive
 - **Command Blocks & Navigation**: Sticky headers for long output, foldable/copyable command blocks, per-pane (`⌘F`) & global (`⇧⌘F`) find, `⌘/Ctrl+Click` file/URL jump, and keyboard Hint mode (`⇧⌘U`).
 - **Unified Command Palette (`⇧⌘P` / `Ctrl+Shift+P`)**: Fuzzy search (with Chinese Pinyin support) across commands (`>`), tabs (`@`), quick connect to Agents / SSH / Docker / Herdr / local shells (`~`), global search (`/`), command blocks (`:`), and directory jump.
-- **Local Background Keep-Alive**: Built-in daemon with `"Off"`, `"Active Only"` (default — keeps running commands & Agents alive across window close/restart), and `"All"` policies.
+- **Local Background Keep-Alive**: Built-in daemon with `"Off"`, `"Active Only"` (default — keeps unexited running tasks, Agent sessions even when idle, and remote/container/Root sessions alive across close/restart), and `"All"` policies, labeled `"Keep-Alive"` in tab tooltips and floating pane previews.
 - **SSH Remote Enhancements**: Automatic remote probing, remote file preview (`⌘/Ctrl+Click`, ≤10 MiB), clipboard screenshot/file auto-upload over SSH, and streaming Markdown when `acp-tty` is installed on the remote host.
 - **Environment & Root Highlighting**: Sessions running SSH, Docker, Herdr, Podman, kubectl, etc. receive a deterministic tab tint and matching 1px rounded pane border; local `sudo` / `su` sessions highlight `"Root"` in the theme danger color. Idle external prompts never show spurious busy dots and revert automatically on exit.
 

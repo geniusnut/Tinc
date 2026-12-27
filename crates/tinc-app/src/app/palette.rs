@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
 use winc_config::ThemeChoice;
-use winc_pty::protocol::{Modes, StatusState, ToHelper};
+use winc_pty::protocol::{Modes, ToHelper};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, NamedKey};
 
@@ -29,9 +29,9 @@ use crate::paths::shell_quote_path;
 use super::find::{GLOBAL_FIND_MAX_PER_PANE, GLOBAL_FIND_MAX_TOTAL, collect_global_find_hits};
 use super::geometry;
 use super::helper::os_bytes;
-use super::ipc_ops::effective_status;
 use super::keyboard::handle_field_key;
 use super::shortcuts::{KeyChord, ShortcutAction};
+use super::terminal::TabMark;
 use super::ui_state::CardMotion;
 use super::{Focus, GlobalFindHit, TincApp};
 
@@ -102,7 +102,10 @@ pub(crate) enum PaletteRow {
         pane_id: u16,
         title: String,
         subtitle: String,
-        status: Option<StatusState>,
+        agent_icon: Option<crate::app::agent_panel::AgentBadgeIcon>,
+        visual_state: crate::app::agent_panel::AgentVisualState,
+        mark: Option<TabMark>,
+        env_name: Option<&'static str>,
         is_active: bool,
     },
     FindHit(GlobalFindHit),
@@ -813,7 +816,10 @@ impl TincApp {
                 recent_count = rec;
                 indices.into_iter().map(PaletteRow::Command).collect()
             }
-            PaletteMode::Tabs => self.collect_palette_tab_rows(query),
+            PaletteMode::Tabs => {
+                self.sync_agent_snapshots();
+                self.collect_palette_tab_rows(query)
+            }
             PaletteMode::GlobalFind => {
                 match collect_global_find_hits(
                     &self.tabs_state.tabs,
@@ -868,8 +874,8 @@ impl TincApp {
         for (tab_idx, tab) in self.tabs_state.tabs.iter().enumerate() {
             let multi_pane = tab.panes().count() > 1;
             for pane in tab.split_order() {
-                let agent_name = self
-                    .pane_agent_snapshot(pane.id)
+                let snap = self.pane_agent_snapshot(pane.id);
+                let agent_name = snap
                     .and_then(|s| s.agent_name.as_deref())
                     .or_else(|| {
                         super::ipc_ops::pane_agent_info_with_custom(
@@ -899,7 +905,18 @@ impl TincApp {
                 ) else {
                     continue;
                 };
-                let status = effective_status(pane).map(|(s, _)| s.state);
+                let agent_icon = snap.and_then(crate::app::agent_panel::snapshot_badge_icon);
+                let visual_state = crate::app::agent_panel::pane_visual_state(pane, snap);
+                let has_agent = snap.is_some_and(|s| s.agent_name.is_some());
+                let mark = if pane.ended.is_none()
+                    && !has_agent
+                    && visual_state == crate::app::agent_panel::AgentVisualState::Idle
+                {
+                    super::ipc_ops::pane_effective_mark(pane)
+                } else {
+                    None
+                };
+                let env_name = self.tab_session_env_name(pane);
                 let is_active = tab_idx == self.tabs_state.active && pane.id == tab.id;
                 items.push((
                     sc,
@@ -908,7 +925,10 @@ impl TincApp {
                         pane_id: pane.id,
                         title,
                         subtitle,
-                        status,
+                        agent_icon,
+                        visual_state,
+                        mark,
+                        env_name,
                         is_active,
                     },
                 ));

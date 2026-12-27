@@ -94,6 +94,21 @@ pub(crate) fn agent_state_dot_color(
     }
 }
 
+/// 统一从窗格结束态与快照派生 `AgentVisualState`（供侧边栏、浮动预览与命令面板共用）。
+pub(crate) fn pane_visual_state(
+    pane: &TermTab,
+    snap: Option<&PaneAgentSnapshot>,
+) -> AgentVisualState {
+    snap.map_or(
+        if pane.ended.is_some() {
+            AgentVisualState::Ended
+        } else {
+            AgentVisualState::Idle
+        },
+        |s| s.visual_state,
+    )
+}
+
 /// 统一解析 Agent 面板、顶部标签页、多窗格悬停浮窗与关闭确认框的窗格标题（零堆分配）：
 /// - 有非空 OSC 标题时直接返回 OSC 标题；
 /// - 无 OSC 标题时优先返回已识别的 Agent 名称，否则回退 `fallback_label`。
@@ -109,21 +124,6 @@ pub(crate) fn resolve_agent_pane_heading<'a>(
         a
     } else {
         fallback_label
-    }
-}
-
-/// 统一的 Agent 状态副标题配色（供 Agent 面板行与多窗格浮窗格子共用）。
-pub(crate) fn agent_state_text_color(
-    p: &crate::theme::Palette,
-    state: AgentVisualState,
-) -> cpui_render::Color {
-    match state {
-        AgentVisualState::Blocked => p.warning,
-        AgentVisualState::Error => p.error,
-        AgentVisualState::Working => p.accent,
-        AgentVisualState::DoneUnread => p.git_added,
-        AgentVisualState::Idle => p.text_muted,
-        AgentVisualState::Ended => p.text_dim,
     }
 }
 
@@ -188,8 +188,6 @@ pub(crate) enum AgentPanelHit {
     SendTarget(u16),
     /// 快捷发送 `y` 回车以批准 `blocked` 窗格。
     Approve(u16),
-    /// 切换指定窗格的锁定保护状态（与窗格内锁定按钮一致）。
-    LockPane(u16),
     /// 浮动窗格小网格中的单个窗格格子（点击直接定位到该窗格）。
     PaneCell(u16),
     /// 浮动窗格小网格内格子右下角的一键批准按钮（直接发送 `y`/回车）。
@@ -241,6 +239,10 @@ pub(crate) fn snapshot_badge_icon(snap: &PaneAgentSnapshot) -> Option<AgentBadge
     })
 }
 
+/// Agent 状态总览边栏单行条目高度与行间距（逻辑像素，供绘制与键盘滚动共用）。
+pub(crate) const AGENT_PANEL_ROW_H: f32 = 36.0;
+pub(crate) const AGENT_PANEL_ROW_GAP: f32 = 4.0;
+
 /// 总览边栏中展示的单条快照（普通模式与选目标模式均按窗格平铺）。
 #[derive(Debug, Clone)]
 pub(crate) struct AgentPanelEntry {
@@ -253,35 +255,30 @@ pub(crate) struct AgentPanelEntry {
     pub progress: Option<u8>,
     pub status_kind: Option<StatusKind>,
     pub approve_enter_only: bool,
-    pub locked: bool,
     /// 仅当 `visual_state == Idle` 时回退显示的命令块状态小点。
     pub mark: Option<TabMark>,
-    /// 预格式化的第一行标题（随缓存复用，避免每帧 `format!` / `clone`）。
+    /// 预格式化的单行标题（随缓存复用，避免每帧 `format!` / `clone`）。
     pub heading: String,
-    /// 预格式化的第二行副标题（状态 + 摘要/目录，随缓存复用）。
-    pub subtitle: String,
     pub ended: bool,
     pub priority: u8,
+    pub env_name: Option<&'static str>,
 }
 
-/// 顶栏单个标签中展示的单个 Agent 窗格徽标（图标 + 该窗格自身视觉状态与可选进度）。
+/// 顶栏单个标签中展示的单个 Agent 窗格徽标（图标 + 该窗格自身视觉状态）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TabAgentBadge {
     pub icon: AgentBadgeIcon,
     pub visual_state: AgentVisualState,
-    pub progress: Option<u8>,
 }
 
 /// 顶栏单个标签最多并排展示的 Agent 徽标数（按状态优先级与当前聚焦窗格排序）。
 pub(crate) const MAX_TAB_AGENT_BADGES: usize = 3;
 
-/// 顶栏单个标签的缓存元数据（各 Agent 窗格徽标、统一聚合视觉状态与进度），由单窗格快照派生。
+/// 顶栏单个标签的缓存元数据（各 Agent 窗格徽标与统一聚合视觉状态），由单窗格快照派生。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct TabHeaderMeta {
     pub agent_badges: Vec<TabAgentBadge>,
     pub visual_state: Option<AgentVisualState>,
-    pub progress: Option<u8>,
-    pub progress_state: Option<AgentVisualState>,
 }
 
 /// Agent 状态总览左侧边栏状态。
@@ -505,12 +502,20 @@ impl TincApp {
         }
     }
 
-    /// 是否存在需要驱动小图标动画的 Agent 状态（仅 `Working` 与 `Blocked` 动效，其余零空转）。
+    /// 是否存在需要驱动小圆点动画的状态（`Working`、`Blocked` 或非 Agent 普通终端 `Busy`）。
     pub(crate) fn has_animated_agent_status(&self) -> bool {
         has_animated_snapshot(self.tabs_state.agent_panel.cached_snapshots.values())
+            || self.tabs_state.tabs.iter().any(|group| {
+                group.panes().any(|pane| {
+                    !self
+                        .pane_agent_snapshot(pane.id)
+                        .is_some_and(|s| s.agent_name.is_some())
+                        && super::ipc_ops::pane_effective_mark(pane) == Some(TabMark::Busy)
+                })
+            })
     }
 
-    /// 当前帧里是否真的能看到带动画的 Agent 图标；不可见的后台标签不驱动整窗重绘。
+    /// 当前帧里是否真的能看到带动画的状态点；不可见的后台标签不驱动整窗重绘。
     pub(crate) fn has_visible_animated_agent_status(&self) -> bool {
         if self.window_host.flags.is_settings_window || self.settings.open {
             return false;
@@ -525,10 +530,13 @@ impl TincApp {
             let HeaderHit::Tab(i) = hit else {
                 return false;
             };
-            self.tabs_state.tabs
-                .get(*i)
-                .and_then(|tab| self.tab_header_meta(tab.id))
-                .is_some_and(header_meta_has_animated_badge)
+            let Some(tab) = self.tabs_state.tabs.get(*i) else {
+                return false;
+            };
+            let meta = self.tab_header_meta(tab.id);
+            meta.is_some_and(header_meta_has_animated_badge)
+                || (meta.is_none_or(|m| m.agent_badges.is_empty())
+                    && super::ipc_ops::group_effective_mark(tab) == Some(TabMark::Busy))
         })
     }
 
@@ -933,19 +941,11 @@ impl TincApp {
         snap: Option<&PaneAgentSnapshot>,
     ) -> AgentPanelEntry {
         let ended = pane.ended.is_some();
-        let visual_state = snap.map_or(
-            if ended {
-                AgentVisualState::Ended
-            } else {
-                AgentVisualState::Idle
-            },
-            |s| s.visual_state,
-        );
+        let visual_state = pane_visual_state(pane, snap);
         let agent_icon = snap.and_then(snapshot_badge_icon);
         let agent = snap.and_then(|s| s.agent_name.as_deref());
         let status_kind = snap.and_then(|s| s.status_kind);
         let approve_enter_only = snap.is_some_and(|s| s.approve_enter_only);
-        let locked = self.is_pane_locked(pane.id);
         let priority = match visual_state {
             AgentVisualState::Blocked => 5,
             AgentVisualState::Error => 4,
@@ -954,15 +954,8 @@ impl TincApp {
             AgentVisualState::Idle if agent.is_some() => 1,
             AgentVisualState::Idle | AgentVisualState::Ended => 0,
         };
-        let summary = snap.map_or("", |s| s.summary.as_str());
         let heading = resolve_agent_pane_heading(agent, &pane.title, pane.label()).to_owned();
-        // 第二行去掉状态文字前缀（状态由左上角动态图标表达），有 Hook/OSC 7501 摘要时展示摘要，否则展示工作目录。
-        let subtitle = if !summary.is_empty() {
-            summary.to_owned()
-        } else {
-            crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd))
-        };
-        let mark = if ended {
+        let mark = if ended || agent.is_some() {
             None
         } else {
             super::ipc_ops::pane_effective_mark(pane)
@@ -977,12 +970,11 @@ impl TincApp {
             progress: snap.and_then(|s| s.progress),
             status_kind,
             approve_enter_only,
-            locked,
             mark,
             heading,
-            subtitle,
             ended,
             priority,
+            env_name: self.tab_session_env_name(pane),
         }
     }
 
@@ -1362,10 +1354,9 @@ impl TincApp {
     }
 
     fn scroll_agent_panel_selected_into_view(&mut self) {
-        const ROW_STEP: f32 = 64.0;
-        const ROW_H: f32 = 60.0;
-        let top = self.tabs_state.agent_panel.selected as f32 * ROW_STEP;
-        let bottom = top + ROW_H;
+        let row_step = AGENT_PANEL_ROW_H + AGENT_PANEL_ROW_GAP;
+        let top = self.tabs_state.agent_panel.selected as f32 * row_step;
+        let bottom = top + AGENT_PANEL_ROW_H;
         let vh = self.tabs_state.agent_panel.list_height;
         if vh <= 0.0 {
             return;
@@ -1625,7 +1616,7 @@ fn header_meta_has_animated_badge(meta: &TabHeaderMeta) -> bool {
             && meta.visual_state.is_some_and(AgentVisualState::is_animated))
 }
 
-/// 从单个标签下各窗格的统一快照聚合 `TabHeaderMeta`（代表图标、视觉状态与进度条）。
+/// 从单个标签下各窗格的统一快照聚合 `TabHeaderMeta`（代表图标与视觉状态）。
 fn aggregate_tab_header_meta(
     tab: &TermTab,
     snapshots: &HashMap<u16, PaneAgentSnapshot>,
@@ -1645,7 +1636,6 @@ pub(crate) fn aggregate_tab_header_from_panes(
 ) -> TabHeaderMeta {
     let mut ranked_badges: Vec<((u8, bool, usize), TabAgentBadge)> = Vec::new();
     let mut best_state: Option<AgentVisualState> = None;
-    let mut best_progress: Option<(u8, u8, AgentVisualState)> = None;
 
     for &(idx, pane_id, is_active_pane) in panes {
         let Some(snap) = snapshots.get(&pane_id) else {
@@ -1657,7 +1647,6 @@ pub(crate) fn aggregate_tab_header_from_panes(
                 TabAgentBadge {
                     icon,
                     visual_state: snap.visual_state,
-                    progress: snap.progress,
                 },
             ));
         }
@@ -1665,12 +1654,6 @@ pub(crate) fn aggregate_tab_header_from_panes(
             && best_state.is_none_or(|cur| snap.visual_state.priority() > cur.priority())
         {
             best_state = Some(snap.visual_state);
-        }
-        if let Some(pct) = snap.progress
-            && snap.visual_state != AgentVisualState::Ended
-            && best_progress.is_none_or(|(prio, _, _)| snap.visual_state.priority() > prio)
-        {
-            best_progress = Some((snap.visual_state.priority(), pct, snap.visual_state));
         }
     }
 
@@ -1684,8 +1667,6 @@ pub(crate) fn aggregate_tab_header_from_panes(
     TabHeaderMeta {
         agent_badges,
         visual_state: best_state,
-        progress: best_progress.map(|(_, pct, _)| pct),
-        progress_state: best_progress.map(|(_, _, st)| st),
     }
 }
 

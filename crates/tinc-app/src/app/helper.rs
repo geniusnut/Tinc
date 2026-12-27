@@ -66,10 +66,60 @@ pub(crate) fn resolve_pane_route(
     PaneRoute::Pipe
 }
 
+/// 窗格处于「会话活跃」维度的原因（独立于任务忙闲维度：未退出的 Agent 与外部/提权会话即便停在空闲提示符也视为活跃）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneActiveReason {
+    /// 前台正在执行真实用户任务或任务终端命令。
+    RunningTask,
+    /// 未退出的内置或自定义 Agent 会话（含空闲等待输入）。
+    AgentSession,
+    /// 未退出的外部或提权会话（SSH / Docker / Herdr / Root 等，含空闲提示符）。
+    ExternalSession,
+}
+
+/// 窗格「会话活跃」维度状态（供后台保活策略判定，区别于任务忙闲与视觉圆点）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneSessionActivity {
+    /// 已退出，或本地空闲 Shell（无运行任务、无 Agent、无外部/提权会话）。
+    Inactive,
+    /// 会话仍活跃（`BusyOnly` 保活策略下关窗/退出应保留）。
+    Active(PaneActiveReason),
+}
+
+impl PaneSessionActivity {
+    pub(crate) fn is_active(self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+}
+
+/// 纯函数判定单个窗格的会话活跃维度。
+///
+/// 只要尚未退出：运行中任务、Agent 会话（即使空闲）、外部/提权会话（即使空闲）均为 `Active`；
+/// 已退出的窗格或无上述特征的本地空闲 Shell 为 `Inactive`。
+pub(crate) fn classify_pane_session_activity(
+    ended: bool,
+    has_running_task: bool,
+    has_external_session: bool,
+    has_active_agent: bool,
+) -> PaneSessionActivity {
+    if ended {
+        return PaneSessionActivity::Inactive;
+    }
+    if has_running_task {
+        PaneSessionActivity::Active(PaneActiveReason::RunningTask)
+    } else if has_active_agent {
+        PaneSessionActivity::Active(PaneActiveReason::AgentSession)
+    } else if has_external_session {
+        PaneSessionActivity::Active(PaneActiveReason::ExternalSession)
+    } else {
+        PaneSessionActivity::Inactive
+    }
+}
+
 /// 纯函数判定优雅关窗/退出时某个 `pty-daemon` 窗格是否应保留在后台（Detach）还是立即结束（Kill）。
 pub(crate) fn should_keep_daemon_session(
     mode: settings::prefs::LocalKeepAlive,
-    is_busy: bool,
+    is_active: bool,
     is_ended: bool,
 ) -> bool {
     if is_ended {
@@ -77,7 +127,7 @@ pub(crate) fn should_keep_daemon_session(
     }
     match mode {
         settings::prefs::LocalKeepAlive::Off => false,
-        settings::prefs::LocalKeepAlive::BusyOnly => is_busy,
+        settings::prefs::LocalKeepAlive::BusyOnly => is_active,
         settings::prefs::LocalKeepAlive::All => true,
     }
 }
@@ -455,19 +505,35 @@ impl TincApp {
         }
     }
 
-    /// 判定优雅关窗/退出时指定窗格的 `pty-daemon` 会话是否应保留（Detach）；返回 `false` 时应回收（Kill）。
-    ///
-    /// 通过 `ssh` / `docker` / `hc` 等外部会话包装器启动的窗格停在提示符时不会触发
-    /// `pane_effective_busy()`，但只要尚未退出仍属于活跃外部会话，在 `BusyOnly` 模式下同样应保活。
-    pub(super) fn should_keep_daemon_pane_on_close(&self, pane: &TermTab) -> bool {
-        let is_active_external = self.tab_session_env_name(pane).is_some();
-        let is_busy = self.busy_pane_confirm_title(pane).is_some()
+    /// 判断窗格当前是否识别为内置或自定义 Agent 会话（含快照中的屏幕识别结果与空闲等待态）。
+    fn pane_has_active_agent(&self, pane: &TermTab) -> bool {
+        self.pane_agent_snapshot(pane.id)
+            .is_some_and(|s| s.agent_name.is_some())
             || ipc_ops::pane_agent_name_with_custom(pane, &self.prefs_state.prefs.custom_agents)
                 .is_some()
-            || is_active_external;
+    }
+
+    /// 返回窗格的「会话活跃」维度（独立于任务忙闲状态）：
+    /// 未退出的运行任务、Agent 会话（含空闲）以及外部/提权会话（含空闲）均为 `Active`。
+    pub(crate) fn pane_session_activity(&self, pane: &TermTab) -> PaneSessionActivity {
+        classify_pane_session_activity(
+            pane.ended.is_some(),
+            ipc_ops::pane_effective_busy(pane).is_some(),
+            self.tab_session_env_name(pane).is_some(),
+            self.pane_has_active_agent(pane),
+        )
+    }
+
+    /// 判断窗格在「后台保活」策略下是否属于活跃终端（`BusyOnly` 模式据此保留会话）。
+    pub(crate) fn is_pane_active_for_keep_alive(&self, pane: &TermTab) -> bool {
+        self.pane_session_activity(pane).is_active()
+    }
+
+    /// 判定优雅关窗/退出时指定窗格的 `pty-daemon` 会话是否应保留（Detach）；返回 `false` 时应回收（Kill）。
+    pub(super) fn should_keep_daemon_pane_on_close(&self, pane: &TermTab) -> bool {
         should_keep_daemon_session(
             self.prefs_state.prefs.local_keep_alive,
-            is_busy,
+            self.is_pane_active_for_keep_alive(pane),
             pane.ended.is_some(),
         )
     }
@@ -518,6 +584,7 @@ impl TincApp {
     /// `ReleaseClient { keep_sessions }`，一次性由服务端原子分离保活会话并终止其余会话（含尚未消费
     /// `SessionCreated` 的在途会话），随后立即释放连接。
     pub(crate) fn cleanup_daemon_sessions_on_close(&mut self, force_kill_all: bool) {
+        self.sync_agent_snapshots();
         self.drain_daemon_ctrl_events();
         let kill_all = force_kill_all || self.config.terminal_restore_session == Some(false);
         let pane_ids: Vec<u16> = self

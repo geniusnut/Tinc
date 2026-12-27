@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 
 use cpui_render::{Color, Frame, Rect};
-use winc_pty::protocol::StatusState;
 
 use crate::app::palette::{
     CommandPaletteState, ConnectTarget, PALETTE_ITEMS, PALETTE_VISIBLE_ROWS, PaletteMode,
@@ -324,31 +323,80 @@ fn draw_card_contents(
             PaletteRow::Tab {
                 title,
                 subtitle,
-                status,
+                agent_icon,
+                visual_state,
+                mark,
+                env_name,
                 is_active,
                 ..
             } => {
                 let mut label_x = text_x;
-                if let Some(st) = status {
-                    let dot_color = match st {
-                        StatusState::Blocked => p.warning,
-                        StatusState::Error => p.error,
-                        _ => p.accent,
-                    };
+                if let Some(icon) = agent_icon {
+                    let icon_rect = Rect::new(label_x, row.y + (row.h - 14.0) * 0.5, 14.0, 14.0);
+                    let ended = *visual_state == crate::app::agent_panel::AgentVisualState::Ended;
+                    match icon.as_ref() {
+                        crate::app::agent_panel::AgentBadgeIconRef::Builtin(kind) => {
+                            let color = if ended { p.text_dim } else { p.text };
+                            agent_icons::draw(frame, kind, icon_rect, color, list_clip);
+                        }
+                        crate::app::agent_panel::AgentBadgeIconRef::Custom(name) => {
+                            let alpha = if ended { 0.45 } else { 1.0 };
+                            agent_icons::draw_custom_badge(
+                                frame, app, name, icon_rect, alpha, list_clip,
+                            );
+                        }
+                    }
+                    label_x += 20.0;
+                }
+                if let Some((dot_color, _)) =
+                    super::resolve_status_dot(p, *visual_state, *mark)
+                {
+                    let dot_d = crate::view::STATUS_DOT_D;
+                    right_limit -= dot_d;
                     frame.rect_clipped(
-                        Rect::new(label_x + 2.0, row.y + (row.h - 6.0) * 0.5, 6.0, 6.0),
-                        3.0,
+                        Rect::new(right_limit, row.y + (row.h - dot_d) * 0.5, dot_d, dot_d),
+                        dot_d * 0.5,
                         dot_color,
                         list_clip,
                     );
-                    label_x += 14.0;
+                    right_limit -= 10.0;
                 }
                 if *is_active {
                     let tag = tr("当前", "Active");
                     let tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, tag);
                     right_limit -= tw;
                     ui_text_small(frame, app, right_limit, row, tag, p.accent, list_clip);
-                    right_limit -= 12.0;
+                    right_limit -= 10.0;
+                }
+                if let Some(env) = env_name {
+                    let ew = measure_cached(app, frame, app.theme_state.fonts.ui_small, env);
+                    let pill_w = ew + 10.0;
+                    let pill_h = 16.0;
+                    if right_limit - pill_w > label_x + 40.0 {
+                        right_limit -= pill_w;
+                        let pill = Rect::new(
+                            right_limit,
+                            row.y + (row.h - pill_h) * 0.5,
+                            pill_w,
+                            pill_h,
+                        );
+                        frame.rect_clipped(
+                            pill,
+                            pill_h * 0.5,
+                            crate::view::session_env_tab_tint(p, env, false),
+                            list_clip,
+                        );
+                        ui_text_small(
+                            frame,
+                            app,
+                            pill.x + 5.0,
+                            pill,
+                            env,
+                            p.text_muted,
+                            list_clip,
+                        );
+                        right_limit -= 8.0;
+                    }
                 }
                 draw_title_with_subtitle(
                     app,

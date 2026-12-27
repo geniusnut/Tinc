@@ -678,6 +678,7 @@ impl TincShell {
                     slot.app.cancel_upload();
                     slot.app
                         .await_pending_daemon_sessions(std::time::Duration::from_millis(50));
+                    slot.app.sync_agent_snapshots();
                     slot.app.flush_pending_config_saves();
                     slot.app.discard_terminal_outputs();
                 }
@@ -900,6 +901,7 @@ impl TincShell {
         for slot in &mut self.windows {
             slot.app
                 .await_pending_daemon_sessions(std::time::Duration::from_millis(50));
+            slot.app.sync_agent_snapshots();
         }
         self.persist_windows_state(crate::app::tabs::SnapshotMode::Closing);
         for slot in &mut self.windows {

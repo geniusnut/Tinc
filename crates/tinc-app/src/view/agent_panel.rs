@@ -1,7 +1,7 @@
 //! Agent 面板左侧边栏绘制（参考 Winc `view/workspace/sidebar.rs`）：
 //! 全高贴左停靠在窗口左侧，使用 `p.frame_bg` 底色与 `1px` 右边线，顶部 `TOP_BAR` 右侧放置
-//! 「全部 / 仅 Agent」筛选按钮与边栏开关按钮，其下直接为双行紧凑窗格列表（选目标发送模式下
-//! 显示紧凑提示头，行内浮动动作以图标按钮 + 工具提示呈现）。
+//! 边栏开关按钮，其下直接为单行紧凑窗格列表（Logo、标题、状态与底部进度条；选目标发送模式下
+//! 显示紧凑提示头与行内发送图标按钮）。
 
 use crate::i18n::tr;
 
@@ -9,14 +9,14 @@ use cpui_render::{Color, Frame, Rect};
 use winc_pty::protocol::StatusKind;
 
 use super::*;
-use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
+use crate::app::agent_panel::{
+    AGENT_PANEL_ROW_GAP, AGENT_PANEL_ROW_H, AgentPanelEntry, AgentPanelHit, AgentVisualState,
+};
 use crate::app::{App, Drag, Focus, HEADER_HEIGHT, HeaderHit};
 use crate::icons;
 use crate::theme::{BUTTON_SMALL, RADIUS_BAR, RADIUS_ISLAND, SIDEBAR_HEADER};
 
 const PAD_X: f32 = 10.0;
-const ROW_H: f32 = 60.0;
-const ROW_GAP: f32 = 4.0;
 const PANE_GRID_W: f32 = 264.0;
 const PANE_GRID_MIN_H: f32 = 100.0;
 const PANE_GRID_MAX_H: f32 = 156.0;
@@ -119,9 +119,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         );
 
         let total_h = if entries.is_empty() {
-            ROW_H
+            AGENT_PANEL_ROW_H
         } else {
-            entries.len() as f32 * ROW_H + entries.len().saturating_sub(1) as f32 * ROW_GAP
+            entries.len() as f32 * AGENT_PANEL_ROW_H
+                + entries.len().saturating_sub(1) as f32 * AGENT_PANEL_ROW_GAP
         };
         app.tabs_state.agent_panel.list_height = list_rect.h;
         app.tabs_state.agent_panel.max_scroll = (total_h - list_rect.h).max(0.0);
@@ -142,7 +143,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             }
             let mut y = list_rect.y - app.tabs_state.agent_panel.scroll;
             for (idx, entry) in entries.iter().enumerate() {
-                let row = Rect::new(list_rect.x, y, list_rect.w, ROW_H);
+                let row = Rect::new(list_rect.x, y, list_rect.w, AGENT_PANEL_ROW_H);
                 if row.bottom() > list_rect.y && row.y < list_rect.bottom() {
                     draw_entry_row(
                         app,
@@ -157,7 +158,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                         &mut list_hits,
                     );
                 }
-                y += ROW_H + ROW_GAP;
+                y += AGENT_PANEL_ROW_H + AGENT_PANEL_ROW_GAP;
             }
         });
 
@@ -212,11 +213,11 @@ fn draw_entry_row(
             AgentPanelHit::Row(id)
                 | AgentPanelHit::SendTarget(id)
                 | AgentPanelHit::Approve(id)
-                | AgentPanelHit::LockPane(id)
         ) if id == entry.pane_id
     );
     let keyboard_focus = !picking_target && app.focus == Focus::AgentPanel;
-    let bg = if selected && (picking_target || keyboard_focus) {
+    let in_selection = selected && (picking_target || keyboard_focus);
+    let bg = if in_selection {
         if app.window_host.flags.focused && app.focus == Focus::AgentPanel {
             Some(p.selected)
         } else {
@@ -234,16 +235,26 @@ fn draw_entry_row(
     if let Some(fill) = bg {
         frame.rect_clipped(row, RADIUS_ISLAND, fill, clip);
     }
+    let env_tint = if !in_selection {
+        entry
+            .env_name
+            .map(|env| crate::view::session_env_tab_tint(p, env, entry.is_active))
+    } else {
+        None
+    };
+    if let Some(tint) = env_tint {
+        frame.rect_clipped(row, RADIUS_ISLAND, tint, clip);
+    }
 
-    let top_y = row.y + 4.0;
-    let top_h = BUTTON_SMALL;
     let row_surface_bg = if app.per_pixel_transparent() {
         p.frame_bg.alpha(0.0)
     } else {
-        bg.map_or(p.frame_bg, |fill| over(p.frame_bg, fill))
+        let base = bg.map_or(p.frame_bg, |fill| over(p.frame_bg, fill));
+        env_tint.map_or(base, |tint| over(base, tint))
     };
+    let mid_y = row.y + row.h * 0.5;
     let text_x = if let Some(icon) = entry.agent_icon.as_ref() {
-        // 方案 A（微条合一 + 徽章与标题同行）：14px 原色图标居中对齐第一行标题，下方紧贴微流光/进度条，左上角镂空角标，Idle 零光条零圆点。
+        // 单行布局：左侧干净 14px 原色图标居中对齐（无角标、无底条）。
         let base_icon_color = if entry.ended {
             p.text_dim
         } else if entry.is_active || row_hovered {
@@ -251,105 +262,33 @@ fn draw_entry_row(
         } else {
             p.text_muted
         };
-        draw_pane_agent_badge(
+        let anim = super::terminal::AgentAnim::from_app(app);
+        super::terminal::draw_agent_icon_with_status(
             app,
             frame,
-            PaneBadgeSpec {
-                agent_icon: Some(icon.as_ref()),
-                icon_center: (row.x + 16.0, top_y + top_h / 2.0),
+            p,
+            super::terminal::AgentIconSpec {
+                icon: icon.as_ref(),
+                center: (row.x + 15.0, mid_y),
                 icon_size: 14.0,
-                bar_h: 2.0,
-                visual_state: entry.visual_state,
-                progress: entry.progress,
+                state: entry.visual_state,
                 base_icon_color,
-                surface_bg: row_surface_bg,
-                dot_center: (row.x + 7.5, row.y + 7.5),
-                fallback_dot: None,
+                cutout_bg: row_surface_bg,
+                show_corner_dot: false,
             },
+            anim,
             clip,
         );
         row.x + 28.0
     } else {
-        // 无 Agent 图标的普通终端窗格保留左上角状态指示器。
-        if !draw_pane_agent_badge(
-            app,
-            frame,
-            PaneBadgeSpec {
-                agent_icon: None,
-                icon_center: (0.0, 0.0),
-                icon_size: 0.0,
-                bar_h: 0.0,
-                visual_state: entry.visual_state,
-                progress: None,
-                base_icon_color: p.text_muted,
-                surface_bg: row_surface_bg,
-                dot_center: (row.x + 7.5, row.y + 7.5),
-                fallback_dot: None,
-            },
-            clip,
-        ) && entry.visual_state == crate::app::agent_panel::AgentVisualState::Idle
-            && let Some(mark) = entry.mark
-        {
-            super::terminal::draw_status_dot(frame, row, super::terminal::mark_color(p, mark), clip);
-        }
         row.x + 10.0
     };
 
-    // 第一行标题右侧：与窗格内一致的锁定状态按钮（已锁常驻，未锁悬停显现）与紧凑百分比。
-    let mut top_right = row.right() - 8.0;
-    if entry.locked || (row_hovered && !picking_target) {
-        let lock_hit_kind = AgentPanelHit::LockPane(entry.pane_id);
-        let lock_btn = Rect::new(
-            row.right() - 4.0 - BUTTON_SMALL,
-            top_y,
-            BUTTON_SMALL,
-            BUTTON_SMALL,
-        );
-        let lock_hovered = app.tabs_state.agent_panel.hover == Some(lock_hit_kind);
-        draw_lock_button(frame, p, lock_btn, entry.locked, lock_hovered, clip);
-        push_clipped_hit(hits, lock_btn, clip, lock_hit_kind);
-        top_right = lock_btn.x - 4.0;
-    }
-    if !entry.ended
-        && entry.visual_state == crate::app::agent_panel::AgentVisualState::Working
-        && let Some(pct) = entry.progress
-    {
-        let mut pct_buf = [0u8; 4];
-        let pct_label = format_pct_stack(pct.min(100), &mut pct_buf);
-        let pct_w = frame.measure(cpui_render::Font::ui(app.theme_state.fonts.ui_small), pct_label).ceil();
-        let pct_x = top_right - pct_w;
-        let pct_row = Rect::new(pct_x, top_y, pct_w, top_h);
-        ui_text_small(frame, app, pct_x, pct_row, pct_label, p.accent, pct_row.intersect(clip));
-        top_right = pct_x - 6.0;
-    }
-
-    let top_w = (top_right - text_x - 2.0).max(24.0);
-    let top_row = Rect::new(text_x, top_y, top_w, top_h);
-    {
-        let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
-        let shown_heading = cache.fit_cached(
-            frame,
-            app.theme_state.fonts.ui,
-            top_row.w,
-            false,
-            &entry.heading,
-        );
-        ui_text(
-            frame,
-            app,
-            text_x,
-            top_row,
-            shown_heading,
-            if entry.ended { p.text_dim } else { p.text },
-            top_row.intersect(clip),
-        );
-    }
-
-    // 第二行右侧紧凑操作按钮（一键发送 / 一键允许），固定在右下角避免与右上角窗格数冲突。
-    let mut sub_right = row.right() - 8.0;
+    // 右侧：紧凑动作按钮（选目标发送 / 一键允许）与 7px 状态圆点（不显示百分比或状态文字）。
+    let mut right_limit = row.right() - 8.0;
     let action_btn = Rect::new(
-        row.right() - 4.0 - BUTTON_SMALL,
-        row.bottom() - 4.0 - BUTTON_SMALL,
+        row.right() - 6.0 - BUTTON_SMALL,
+        (mid_y - BUTTON_SMALL * 0.5).round(),
         BUTTON_SMALL,
         BUTTON_SMALL,
     );
@@ -366,9 +305,9 @@ fn draw_entry_row(
             hits,
             icons::external,
         );
-        sub_right = action_btn.x - 4.0;
+        right_limit = action_btn.x - 6.0;
     } else if !entry.ended
-        && entry.visual_state == crate::app::agent_panel::AgentVisualState::Blocked
+        && entry.visual_state == AgentVisualState::Blocked
         && matches!(entry.status_kind, None | Some(StatusKind::Permission))
         && !app.is_approve_cooling_down(entry.pane_id)
     {
@@ -384,33 +323,60 @@ fn draw_entry_row(
             hits,
             |frame, pt, fg, clip| icons::check(frame, pt, 10.5, fg, clip),
         );
-        sub_right = action_btn.x - 4.0;
+        right_limit = action_btn.x - 6.0;
     }
 
-    // 第二行副标题：展示 Hook/OSC 7501 摘要或工作目录（不含状态文字前缀）。
-    let sub_row = Rect::new(
-        text_x,
-        row.y + 32.0,
-        (sub_right - text_x).max(24.0),
-        BUTTON_SMALL,
-    );
+    let dot_spec = super::terminal::resolve_status_dot(p, entry.visual_state, entry.mark);
+    if let Some((dc, anim_state)) = dot_spec {
+        let dot_r = STATUS_DOT_D * 0.5;
+        let cx = right_limit - dot_r;
+        if cx - dot_r > text_x + 16.0 {
+            let anim = super::terminal::AgentAnim::from_app(app);
+            draw_right_status_dot(frame, (cx, mid_y), dc, anim_state, anim, clip);
+            right_limit = cx - dot_r - 8.0;
+        }
+    }
+
+    // 中间：单行标题。
+    let title_w = (right_limit - text_x).max(24.0);
+    let title_row = Rect::new(text_x, row.y, title_w, row.h);
     {
         let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
-        let shown_sub = cache.fit_cached(
+        let shown_heading = cache.fit_cached(
             frame,
-            app.theme_state.fonts.ui_small,
-            sub_row.w,
+            app.theme_state.fonts.ui,
+            title_row.w,
             false,
-            &entry.subtitle,
+            &entry.heading,
         );
-        ui_text_small(
+        ui_text(
             frame,
             app,
-            sub_row.x,
-            sub_row,
-            shown_sub,
-            crate::app::agent_panel::agent_state_text_color(p, entry.visual_state),
-            sub_row.intersect(clip),
+            text_x,
+            title_row,
+            shown_heading,
+            if entry.ended { p.text_dim } else { p.text },
+            title_row.intersect(clip),
+        );
+    }
+
+    // 保留底部进度条。
+    if !entry.ended
+        && let Some(pct) = entry.progress
+    {
+        let track = Rect::new(
+            row.x + 6.0,
+            row.bottom() - 4.0,
+            (row.w - 12.0).max(0.0),
+            2.0,
+        );
+        super::draw_progress_bar(
+            app,
+            frame,
+            p,
+            track,
+            Some(f32::from(pct.min(100)) / 100.0),
+            clip,
         );
     }
 
@@ -577,7 +543,6 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         let tab_is_active = tab_idx == app.tabs_state.active;
         let active_pane_id = tab.id;
         let is_broadcast = layout.broadcast && tab.pane_count() >= 2;
-        let zoomed_pane = layout.zoomed;
 
         for (pane_id, cell) in mini_rects {
             let Some(pane) = tab.panes().find(|pane| pane.id == pane_id) else {
@@ -602,7 +567,6 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
                     is_active_cell,
                     is_hovered,
                     is_broadcast,
-                    is_zoomed: zoomed_pane == Some(pane_id),
                 },
             );
 
@@ -631,135 +595,42 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     }
 }
 
-/// 解析浮窗内单个窗格格子的状态色（直接从统一 `AgentVisualState` 派生，空闲时回退到进程忙态/命令块标记）。
-fn popover_cell_dot_color(
+/// 解析浮窗内单个窗格格子的状态圆点颜色与动画状态（已退出窗格单独按退出码着色，Agent 窗格不再回退到进程 `Busy` 标记）。
+fn popover_cell_dot_spec(
     p: &Palette,
     pane: &crate::app::terminal::TermTab,
-    visual_state: crate::app::agent_panel::AgentVisualState,
-) -> Option<Color> {
-    if let Some(color) = crate::app::agent_panel::agent_state_dot_color(p, visual_state) {
-        return Some(color);
-    }
-    match visual_state {
-        crate::app::agent_panel::AgentVisualState::Ended => match pane.ended {
-            Some(crate::app::terminal::TabEnd::Exited(0)) => Some(p.text_dim),
+    visual_state: AgentVisualState,
+    has_agent: bool,
+) -> Option<(Color, AgentVisualState)> {
+    if visual_state == AgentVisualState::Ended {
+        return match pane.ended {
+            Some(crate::app::terminal::TabEnd::Exited(0)) => Some((p.text_dim, visual_state)),
             Some(
                 crate::app::terminal::TabEnd::Exited(_)
                 | crate::app::terminal::TabEnd::Disconnected,
-            ) => Some(p.error),
+            ) => Some((p.error, visual_state)),
             None => None,
-        },
-        crate::app::agent_panel::AgentVisualState::Idle => {
-            crate::app::ipc_ops::pane_effective_mark(pane).map(|m| super::terminal::mark_color(p, m))
-        }
-        _ => None,
-    }
-}
-
-/// 将 `0..=100` 百分比零堆分配格式化到 4 字节栈缓冲（如 `"85%"`）。
-fn format_pct_stack(pct: u8, buf: &mut [u8; 4]) -> &str {
-    let n = pct.min(100);
-    let len = if n >= 100 {
-        buf[0] = b'1';
-        buf[1] = b'0';
-        buf[2] = b'0';
-        buf[3] = b'%';
-        4
-    } else if n >= 10 {
-        buf[0] = b'0' + (n / 10);
-        buf[1] = b'0' + (n % 10);
-        buf[2] = b'%';
-        3
-    } else {
-        buf[0] = b'0' + n;
-        buf[1] = b'%';
-        2
-    };
-    // SAFETY: 仅写入 ASCII 数字与 '%'，保证合法 UTF-8。
-    std::str::from_utf8(&buf[..len]).unwrap_or("0%")
-}
-
-/// 生成浮窗内窗格格子第二行的精简文案与配色（写入复用缓冲，零 `Vec<String>` 分配）。
-fn popover_cell_subtitle(
-    app: &App,
-    p: &Palette,
-    pane: &crate::app::terminal::TermTab,
-    is_broadcast: bool,
-    is_zoomed: bool,
-    snap: Option<&crate::app::agent_panel::PaneAgentSnapshot>,
-    out: &mut String,
-) -> Color {
-    use std::fmt::Write as _;
-    out.clear();
-    if let Some(end) = pane.ended {
-        return match end {
-            crate::app::terminal::TabEnd::Exited(0) => {
-                out.push_str(tr("已退出", "Exited"));
-                p.text_dim
-            }
-            crate::app::terminal::TabEnd::Exited(code) => {
-                match crate::i18n::locale() {
-                    winc_i18n::Locale::EnUs => {
-                        let _ = write!(out, "Exited ({code})");
-                    }
-                    winc_i18n::Locale::ZhCn => {
-                        let _ = write!(out, "已退出（{code}）");
-                    }
-                }
-                p.error
-            }
-            crate::app::terminal::TabEnd::Disconnected => {
-                out.push_str(tr("已断开", "Disconnected"));
-                p.error
-            }
         };
     }
+    let mark = (!has_agent)
+        .then(|| crate::app::ipc_ops::pane_effective_mark(pane))
+        .flatten();
+    super::terminal::resolve_status_dot(p, visual_state, mark)
+}
 
-    let tag = app.tabs_state.pane_ui.pane_tags.get(&pane.id).map(String::as_str);
-    if let Some(st) = snap
-        && !st.summary.is_empty()
-    {
-        if let Some(t) = tag {
-            out.push('#');
-            out.push_str(t);
-            out.push_str(" · ");
-        }
-        out.push_str(&st.summary);
-        return crate::app::agent_panel::agent_state_text_color(p, st.visual_state);
-    }
-
-    let push_sep = |buf: &mut String| {
-        if !buf.is_empty() {
-            buf.push_str(" · ");
-        }
-    };
-    if is_zoomed {
-        out.push_str(tr("已放大", "Zoomed"));
-    }
-    if let Some(t) = tag {
-        push_sep(out);
-        out.push('#');
-        out.push_str(t);
-    }
-    let eff_busy = crate::app::ipc_ops::pane_effective_busy(pane);
-    if let Some(proc_name) = eff_busy {
-        push_sep(out);
-        out.push_str(proc_name);
-    } else if is_broadcast {
-        push_sep(out);
-        out.push_str(tr("广播中", "Broadcast"));
-    }
-    if !out.is_empty() {
-        return if is_broadcast && eff_busy.is_none() && tag.is_none() && !is_zoomed {
-            p.warning
-        } else {
-            p.text_dim
-        };
-    }
-
-    let cwd = crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd));
-    out.push_str(&cwd);
-    p.text_dim
+/// 在右侧绘制统一 `7px` 状态圆点（`Working`/`Blocked` 及普通终端 `Busy` 随动效轻呼吸，其余静态 0 FPS）。
+fn draw_right_status_dot(
+    frame: &mut Frame<'_>,
+    (cx, cy): (f32, f32),
+    color: Color,
+    visual_state: AgentVisualState,
+    anim: super::terminal::AgentAnim,
+    clip: Rect,
+) {
+    let r = STATUS_DOT_D * 0.5;
+    let alpha = super::terminal::agent_dot_alpha(visual_state, anim);
+    let dot = Rect::new(cx - r, cy - r, STATUS_DOT_D, STATUS_DOT_D);
+    frame.rect_clipped(dot, r, color.alpha(alpha), clip);
 }
 
 #[derive(Clone, Copy)]
@@ -768,7 +639,6 @@ struct PopoverCellFlags {
     is_active_cell: bool,
     is_hovered: bool,
     is_broadcast: bool,
-    is_zoomed: bool,
 }
 
 fn draw_popover_cell(
@@ -785,11 +655,11 @@ fn draw_popover_cell(
         is_active_cell,
         is_hovered,
         is_broadcast,
-        is_zoomed,
     } = flags;
     use crate::app::agent_panel::AgentVisualState;
     let is_locked = app.tabs_state.pane_ui.locked_panes.contains(&pane.id);
     let snap = app.pane_agent_snapshot(pane.id);
+    let env_name = app.tab_session_env_name(pane);
     let active_fill = over(p.frame_bg, p.current_file);
     let base_fill = if is_active_cell {
         if is_hovered {
@@ -802,7 +672,10 @@ fn draw_popover_cell(
     } else {
         p.frame_bg
     };
-    let fill_color = base_fill;
+    let fill_color = match env_name {
+        Some(name) => over(base_fill, crate::view::session_env_tab_tint(p, name, is_active_cell)),
+        None => base_fill,
+    };
     frame.rect_clipped(cell, PANE_CELL_RADIUS, fill_color, clip);
 
     let border_color = if is_active_cell {
@@ -813,7 +686,7 @@ fn draw_popover_cell(
         None
     };
     if let Some(bc) = border_color {
-        let stroke = Stroke::rounded_rect(cell.inset(0.5, 0.5), PANE_CELL_RADIUS);
+        let stroke = Stroke::rounded_rect(cell.inset(0.5, 0.5), (PANE_CELL_RADIUS - 0.5).max(0.0));
         frame.stroke(&stroke, 1.0, bc, clip);
     }
 
@@ -822,14 +695,7 @@ fn draw_popover_cell(
         return None;
     }
 
-    let visual_state = snap.map_or(
-        if pane.ended.is_some() {
-            AgentVisualState::Ended
-        } else {
-            AgentVisualState::Idle
-        },
-        |s| s.visual_state,
-    );
+    let visual_state = crate::app::agent_panel::pane_visual_state(pane, snap);
     let kind = snap.and_then(|s| s.status_kind);
     let progress = snap.and_then(|s| s.progress);
     let has_progress = progress.is_some() && pane.ended.is_none() && cell.w >= 24.0 && cell.h >= 20.0;
@@ -855,7 +721,8 @@ fn draw_popover_cell(
         None
     };
 
-    let dot_color = popover_cell_dot_color(p, pane, visual_state);
+    let has_agent = snap.is_some_and(|s| s.agent_name.is_some());
+    let dot_spec = popover_cell_dot_spec(p, pane, visual_state, has_agent);
 
     let fg = if pane.ended.is_some() {
         p.text_dim
@@ -889,121 +756,120 @@ fn draw_popover_cell(
 
     let agent_icon = snap.and_then(crate::app::agent_panel::snapshot_badge_icon_ref);
     let mut tx = cell.x + 7.0;
-    let drew_agent_icon = if let Some(icon) = agent_icon
+    let cy = top_row.y + top_row.h / 2.0;
+    if let Some(icon) = agent_icon
         && cell.w >= 20.0
         && cell.h >= 16.0
     {
-        // 与顶栏标签、Agent 面板完全一致：直接复用官方原色图标或自定义徽标 + 底部微流光/实测进度/琥珀呼吸条 + 镂空角标。
-        let icon_size = 11.5;
+        // 与 Agent 边栏单项一致：左侧干净原色图标或自定义徽标（无角标、无底条）。
+        let icon_size = if two_line || cell.h >= 22.0 { 12.5 } else { 11.5 };
         let cx = if cell.w < 46.0 {
             cell.x + cell.w / 2.0
         } else {
             tx + icon_size / 2.0
         };
-        let cy = top_row.y + top_row.h / 2.0;
-        draw_pane_agent_badge(
+        let anim = super::terminal::AgentAnim::from_app(app);
+        super::terminal::draw_agent_icon_with_status(
             app,
             frame,
-            PaneBadgeSpec {
-                agent_icon: Some(icon),
-                icon_center: (cx, cy),
+            p,
+            super::terminal::AgentIconSpec {
+                icon,
+                center: (cx, cy),
                 icon_size,
-                bar_h: 1.6,
-                visual_state,
-                progress: if pane.ended.is_none() { progress } else { None },
+                state: visual_state,
                 base_icon_color: fg,
-                surface_bg: fill_color,
-                dot_center: (tx + 2.5, cy),
-                fallback_dot: None,
+                cutout_bg: fill_color,
+                show_corner_dot: false,
             },
+            anim,
             cell_clip,
         );
         if cell.w >= 46.0 {
             tx += icon_size + 5.0;
         }
-        true
-    } else {
-        if cell.w >= 26.0
-            && draw_pane_agent_badge(
-                app,
-                frame,
-                PaneBadgeSpec {
-                    agent_icon: None,
-                    icon_center: (0.0, 0.0),
-                    icon_size: 0.0,
-                    bar_h: 0.0,
-                    visual_state,
-                    progress: None,
-                    base_icon_color: fg,
-                    surface_bg: fill_color,
-                    dot_center: (tx + 2.5, top_row.y + top_row.h / 2.0),
-                    fallback_dot: dot_color,
-                },
-                cell_clip,
-            )
-        {
-            tx += 9.0;
+    }
+
+    if let Some((dc, anim_state)) = dot_spec
+        && cell.w >= 46.0
+        && top_row.h >= 14.0
+    {
+        let dot_r = STATUS_DOT_D * 0.5;
+        let cx = right_limit - dot_r;
+        if cx - dot_r > tx + 16.0 {
+            let anim = super::terminal::AgentAnim::from_app(app);
+            draw_right_status_dot(frame, (cx, cy), dc, anim_state, anim, cell_clip);
+            right_limit = cx - dot_r - 6.0;
         }
-        false
-    };
+    }
 
     let avail_w = (right_limit - tx).max(0.0);
     if cell.w >= 46.0 && avail_w >= 18.0 && top_row.h >= 14.0 {
-        let heading = crate::app::agent_panel::resolve_agent_pane_heading(
-            snap.and_then(|s| s.agent_name.as_deref()),
-            &pane.title,
-            pane.label(),
-        );
+        let heading = super::terminal::tab_display_heading(app, pane);
         let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
         let label = cache.fit_cached(frame, app.theme_state.fonts.ui_small, avail_w, false, heading);
         ui_text_small(frame, app, tx, top_row, label, fg, cell_clip);
     }
 
-    if two_line {
-        let mut sub_text = app.runtime_caches.render_cache.scratch.text.borrow_mut();
-        let sub_color = popover_cell_subtitle(
-            app,
-            p,
-            pane,
-            is_broadcast,
-            is_zoomed,
-            snap,
-            &mut sub_text,
-        );
-        if !sub_text.is_empty() {
-            let sub_y = cell.y + 21.0;
-            let show_bottom_bar = has_progress && !drew_agent_icon;
-            let sub_h =
-                (cell.bottom() - sub_y - if show_bottom_bar { 5.0 } else { 3.0 }).max(12.0);
-            let sub_right = approve_btn.map_or(cell.right() - 7.0, |b| b.x - 4.0);
-            let sub_row = Rect::new(cell.x + 7.0, sub_y, (sub_right - (cell.x + 7.0)).max(0.0), sub_h);
+    let is_kept_alive = app
+        .transport_state
+        .daemon_pool
+        .pane_sessions
+        .contains_key(&pane.id);
+    if two_line && (env_name.is_some() || (is_kept_alive && approve_btn.is_none())) {
+        let bottom_pad = if has_progress { 6.0 } else { 4.0 };
+        let sub_y = cell.bottom() - bottom_pad - 14.0;
+        let mut sub_right = approve_btn.map_or(cell.right() - 7.0, |b| b.x - 4.0);
+        if is_kept_alive && approve_btn.is_none() {
+            let keep_label = tr("保活", "Keep-Alive");
+            let keep_w = measure_cached(app, frame, app.theme_state.fonts.ui_small, keep_label);
+            let keep_x = sub_right - keep_w;
+            if keep_x >= cell.x + 7.0 {
+                let keep_row = Rect::new(keep_x, sub_y, keep_w, 14.0);
+                ui_text_small(frame, app, keep_x, keep_row, keep_label, p.text_muted, cell_clip);
+                sub_right = keep_x - 6.0;
+            }
+        }
+        if let Some(env) = env_name {
+            let sub_row = Rect::new(
+                cell.x + 7.0,
+                sub_y,
+                (sub_right - (cell.x + 7.0)).max(0.0),
+                14.0,
+            );
             if sub_row.w >= 18.0 {
                 let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
-                let shown_sub = cache.fit_cached(
+                let shown_env = cache.fit_cached(
                     frame,
                     app.theme_state.fonts.ui_small,
                     sub_row.w,
                     false,
-                    &sub_text,
+                    env,
                 );
-                ui_text_small(frame, app, sub_row.x, sub_row, shown_sub, sub_color, cell_clip);
+                ui_text_small(
+                    frame,
+                    app,
+                    sub_row.x,
+                    sub_row,
+                    shown_env,
+                    p.text_muted,
+                    cell_clip,
+                );
             }
         }
     }
 
-    if !drew_agent_icon
-        && let Some(pct) = progress
+    if let Some(pct) = progress
         && has_progress
     {
         let bar_w = (cell.w - 10.0).max(0.0);
         let track = Rect::new(cell.x + 5.0, cell.bottom() - 4.0, bar_w, 2.0);
-        super::draw_progress_bar_colored(
+        super::draw_progress_bar(
             app,
             frame,
             p,
             track,
             Some(f32::from(pct.min(100)) / 100.0),
-            dot_color.unwrap_or(p.accent),
             cell_clip,
         );
     }
@@ -1017,81 +883,4 @@ fn draw_popover_cell(
         return (btn_hit.w > 0.0 && btn_hit.h > 0.0).then_some(btn_hit);
     }
     None
-}
-
-/// 窗格 Agent 徽标或状态点绘制规格。
-#[derive(Clone, Copy)]
-struct PaneBadgeSpec<'a> {
-    agent_icon: Option<crate::app::agent_panel::AgentBadgeIconRef<'a>>,
-    icon_center: (f32, f32),
-    icon_size: f32,
-    bar_h: f32,
-    visual_state: crate::app::agent_panel::AgentVisualState,
-    progress: Option<u8>,
-    base_icon_color: Color,
-    surface_bg: Color,
-    dot_center: (f32, f32),
-    fallback_dot: Option<Color>,
-}
-
-/// 统一绘制窗格的 Agent 图标或回退状态点（供侧边栏行与标签悬停 Popover 单元格共用）；
-/// 返回是否实际绘制了图标或状态点。
-fn draw_pane_agent_badge(
-    app: &App,
-    frame: &mut Frame<'_>,
-    spec: PaneBadgeSpec<'_>,
-    clip: Rect,
-) -> bool {
-    let PaneBadgeSpec {
-        agent_icon,
-        icon_center,
-        icon_size,
-        bar_h,
-        visual_state,
-        progress,
-        base_icon_color,
-        surface_bg,
-        dot_center,
-        fallback_dot,
-    } = spec;
-    let p = &*app.theme_state.palette;
-    let anim = super::terminal::AgentAnim::from_app(app);
-    if let Some(icon) = agent_icon {
-        super::terminal::draw_agent_icon_with_status(
-            app,
-            frame,
-            p,
-            super::terminal::AgentIconSpec {
-                icon,
-                center: icon_center,
-                icon_size,
-                bar_h,
-                state: visual_state,
-                progress,
-                base_icon_color,
-                cutout_bg: surface_bg,
-            },
-            anim,
-            clip,
-        );
-        return true;
-    }
-    if let Some(dc) = crate::app::agent_panel::agent_state_dot_color(p, visual_state) {
-        super::terminal::draw_agent_status_indicator(
-            frame,
-            dot_center,
-            dc,
-            visual_state,
-            anim,
-            1.0,
-            clip,
-        );
-        return true;
-    }
-    if let Some(dc) = fallback_dot {
-        let dot = Rect::new(dot_center.0 - 2.5, dot_center.1 - 2.5, 5.0, 5.0);
-        frame.rect_clipped(dot, 2.5, dc, clip);
-        return true;
-    }
-    false
 }
