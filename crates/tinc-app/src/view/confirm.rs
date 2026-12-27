@@ -5,7 +5,7 @@
 
 use cpui_render::{Font, Frame, Rect};
 use super::*;
-use crate::app::{App, ConfirmAction, ConfirmHit, ManualRow, ManualRowKind};
+use crate::app::{App, ConfirmAction, ConfirmHit, ManualRow, ManualRowKind, ManualTab};
 use crate::i18n::tr;
 use crate::theme::{RADIUS_CARD, SETTINGS_CONTROL_H, SETTINGS_PAD};
 
@@ -25,8 +25,10 @@ const MAX_W: f32 = 500.0;
 /// 命令行手册的固定阅读尺寸（窗口不足时按可用空间收缩）。
 const MANUAL_W: f32 = 640.0;
 const MANUAL_H: f32 = 480.0;
-/// 顶部操作区与手册搜索框尺寸。
+/// 顶部操作区、章节切换条与手册搜索框尺寸。
 const HEADER_GAP: f32 = 10.0;
+const MANUAL_TAB_H: f32 = 28.0;
+const MANUAL_TAB_GAP: f32 = 8.0;
 const SEARCH_H: f32 = 30.0;
 const SEARCH_GAP: f32 = 8.0;
 
@@ -67,24 +69,32 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let detail_size = app.theme_state.fonts.ui_small;
     let title_text = confirm.title.clone();
     let detail_text = confirm.detail.clone();
+    let has_confirm_btn = !matches!(confirm.action, ConfirmAction::DismissOnly);
     let action_label = confirm.action_label.clone();
     let action_icon = confirm_action_icon(&confirm.action);
     let destructive = confirm.destructive;
     let hover = confirm.hover;
     let focused_btn = confirm.focused;
     let manual = confirm.manual;
+    let manual_tab = confirm.manual_tab;
     let release_notes = confirm.release_notes;
     let search_text = if manual { confirm.search.text().to_owned() } else { String::new() };
     let detail_scroll_raw = confirm.detail_scroll;
     let detail_size_bits = detail_size.to_bits();
 
-    let action_w = if action_icon.is_some() {
+    let action_w = if !has_confirm_btn {
+        0.0
+    } else if action_icon.is_some() {
         BUTTON_H
     } else {
         pill_button_width(frame, app, &action_label, 28.0, 72.0)
     };
     let cancel_w = BUTTON_H;
-    let buttons_w = action_w + BUTTON_GAP + cancel_w;
+    let buttons_w = if has_confirm_btn {
+        action_w + BUTTON_GAP + cancel_w
+    } else {
+        cancel_w
+    };
 
     let cached_max_w = confirm
         .cached_detail_max_w
@@ -120,7 +130,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let title_w = (text_w - buttons_w - HEADER_GAP).max(80.0);
     let mut title_lines = wrap_lines(frame, title_size, &title_text, title_w);
 
-    let search_block_h = if manual { SEARCH_GAP + SEARCH_H } else { 0.0 };
+    let search_block_h = if manual {
+        MANUAL_TAB_GAP + MANUAL_TAB_H + SEARCH_GAP + SEARCH_H
+    } else {
+        0.0
+    };
     let max_card_h = (full.h - 24.0).max(PAD * 2.0 + BUTTON_H + TITLE_LINE);
     let max_title_lines = (((max_card_h - PAD * 2.0 - search_block_h).max(TITLE_LINE)) / TITLE_LINE)
         .floor() as usize;
@@ -166,15 +180,23 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             .confirm
             .as_ref()
             .and_then(|c| c.cached_manual_rows.as_ref())
-            .filter(|(w, q, _)| *w == wrap_w_bits && q == &search_text)
-            .map(|(_, _, rows)| std::sync::Arc::clone(rows));
+            .filter(|(w, sz, tab, q, _)| {
+                *w == wrap_w_bits && *sz == detail_size_bits && *tab == manual_tab && q == &search_text
+            })
+            .map(|(_, _, _, _, rows)| std::sync::Arc::clone(rows));
         if let Some(rows) = cached {
             Some(rows)
         } else {
             let rows: std::sync::Arc<[ManualRow]> =
-                build_manual_rows(frame, app, wrap_w, &search_text).into();
+                build_manual_rows(frame, app, manual_tab, wrap_w, &search_text).into();
             if let Some(c) = app.window_host.confirm.as_mut() {
-                c.cached_manual_rows = Some((wrap_w_bits, search_text.clone(), std::sync::Arc::clone(&rows)));
+                c.cached_manual_rows = Some((
+                    wrap_w_bits,
+                    detail_size_bits,
+                    manual_tab,
+                    search_text.clone(),
+                    std::sync::Arc::clone(&rows),
+                ));
             }
             Some(rows)
         }
@@ -241,9 +263,29 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let title_y = header_y + ((header_h - title_h) / 2.0).max(0.0);
     let button_y = header_y + ((header_h - BUTTON_H) / 2.0).max(0.0);
     let cancel_rect = Rect::new(card.right() - PAD - cancel_w, button_y, cancel_w, BUTTON_H);
-    let confirm_rect = Rect::new(cancel_rect.x - BUTTON_GAP - action_w, button_y, action_w, BUTTON_H);
+    let confirm_rect = if has_confirm_btn {
+        Rect::new(cancel_rect.x - BUTTON_GAP - action_w, button_y, action_w, BUTTON_H)
+    } else {
+        Rect::new(0.0, 0.0, 0.0, 0.0)
+    };
+    let tab_bar_rect = if manual {
+        Rect::new(card.x + PAD, header_y + header_h + MANUAL_TAB_GAP, text_w, MANUAL_TAB_H)
+    } else {
+        Rect::new(0.0, 0.0, 0.0, 0.0)
+    };
+    let mut manual_tab_rects = [Rect::new(0.0, 0.0, 0.0, 0.0); 3];
+    if manual {
+        let inner = tab_bar_rect.inset(2.0, 2.0);
+        let gap = 2.0;
+        let seg_w = ((inner.w - gap * 2.0) / 3.0).max(0.0);
+        for (i, slot) in manual_tab_rects.iter_mut().enumerate() {
+            let sx = inner.x + i as f32 * (seg_w + gap);
+            let sw = if i == 2 { (inner.right() - sx).max(0.0) } else { seg_w };
+            *slot = Rect::new(sx, inner.y, sw, inner.h);
+        }
+    }
     let search_rect = if manual {
-        Rect::new(card.x + PAD, header_y + header_h + SEARCH_GAP, text_w, SEARCH_H)
+        Rect::new(card.x + PAD, tab_bar_rect.bottom() + SEARCH_GAP, text_w, SEARCH_H)
     } else {
         Rect::new(0.0, 0.0, 0.0, 0.0)
     };
@@ -273,43 +315,45 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             y += TITLE_LINE;
         }
 
-        // 被操作按钮放在标题栏右侧，内容区因此从干净的标题下方开始。
-        if let Some(icon) = action_icon {
-            if focused_btn == ConfirmHit::Confirm {
-                let ring_color = if destructive { p.error } else { p.accent };
-                draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
-            }
-            draw_action_icon_button(
-                frame,
-                p,
-                confirm_rect,
-                card,
-                icon,
-                hover == Some(ConfirmHit::Confirm),
-                destructive,
-            );
-        } else {
-            if focused_btn == ConfirmHit::Confirm {
-                let ring_color = if destructive { p.error } else { p.accent };
-                draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
-            }
-            let confirm_role = if destructive {
-                PillButtonRole::Destructive
+        // 操作按钮放在标题栏右侧，内容区因此从干净的标题下方开始。
+        if has_confirm_btn {
+            if let Some(icon) = action_icon {
+                if focused_btn == ConfirmHit::Confirm {
+                    let ring_color = if destructive { p.error } else { p.accent };
+                    draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
+                }
+                draw_action_icon_button(
+                    frame,
+                    p,
+                    confirm_rect,
+                    card,
+                    icon,
+                    hover == Some(ConfirmHit::Confirm),
+                    destructive,
+                );
             } else {
-                PillButtonRole::Primary
-            };
-            draw_pill_button(
-                app,
-                frame,
-                PillButton {
-                    rect: confirm_rect,
-                    label: &action_label,
-                    role: confirm_role,
-                    hovered: hover == Some(ConfirmHit::Confirm),
-                    enabled: true,
-                },
-                card,
-            );
+                if focused_btn == ConfirmHit::Confirm {
+                    let ring_color = if destructive { p.error } else { p.accent };
+                    draw_focus_ring(frame, confirm_rect, RADIUS_ROW, ring_color, p.editor_bg, card);
+                }
+                let confirm_role = if destructive {
+                    PillButtonRole::Destructive
+                } else {
+                    PillButtonRole::Primary
+                };
+                draw_pill_button(
+                    app,
+                    frame,
+                    PillButton {
+                        rect: confirm_rect,
+                        label: &action_label,
+                        role: confirm_role,
+                        hovered: hover == Some(ConfirmHit::Confirm),
+                        enabled: true,
+                    },
+                    card,
+                );
+            }
         }
         if focused_btn == ConfirmHit::Cancel {
             draw_focus_ring(frame, cancel_rect, RADIUS_ROW, p.accent, p.editor_bg, card);
@@ -319,6 +363,23 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         icons::close(frame, center(cancel_rect), 9.0, cancel_color, card);
 
         if manual {
+            frame.rect_clipped(tab_bar_rect, RADIUS_ROW + 2.0, tab_track_bg(p), card);
+            for (i, tab) in ManualTab::ALL.into_iter().enumerate() {
+                let seg = manual_tab_rects[i];
+                let active = tab == manual_tab;
+                let hovered = hover == Some(ConfirmHit::ManualTab(tab));
+                if active {
+                    draw_raised_surface(frame, p, seg, RADIUS_ROW, card);
+                } else if hovered {
+                    frame.rect_clipped(seg, RADIUS_ROW, p.hover, card);
+                }
+                let text_color = if active || hovered { p.text } else { p.text_muted };
+                let label = tab.label();
+                let lw = frame.measure(Font::ui(detail_size), label);
+                let lx = seg.x + ((seg.w - lw) * 0.5).max(0.0).round();
+                ui_text_small(frame, app, lx, seg, label, text_color, seg);
+            }
+
             let focused_search = focused_btn == ConfirmHit::Search;
             field_box(app, frame, search_rect, p.group_bg, focused_search, false);
             let cy = search_rect.y + search_rect.h / 2.0;
@@ -328,7 +389,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             let mut field = std::mem::take(
                 &mut app.window_host.confirm.as_mut().expect("confirm dialog").search,
             );
-            let placeholder = tr("搜索命令、参数或说明", "Search commands, args, or description");
+            let placeholder = if manual_tab == ManualTab::Cli {
+                tr("搜索命令、参数或说明", "Search commands, args, or description")
+            } else {
+                tr("搜索功能或说明", "Search features or description")
+            };
             let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused_search);
             app.window_host.confirm.as_mut().expect("confirm dialog").search = field;
             if focused_search && let Some(caret) = caret {
@@ -357,8 +422,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                             }
                             ManualRowKind::Usage => {
                                 let baseline = ui_baseline(app, row_rect, detail_size);
+                                let font = manual_title_font(manual_tab, detail_size);
                                 frame.text(
-                                    Font::mono(detail_size),
+                                    font,
                                     (detail_clip.x, baseline),
                                     &row.text,
                                     p.text,
@@ -413,6 +479,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         confirm.confirm_rect = confirm_rect;
         confirm.cancel_rect = cancel_rect;
         confirm.search_rect = search_rect;
+        confirm.manual_tab_rects = manual_tab_rects;
         confirm.detail_scroll = detail_scroll;
         confirm.detail_max_scroll = detail_max_scroll;
     }
@@ -420,14 +487,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
 #[derive(Clone, Copy)]
 enum DialogActionIcon {
-    Copy,
     Download,
     External,
 }
 
 fn confirm_action_icon(action: &ConfirmAction) -> Option<DialogActionIcon> {
     match action {
-        ConfirmAction::CopyCliManual => Some(DialogActionIcon::Copy),
         ConfirmAction::InstallUpdate { .. } => Some(DialogActionIcon::Download),
         ConfirmAction::OpenUrl(_) => Some(DialogActionIcon::External),
         _ => None,
@@ -453,40 +518,162 @@ fn draw_action_icon_button(
     };
     let point = center(rect);
     match icon {
-        DialogActionIcon::Copy => icons::copy(frame, point, color, clip),
         DialogActionIcon::Download => icons::download(frame, point, color, clip),
         DialogActionIcon::External => icons::external(frame, point, color, clip),
+    }
+}
+
+/// 与 `cli.rs` 共用同一纯文本格式：`## 分组标题` / 无缩进条目 / 两空格缩进说明。
+const AGENT_GUIDE_ZH: &str = "\
+## 快捷指令与交互
+终端快捷指令
+  {inline_shortcut}，支持续接对话与失败上下文拼装
+Agent 状态边栏
+  ⇧⌘A 展开左侧栏：汇总活跃 Agent、一键批准与跳转
+发送给 Agent
+  ⇧⌘E 或右键将选区或失败命令块直接发给指定 Agent 窗格
+窗格写入锁定
+  ⇧⌘L 锁定窗格，阻止外部 CLI / MCP 写入并高亮边框
+状态与通知
+  任务状态条、桌面通知与标签未读角标统一联动（蓝「运行」/ 黄「等待」/ 绿「完成」/ 红「出错」）
+
+## 生态与自动化
+多 Agent 集成
+  内置 10 种核心 Agent 与自定义 Agent，自动发现一键添加及 Skill / Hooks 配置
+MCP 与 ACP 桥接
+  内置零依赖 tinc mcp（9 个终端工具）与独立 acp-tty 流式 Markdown 桥接
+结构化捕获与等待
+  支持 tinc capture --last-command、tinc wait（any|all）与 send --wait
+";
+
+const AGENT_GUIDE_EN: &str = "\
+## Inline Commands & Controls
+Inline Commands
+  {inline_shortcut}, with session resume and error context
+Agent Panel
+  Press ⇧⌘A for the sidebar: monitor active Agents, approve & jump
+Send to Agent
+  Use ⇧⌘E or right-click to send selection or failed block to an Agent pane
+Pane Lock
+  Press ⇧⌘L to block external CLI / MCP writes with border highlight
+Status & Alerts
+  Unified status bar, alerts & tab badges (Blue \"Busy\" / Yellow \"Wait\" / Green \"Done\" / Red \"Error\")
+
+## Integration & Automation
+Multi-Agent Setup
+  10 built-in & custom Agents, auto-discovery Toast & Skill / Hooks setup
+MCP & ACP
+  Built-in tinc mcp (9 terminal tools) & standalone acp-tty streaming bridge
+Capture & Wait
+  Supports tinc capture --last-command, tinc wait (any|all) & send --wait
+";
+
+const TERMINAL_GUIDE_ZH: &str = "\
+## 会话与远端
+后台保活
+  内置后台守护进程，提供「关闭」/「仅活跃」/「全部」三种策略，关窗或重启时自动保留活跃会话
+远端与容器
+  顶栏「连接到…」与「Shell」菜单支持 SSH / Docker / Herdr 按需直连与历史记录
+环境与 Root 标识
+  SSH / Docker / Herdr 自动染色并绘 1px 细边框；本机 sudo/su 自动标红「Root」
+标签与窗口恢复
+  固定标签、拖拽排序、跨窗口移动标签与多窗口会话恢复
+
+## 文件与效率
+图像与文件粘贴
+  剪贴板截图自动落盘，SSH 窗格下通过 ControlMaster 分块自动上传
+文件跳转与速览
+  ⌘/Ctrl+点击跳行或远端文件按需本地预览（≤10 MiB），支持 tinc preview
+命令面板与交互
+  ⇧⌘P / Ctrl+Shift+P 多模式拼音面板、单击移光标、滚轮/捏合缩放与下拉终端
+";
+
+const TERMINAL_GUIDE_EN: &str = "\
+## Sessions & Remote
+Background Keep-Alive
+  Built-in background daemon with \"Off\" / \"Active Only\" / \"All\" policies to preserve active sessions across restarts
+Remote & Containers
+  Header \"Connect\" & \"Shell\" menus offer on-demand SSH / Docker / Herdr with history
+Env & Root Highlight
+  SSH / Docker / Herdr tint tabs + 1px border; local sudo/su highlights \"Root\" in red
+Tabs & Sessions
+  Pinned tabs, drag reorder, move across windows & session restore
+
+## Files & Ergonomics
+Image & File Paste
+  Paste saves screenshots; auto-uploads in chunks over SSH ControlMaster
+Files & Preview
+  ⌘/Ctrl+Click line jump & remote file preview (≤10 MiB); tinc preview
+Palette & Ergonomics
+  ⇧⌘P / Ctrl+Shift+P multi-mode palette, click cursor, zoom & Quick Terminal
+";
+
+fn manual_source_text(tab: ManualTab) -> &'static str {
+    match tab {
+        ManualTab::Agent => tr(AGENT_GUIDE_ZH, AGENT_GUIDE_EN),
+        ManualTab::Terminal => tr(TERMINAL_GUIDE_ZH, TERMINAL_GUIDE_EN),
+        ManualTab::Cli => crate::cli::manual_text(),
+    }
+}
+
+fn manual_title_font(tab: ManualTab, size: f32) -> Font {
+    if tab == ManualTab::Cli {
+        Font::mono(size)
+    } else {
+        Font::ui(size).weight(cpui_render::FontWeight::MEDIUM)
     }
 }
 
 fn build_manual_rows(
     frame: &mut Frame<'_>,
     app: &App,
+    tab: ManualTab,
     width: f32,
     query: &str,
 ) -> Vec<ManualRow> {
     let detail_size = app.theme_state.fonts.ui_small;
     let ui_font = Font::ui(detail_size);
-    let mono_font = Font::mono(detail_size);
-    let query = query.trim();
-    let needle = query.to_lowercase();
+    let title_font = manual_title_font(tab, detail_size);
+    let needle = query.trim().to_lowercase();
+    let inline_chord = (tab == ManualTab::Agent)
+        .then(|| {
+            app.prefs_state
+                .shortcuts
+                .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
+                .map(|c| c.format_display(cfg!(target_os = "macos")))
+        })
+        .flatten();
     let mut rows = Vec::new();
     let mut section_has_match = false;
-    if query.is_empty() {
-        for line in wrap_lines_with_font(frame, ui_font, crate::cli::manual_intro(), width) {
-            rows.push(ManualRow {
-                kind: ManualRowKind::Description,
-                text: line,
-            });
+    let indent = 12.0_f32.min((width * 0.15).max(0.0));
+    let desc_width = (width - indent).max(40.0);
+
+    for (section_title, entries) in crate::cli::parse_manual_sections(manual_source_text(tab)) {
+        let mut matched: Vec<(&str, std::borrow::Cow<'_, str>)> = Vec::new();
+        for (title, raw_desc) in entries {
+            let desc: std::borrow::Cow<'_, str> = if raw_desc.contains("{inline_shortcut}") {
+                let lead = match inline_chord.as_deref() {
+                    Some(key_str) => std::borrow::Cow::Owned(crate::i18n::tr_fmt!(
+                        "按 {key_str} 呼出（内置 + 自定义 Agent）",
+                        "Press {key_str} for built-in & custom Agents"
+                    )),
+                    None => std::borrow::Cow::Borrowed(tr(
+                        "空提示符输入 ? 呼出内置与自定义 Agent",
+                        "Type ? on an empty prompt for built-in & custom Agents",
+                    )),
+                };
+                std::borrow::Cow::Owned(raw_desc.replace("{inline_shortcut}", &lead))
+            } else {
+                std::borrow::Cow::Borrowed(raw_desc)
+            };
+            if needle.is_empty()
+                || title.to_lowercase().contains(&needle)
+                || desc.to_lowercase().contains(&needle)
+            {
+                matched.push((title, desc));
+            }
         }
-    }
-    for section in crate::cli::CLI_MANUAL_SECTIONS {
-        let entries: Vec<_> = section
-            .entries
-            .iter()
-            .filter(|entry| query.is_empty() || manual_entry_matches(entry, &needle))
-            .collect();
-        if entries.is_empty() {
+        if matched.is_empty() {
             continue;
         }
         if !rows.is_empty() {
@@ -495,25 +682,22 @@ fn build_manual_rows(
                 text: String::new(),
             });
         }
-        for line in wrap_lines_with_font(frame, ui_font, section.title(), width) {
+        for line in wrap_lines_with_font(frame, ui_font, section_title, width) {
             rows.push(ManualRow {
                 kind: ManualRowKind::Section,
                 text: line,
             });
         }
         section_has_match = true;
-        for entry in entries {
-            for line in wrap_lines_with_font(frame, mono_font, entry.usage, width) {
+        for (title, desc) in matched {
+            for line in wrap_lines_with_font(frame, title_font, title, width) {
                 rows.push(ManualRow {
                     kind: ManualRowKind::Usage,
                     text: line,
                 });
             }
-            let description = entry.description();
-            if !description.is_empty() {
-                let indent = 12.0_f32.min((width * 0.15).max(0.0));
-                let desc_width = (width - indent).max(40.0);
-                for line in wrap_lines_with_font(frame, ui_font, description, desc_width) {
+            if !desc.is_empty() {
+                for line in wrap_lines_with_font(frame, ui_font, &desc, desc_width) {
                     rows.push(ManualRow {
                         kind: ManualRowKind::Description,
                         text: line,
@@ -525,18 +709,14 @@ fn build_manual_rows(
     if !section_has_match {
         rows.push(ManualRow {
             kind: ManualRowKind::Description,
-            text: tr("没有匹配的命令", "No matching commands").to_owned(),
+            text: if tab == ManualTab::Cli {
+                tr("没有匹配的命令", "No matching commands").to_owned()
+            } else {
+                tr("没有匹配的内容", "No matching items").to_owned()
+            },
         });
     }
     rows
-}
-
-fn manual_entry_matches(entry: &crate::cli::CliManualEntry, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    entry.usage.to_ascii_lowercase().contains(needle)
-        || entry.description().to_lowercase().contains(needle)
 }
 
 /// 将更新日志正文按版本号切分为目录/章节样式；正文行保持可读的普通段落。
@@ -676,4 +856,30 @@ fn wrap_lines_with_font(
 /// 按界面小字号将文本折行。
 fn wrap_lines(frame: &mut Frame<'_>, size: f32, text: &str, max_w: f32) -> Vec<String> {
     wrap_lines_with_font(frame, Font::ui(size), text, max_w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AGENT_GUIDE_EN, AGENT_GUIDE_ZH, TERMINAL_GUIDE_EN, TERMINAL_GUIDE_ZH};
+
+    #[test]
+    fn user_guide_plain_text_zh_and_en_match_structure() {
+        for (zh, en, has_shortcut_placeholder) in [
+            (AGENT_GUIDE_ZH, AGENT_GUIDE_EN, true),
+            (TERMINAL_GUIDE_ZH, TERMINAL_GUIDE_EN, false),
+        ] {
+            let sz = crate::cli::parse_manual_sections(zh);
+            let se = crate::cli::parse_manual_sections(en);
+            assert_eq!(sz.len(), se.len());
+            assert!(!sz.is_empty());
+            for (az, ae) in sz.iter().zip(se.iter()) {
+                assert_eq!(az.1.len(), ae.1.len());
+                assert!(!az.1.is_empty());
+            }
+            if has_shortcut_placeholder {
+                assert!(zh.contains("{inline_shortcut}"));
+                assert!(en.contains("{inline_shortcut}"));
+            }
+        }
+    }
 }

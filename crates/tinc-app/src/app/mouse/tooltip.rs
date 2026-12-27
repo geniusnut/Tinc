@@ -274,14 +274,14 @@ impl TincApp {
                 ConfirmHit::Confirm => (confirm.confirm_rect, Cow::Owned(confirm.action_label.clone())),
                 ConfirmHit::Cancel => {
                     let label = match &confirm.action {
-                        ConfirmAction::CopyCliManual
+                        ConfirmAction::DismissOnly
                         | ConfirmAction::InstallUpdate { .. }
                         | ConfirmAction::OpenUrl(_) => tr("关闭", "Close"),
                         _ => tr("取消", "Cancel"),
                     };
                     (confirm.cancel_rect, Cow::Borrowed(label))
                 }
-                ConfirmHit::Search => return None,
+                ConfirmHit::Search | ConfirmHit::ManualTab(_) => return None,
             };
             return Some((rect, label, None));
         }

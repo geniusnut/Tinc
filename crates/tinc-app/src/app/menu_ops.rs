@@ -888,7 +888,7 @@ impl TincApp {
             title: Cow::Borrowed(tr("帮助", "Help")),
             items: vec![
                 PopupEntry::item(tr("快捷键", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, true),
-                PopupEntry::item(tr("命令行手册", "Command Line Manual"), MenuCommand::CliManual, true),
+                PopupEntry::item(tr("使用手册", "User Guide"), MenuCommand::CliManual, true),
                 PopupEntry::item(tr("项目主页", "Project Homepage"), MenuCommand::OpenGitHub, true),
             ],
         };

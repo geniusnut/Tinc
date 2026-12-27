@@ -597,11 +597,11 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
     },
     PaletteItem {
         cmd: PaletteCmd::Menu(MenuCommand::CliManual),
-        zh: "命令行手册",
-        en: "Command Line Manual",
+        zh: "使用手册",
+        en: "User Guide",
         group_zh: "帮助",
         group_en: "Help",
-        pinyin: "minglinghangshouce mlhsc shouce sc",
+        pinyin: "shiyongshouce sysc minglinghangshouce mlhsc shouce sc cli manual",
         macos_only: false,
     },
     PaletteItem {

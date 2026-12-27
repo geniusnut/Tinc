@@ -45,7 +45,7 @@ mod perf;
 mod confirm;
 mod clipboard;
 pub(crate) use clipboard::Clipboard;
-pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit, ManualRow, ManualRowKind};
+pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit, ManualRow, ManualRowKind, ManualTab};
 pub(crate) mod find;
 pub(crate) mod geometry;
 mod render_loop;

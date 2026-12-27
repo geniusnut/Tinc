@@ -238,6 +238,9 @@ impl TincApp {
             settings::HitEffect::OpenReleaseNotes => {
                 self.open_release_notes();
             }
+            settings::HitEffect::OpenUserGuide => {
+                self.open_cli_manual();
+            }
             settings::HitEffect::StartShortcutRecord(action) => {
                 self.start_shortcut_recording(action);
             }

@@ -635,6 +635,8 @@ pub(crate) enum Hit {
     UpdateAction,
     /// 「关于」页点击 Logo 下方版本号查看更新日志。
     ReleaseNotes,
+    /// 「关于」页点击「使用手册」行打开产品手册。
+    UserGuide,
     /// 「关于」页切换「每日自动检查更新」。
     AutoCheckUpdates,
     /// 点击某条快捷键的按键帽进入录制态。
@@ -817,6 +819,8 @@ pub(crate) enum HitEffect {
     UpdateAction,
     /// 点击了「关于」页版本号查看更新日志。
     OpenReleaseNotes,
+    /// 点击了「关于」页「使用手册」行。
+    OpenUserGuide,
     /// 需要异步刷新「集成」页的 `herdr-core` 与系统集成状态。
     RefreshIntegration { force: bool },
     /// 需要通过统一外壳通道异步检测本机已安装 AI Agent（`force = true` 强制重扫）。

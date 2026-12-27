@@ -23,8 +23,45 @@ pub(crate) enum ConfirmAction {
     InstallUpdate { version: String, release_url: String },
     /// 在默认浏览器中打开指定链接（如 GitHub Release 页面）。
     OpenUrl(String),
-    /// 确认后将命令行手册复制到系统剪贴板。
-    CopyCliManual,
+    /// 仅关闭浮层（无主操作按钮，如使用手册）。
+    DismissOnly,
+}
+
+/// 产品使用手册的顶层章节标签页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ManualTab {
+    #[default]
+    Agent,
+    Terminal,
+    Cli,
+}
+
+impl ManualTab {
+    pub(crate) const ALL: [Self; 3] = [Self::Agent, Self::Terminal, Self::Cli];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Agent => tr("Agent 协作", "Agent"),
+            Self::Terminal => tr("终端特性", "Terminal"),
+            Self::Cli => tr("命令行", "CLI"),
+        }
+    }
+
+    pub(crate) const fn prev(self) -> Self {
+        match self {
+            Self::Agent => Self::Cli,
+            Self::Terminal => Self::Agent,
+            Self::Cli => Self::Terminal,
+        }
+    }
+
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::Agent => Self::Terminal,
+            Self::Terminal => Self::Cli,
+            Self::Cli => Self::Agent,
+        }
+    }
 }
 
 /// 确认浮层内可点击的按钮。
@@ -34,9 +71,14 @@ pub(crate) enum ConfirmHit {
     Confirm,
     /// 取消按钮。
     Cancel,
-    /// 命令行手册搜索框。
+    /// 使用手册搜索框。
     Search,
+    /// 使用手册章节切换项。
+    ManualTab(ManualTab),
 }
+
+/// 使用手册渲染行缓存键与内容：`(wrap_w_bits, detail_size_bits, tab, query, rows)`。
+type ManualRowsCache = (u32, u32, ManualTab, String, std::sync::Arc<[ManualRow]>);
 
 /// 窗口内非阻塞确认浮层状态（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
 pub(crate) struct ConfirmDialog {
@@ -68,16 +110,20 @@ pub(crate) struct ConfirmDialog {
     pub cached_detail_max_w: Option<(u32, f32)>,
     /// 正文折行缓存 `(wrap_w_bits, detail_size_bits, lines)`（`Arc` 共享，滚动时零堆分配）。
     pub cached_detail_lines: Option<(u32, u32, std::sync::Arc<[String]>)>,
-    /// 是否展示结构化命令行手册（与普通说明文本互斥）。
+    /// 是否展示结构化产品使用手册（与普通说明文本互斥）。
     pub manual: bool,
+    /// 当前选中的使用手册章节。
+    pub manual_tab: ManualTab,
+    /// 本帧绘制的 3 个使用手册章节按钮区域。
+    pub manual_tab_rects: [Rect; 3],
     /// 是否把更新日志里的版本号渲染为章节标题。
     pub release_notes: bool,
-    /// 命令行手册搜索框（仅 `manual` 时使用）。
+    /// 使用手册搜索框（仅 `manual` 时使用）。
     pub search: TextField,
     /// 本帧绘制的搜索框区域。
     pub search_rect: Rect,
-    /// 手册行缓存 `(wrap_w_bits, query, rows)`。
-    pub cached_manual_rows: Option<(u32, String, std::sync::Arc<[ManualRow]>)>,
+    /// 手册行缓存 `(wrap_w_bits, detail_size_bits, tab, query, rows)`。
+    pub cached_manual_rows: Option<ManualRowsCache>,
     /// 更新日志行缓存 `(wrap_w_bits, detail_size_bits, rows)`。
     pub cached_release_rows: Option<(u32, u32, std::sync::Arc<[ManualRow]>)>,
 }
@@ -111,11 +157,27 @@ impl ConfirmDialog {
             Some(ConfirmHit::Confirm)
         } else if self.cancel_rect.contains(x, y) {
             Some(ConfirmHit::Cancel)
-        } else if self.manual && self.search_rect.contains(x, y) {
-            Some(ConfirmHit::Search)
+        } else if self.manual {
+            for (i, rect) in self.manual_tab_rects.iter().enumerate() {
+                if rect.contains(x, y) {
+                    return Some(ConfirmHit::ManualTab(ManualTab::ALL[i]));
+                }
+            }
+            self.search_rect.contains(x, y).then_some(ConfirmHit::Search)
         } else {
             None
         }
+    }
+
+    /// 切换使用手册章节并复位滚动与行缓存，实际变化时返回 `true`。
+    pub(crate) fn set_manual_tab(&mut self, tab: ManualTab) -> bool {
+        if !self.manual || self.manual_tab == tab {
+            return false;
+        }
+        self.manual_tab = tab;
+        self.detail_scroll = 0.0;
+        self.cached_manual_rows = None;
+        true
     }
 
     /// 按逻辑像素增量滚动说明正文区（供滚轮与方向键/翻页键共用），偏移变化时返回 `true`。
@@ -190,6 +252,8 @@ impl TincApp {
             cached_detail_max_w: None,
             cached_detail_lines: None,
             manual: false,
+            manual_tab: ManualTab::Agent,
+            manual_tab_rects: [Rect::new(0.0, 0.0, 0.0, 0.0); 3],
             release_notes: false,
             search: TextField::default(),
             search_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -211,16 +275,17 @@ impl TincApp {
         self.open_confirm_dialog(title, detail, action_label, false, action);
     }
 
-    /// 打开内置「命令行手册」浮层，复用更新说明的信息卡片与正文滚动。
+    /// 打开内置「使用手册」浮层（Agent 协作 / 终端特性 / 命令行），复用信息卡片与正文滚动。
     pub(crate) fn open_cli_manual(&mut self) {
         self.open_info_dialog(
-            tr("Tinc 命令行手册", "Tinc Command Line Manual").to_owned(),
+            tr("Tinc 使用手册", "Tinc User Guide").to_owned(),
             String::new(),
-            tr("复制", "Copy").to_owned(),
-            ConfirmAction::CopyCliManual,
+            String::new(),
+            ConfirmAction::DismissOnly,
         );
         if let Some(confirm) = self.window_host.confirm.as_mut() {
             confirm.manual = true;
+            confirm.manual_tab = ManualTab::Agent;
             confirm.focused = ConfirmHit::Search;
         }
     }
@@ -308,11 +373,7 @@ impl TincApp {
             ConfirmAction::OpenUrl(url) => {
                 links::open_url(&url);
             }
-            ConfirmAction::CopyCliManual => {
-                if let Some(clipboard) = self.clipboard_mut() {
-                    let _ = clipboard.set_text(crate::cli::help_text());
-                }
-            }
+            ConfirmAction::DismissOnly => {}
         }
     }
 

@@ -24,11 +24,7 @@ impl TincApp {
             if confirm.manual && confirm.focused == ConfirmHit::Search {
                 match event.logical_key {
                     Key::Named(NamedKey::Tab) => {
-                        confirm.focused = if m.shift_key() {
-                            ConfirmHit::Cancel
-                        } else {
-                            ConfirmHit::Confirm
-                        };
+                        confirm.focused = ConfirmHit::Cancel;
                         self.request_redraw();
                     }
                     Key::Named(NamedKey::ArrowUp) => {
@@ -63,6 +59,18 @@ impl TincApp {
                             self.request_redraw();
                         }
                     }
+                    Key::Named(NamedKey::ArrowLeft) if confirm.search.text().is_empty() => {
+                        let prev = confirm.manual_tab.prev();
+                        if confirm.set_manual_tab(prev) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowRight) if confirm.search.text().is_empty() => {
+                        let next = confirm.manual_tab.next();
+                        if confirm.set_manual_tab(next) {
+                            self.request_redraw();
+                        }
+                    }
                     Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
                     _ => {
                         let before = confirm.search.text().to_owned();
@@ -77,21 +85,35 @@ impl TincApp {
             }
             match event.logical_key {
                 Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
-                    let forward = matches!(event.logical_key, Key::Named(NamedKey::ArrowRight))
-                        || !m.shift_key();
+                    if confirm.manual
+                        && matches!(
+                            event.logical_key,
+                            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+                        )
+                    {
+                        let next = if matches!(event.logical_key, Key::Named(NamedKey::ArrowLeft)) {
+                            confirm.manual_tab.prev()
+                        } else {
+                            confirm.manual_tab.next()
+                        };
+                        if confirm.set_manual_tab(next) {
+                            self.request_redraw();
+                        }
+                        return;
+                    }
                     if confirm.manual {
-                        confirm.focused = match (confirm.focused, forward) {
-                            (ConfirmHit::Search, true) => ConfirmHit::Confirm,
-                            (ConfirmHit::Confirm, true) => ConfirmHit::Cancel,
-                            (ConfirmHit::Cancel, true) => ConfirmHit::Search,
-                            (ConfirmHit::Search, false) => ConfirmHit::Cancel,
-                            (ConfirmHit::Confirm, false) => ConfirmHit::Search,
-                            (ConfirmHit::Cancel, false) => ConfirmHit::Confirm,
+                        confirm.focused = match confirm.focused {
+                            ConfirmHit::Search => ConfirmHit::Cancel,
+                            ConfirmHit::Cancel | ConfirmHit::Confirm | ConfirmHit::ManualTab(_) => {
+                                ConfirmHit::Search
+                            }
                         };
                     } else {
                         confirm.focused = match confirm.focused {
                             ConfirmHit::Confirm => ConfirmHit::Cancel,
-                            ConfirmHit::Cancel | ConfirmHit::Search => ConfirmHit::Confirm,
+                            ConfirmHit::Cancel | ConfirmHit::Search | ConfirmHit::ManualTab(_) => {
+                                ConfirmHit::Confirm
+                            }
                         };
                     }
                     self.request_redraw();
@@ -128,10 +150,23 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Key::Character(ref ch) if confirm.manual => {
+                    let tab = match ch.as_str() {
+                        "1" => Some(ManualTab::Agent),
+                        "2" => Some(ManualTab::Terminal),
+                        "3" => Some(ManualTab::Cli),
+                        _ => None,
+                    };
+                    if let Some(tab) = tab
+                        && confirm.set_manual_tab(tab)
+                    {
+                        self.request_redraw();
+                    }
+                }
                 Key::Named(NamedKey::Enter | NamedKey::Space) => match confirm.focused {
                     ConfirmHit::Confirm => self.accept_confirm(),
                     ConfirmHit::Cancel => self.dismiss_confirm(),
-                    ConfirmHit::Search => {}
+                    ConfirmHit::Search | ConfirmHit::ManualTab(_) => {}
                 },
                 Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
                 _ => {}

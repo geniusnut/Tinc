@@ -856,6 +856,13 @@ impl TincApp {
                             }
                             self.request_redraw();
                         }
+                        Some(ConfirmHit::ManualTab(tab)) => {
+                            if let Some(confirm) = self.window_host.confirm.as_mut()
+                                && confirm.set_manual_tab(tab)
+                            {
+                                self.request_redraw();
+                            }
+                        }
                         None => {}
                     }
                 }

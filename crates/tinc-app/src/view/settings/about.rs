@@ -80,9 +80,9 @@ pub(super) fn draw_about_page(
         }
     };
 
-    // 简介与更新检查卡片。
+    // 简介与更新检查卡片（一屏展示：架构 + 颜色图例 + 使用手册 + 更新检查）。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 4.0);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 5.0);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
@@ -103,94 +103,25 @@ pub(super) fn draw_about_page(
     draw_about_env_colors_row(app, frame, p, r2, clip);
     let r3 = Rect::new(x, card_y + SETTINGS_ROW * 3.0, w, SETTINGS_ROW);
     draw_separator(frame, p, x, r3.y, w, clip);
-    draw_update_status_row(app, frame, r3, clip);
-    let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
-    let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
-    let inline_cmd_desc: std::borrow::Cow<'static, str> = if let Some(chord) = app
-        .prefs_state.shortcuts
-        .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
-    {
-        let key_str = chord.format_display(cfg!(target_os = "macos"));
-        let suffix = tr(
-            " 呼出终端快捷指令（内置 + 自定义 Agent）",
-            " for Inline Commands (Built-in & Custom Agents)",
-        );
-        std::borrow::Cow::Owned(format!("{}{key_str}{suffix}", tr("按 ", "Press ")))
-    } else {
-        std::borrow::Cow::Borrowed(tr(
-            "空行输入问号呼出终端快捷指令（内置 + 自定义 Agent）",
-            "Type ? on empty prompt for Inline Commands (Built-in & Custom Agents)",
-        ))
-    };
-    let ai_rows: [(&str, &str); 10] = [
-        (tr("终端快捷指令", "Inline Commands"), inline_cmd_desc.as_ref()),
-        (tr("Agent 面板", "Agent Panel"), tr("左侧栏：活跃 Agent 监控、一键批准与锁定", "Sidebar: active Agents, approve & lock")),
-        (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
-        (tr("窗格锁定", "Pane Lock"), tr("阻止外部写入，边框角标高亮", "Blocks external writes with border highlight")),
-        (tr("状态与通知", "Status & Alerts"), tr("任务状态条、通知与快速跳转", "Task status bar, alerts & quick jump")),
-        (
-            tr("多 Agent 集成", "Multi-Agent Setup"),
-            tr(
-                "内置/自定义 Agent、自动发现一键添加及 Skill/Hooks 配置",
-                "Built-in & custom Agents, auto-discovery Toast & Skill/Hooks",
-            ),
-        ),
-        (
-            tr("MCP 与 ACP", "MCP & ACP"),
-            tr(
-                "tinc mcp（9 个终端工具）与独立 acp-tty 桥接",
-                "tinc mcp (9 terminal tools) & standalone acp-tty bridge",
-            ),
-        ),
-        (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),
-        (tr("结构化捕获", "Structured Capture"), "tinc capture --last-command"),
-        (tr("事件等待", "Event Wait"), tr("tinc wait（any|all）与 send --wait", "tinc wait (any|all) & send --wait")),
-    ];
-    let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
-    frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
-    for (i, (title, desc)) in ai_rows.into_iter().enumerate() {
-        let row = Rect::new(x, ai_y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
-        }
-        draw_about_row(app, frame, row, title, desc);
+    if app.settings.hover == Some(Hit::UserGuide) {
+        frame.rect_clipped(r3, 0.0, p.hover, clip);
     }
-
-    let feat_y = ai_group.bottom() + SETTINGS_GROUP_GAP;
-    let feat_y = draw_heading(app, frame, x, feat_y, w, tr("终端特性", "Terminal Features"), clip);
-    let feat_rows = [
-        (tr("后台保活", "Background Keep-Alive"), tr("内置守护进程，支持关闭 / 仅活跃 / 全部三档保活", "Built-in daemon: Off / Active Only / All keep-alive")),
-        (tr("远端与容器", "Remote & Containers"), tr("SSH / Docker / Herdr 按需直连与远端速览", "On-demand SSH / Docker / Herdr, remote preview")),
-        (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
-        (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
-        (
-            tr("文件与预览", "Files & Preview"),
-            if cfg!(target_os = "macos") {
-                tr("⌘+点击跳行/远端文件速览，tinc preview", "⌘+Click jump & remote Quick Look; tinc preview")
-            } else {
-                tr("Ctrl+点击跳行/远端文件预览，tinc preview", "Ctrl+Click jump & remote preview; tinc preview")
-            },
+    draw_about_row(
+        app,
+        frame,
+        r3,
+        tr("使用手册", "User Guide"),
+        tr(
+            "Agent 协作 · 终端特性 · 命令行 ›",
+            "Agent · Terminal · CLI ›",
         ),
-        (
-            tr("交互体验", "Ergonomics"),
-            if cfg!(target_os = "macos") {
-                tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")
-            } else {
-                tr("单击移光标、滚轮缩放、中键粘贴", "Click cursor, wheel zoom & middle-click paste")
-            },
-        ),
-    ];
-    let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);
-    frame.rect_clipped(feat_group, RADIUS_CARD, p.group_bg, clip);
-    for (i, (title, desc)) in feat_rows.into_iter().enumerate() {
-        let row = Rect::new(x, feat_y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
-        }
-        draw_about_row(app, frame, row, title, desc);
-    }
+    );
+    push_clipped_hit(&mut app.settings.hits, r3, clip, Hit::UserGuide);
+    let r4 = Rect::new(x, card_y + SETTINGS_ROW * 4.0, w, SETTINGS_ROW);
+    draw_separator(frame, p, x, r4.y, w, clip);
+    draw_update_status_row(app, frame, r4, clip);
 
-    feat_group.bottom()
+    info.bottom()
 }
 
 /// 计算「关于」页色板行右侧的安全裁剪区，避免窄窗下与左侧标题重叠。
