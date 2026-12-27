@@ -1,7 +1,7 @@
 //! 面向 AI Agent 与自动化脚本的 `tinc` CLI 子命令。
 //!
 //! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`close`、
-//! `clear`、`zoom`、`tag`、`status`、`hooks`、`skill`、`--help`、`--version`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
+//! `clear`、`zoom`、`tag`、`status`、`skill`、`--help`、`--version`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,7 +32,6 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "mcp" => Some(cmd_mcp(&args[1..])),
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
-        "hooks" => Some(cmd_hooks(&args[1..])),
         "skill" => Some(cmd_skill(&args[1..])),
         "--version" | "-v" | "-V" | "version" => {
             println!("tinc {}", winc_version::VERSION);
@@ -96,8 +95,6 @@ tinc preview [--close] <file...>
   调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
 tinc status [--pane <id>] [--json]
   查看窗格的 OSC 7501 程序状态
-tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
-  生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本（`--print-remote` 输出 SSH/tmux 远端一键安装脚本）
 tinc skill [--install-<agent> | --install-all]
   输出或安装 Agent Skill 文档（支持 claude/codex/agy/opencode/copilot/dsh/qoder/pi/grok/kimi）
 
@@ -145,8 +142,6 @@ tinc preview [--close] <file...>
   Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
 tinc status [--pane <id>] [--json]
   Inspect OSC 7501 program status of panes
-tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
-  Generate or install Agent Hooks/Notify -> OSC 7501 bridge scripts (`--print-remote` prints SSH/tmux installer)
 tinc skill [--install-<agent> | --install-all]
   Print or install Agent Skill docs (claude/codex/agy/opencode/copilot/dsh/qoder/pi/grok/kimi)
 
@@ -1581,104 +1576,6 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     crate::mcp::run_stdio()
-}
-
-fn cmd_hooks(args: &[String]) -> ExitCode {
-    use crate::agent::{self, AgentKind};
-
-    let mut install_targets: Vec<AgentKind> = Vec::new();
-    let mut print_targets: Vec<AgentKind> = Vec::new();
-    let mut print_remote = false;
-
-    for arg in args {
-        match arg.as_str() {
-            "--install-claude" => install_targets.push(AgentKind::Claude),
-            "--install-codex" => install_targets.push(AgentKind::Codex),
-            "--install-agy" | "--install-antigravity" | "--install-gemini" => {
-                install_targets.push(AgentKind::Agy)
-            }
-            "--install-all" => {
-                for k in AgentKind::ALL {
-                    if k.supports_hooks() && !install_targets.contains(&k) {
-                        install_targets.push(k);
-                    }
-                }
-            }
-            "--print-claude" => print_targets.push(AgentKind::Claude),
-            "--print-codex" => print_targets.push(AgentKind::Codex),
-            "--print-agy" | "--print-antigravity" | "--print-gemini" => {
-                print_targets.push(AgentKind::Agy)
-            }
-            "--print-remote" | "--remote" => print_remote = true,
-            other => {
-                eprintln!("{}", crate::i18n::tr_fmt!("tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）", "tinc hooks: unknown argument `{other}` (supported: --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote)"));
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-
-    if print_remote {
-        print!("{}", agent::remote_hooks_script());
-        return ExitCode::SUCCESS;
-    }
-
-    if !install_targets.is_empty() {
-        let mut all_ok = true;
-        for kind in install_targets {
-            match agent::install_hooks(kind) {
-                Ok(msg) => println!("[{}] {msg}", kind.display_name()),
-                Err(err) => {
-                    eprintln!("{}", crate::i18n::tr_fmt!("[{}] 安装失败：{err}", "[{}] Installation failed: {err}"; kind.display_name()));
-                    all_ok = false;
-                }
-            }
-        }
-        return if all_ok {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-
-    if print_targets.is_empty() {
-        print_targets.push(AgentKind::Claude);
-    }
-    for (idx, kind) in print_targets.iter().enumerate() {
-        if idx > 0 {
-            println!();
-        }
-        match agent::hooks_snippet(*kind) {
-            Ok((script_path, snippet)) => {
-                if crate::i18n::is_en() {
-                    println!(
-                        "# {} bridge script path: {}",
-                        kind.display_name(),
-                        script_path.display()
-                    );
-                    let flag = kind.cli_flag();
-                    println!(
-                        "# Run `tinc hooks --install-{flag}` or `--install-all` to install automatically\n"
-                    );
-                } else {
-                    println!(
-                        "# {} 桥接脚本路径：{}",
-                        kind.display_name(),
-                        script_path.display()
-                    );
-                    let flag = kind.cli_flag();
-                    println!(
-                        "# 使用 `tinc hooks --install-{flag}` 或 `--install-all` 自动安装\n"
-                    );
-                }
-                println!("{snippet}");
-            }
-            Err(err) => {
-                eprintln!("tinc hooks: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    ExitCode::SUCCESS
 }
 
 fn cmd_skill(args: &[String]) -> ExitCode {

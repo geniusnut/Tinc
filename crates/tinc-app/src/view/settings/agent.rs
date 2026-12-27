@@ -525,11 +525,9 @@ fn draw_agent_integration_row(
     let installing = app.settings.installing_agents.contains(&kind);
     let complete = status.is_complete();
     let install_label = if installing {
-        tr("配置中…", "Configuring…")
+        tr("安装中…", "Installing…")
     } else if complete {
-        tr("重新配置", "Reconfigure")
-    } else if status.supports_hooks {
-        tr("一键配置", "Configure")
+        tr("更新 Skill", "Update Skill")
     } else {
         tr("安装 Skill", "Install Skill")
     };

@@ -802,12 +802,12 @@ fn spawn_pty_prewarm(
     Some((prewarmed_key, slot))
 }
 
-/// 版本升级后首次启动时在后台同步已安装的 Agent Hooks/Skill，并检测 `/usr/local/bin/tinc` 是否需要更新。
+/// 版本升级后首次启动时在后台同步已安装的 Agent Skill，并检测 `/usr/local/bin/tinc` 是否需要更新。
 fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
     let _ = crate::worker::run_blocking(move || {
         for (kind, status) in crate::agent::detect_installed_agents() {
-            if status.hooks_installed || status.skill_installed {
-                let _ = crate::agent::install_all_for(kind);
+            if status.skill_installed {
+                let _ = crate::agent::install_skill(kind);
             }
         }
         #[cfg(target_os = "macos")]

@@ -142,10 +142,8 @@ impl TincApp {
                         "agent",
                         pane_agent_name_with_custom(pane, &self.prefs_state.prefs.custom_agents),
                     );
-                    if let Some((status, inferred)) =
-                        effective_status_with_custom(pane, &self.prefs_state.prefs.custom_agents)
-                    {
-                        w.field_object("status", |w| write_status_json(w, &status, inferred));
+                    if let Some(status) = effective_status(pane) {
+                        w.field_object("status", |w| write_status_json(w, &status));
                     }
                 });
             }
@@ -418,7 +416,11 @@ impl TincApp {
             return;
         };
         if let Some(reason) = wait_condition_satisfied_now(target, until) {
-            let _ = reply.send(wait_response_json(target, reason));
+            let _ = reply.send(wait_response_json(
+                target,
+                reason,
+                &self.prefs_state.prefs.custom_agents,
+            ));
             return;
         }
         let baseline_block_id = last_finished_block_id(target);
@@ -466,9 +468,7 @@ impl TincApp {
             let _ = reply.send(crate::ipc::json_error(&pane_not_found_err(target_id)));
             return;
         };
-        if effective_status_with_custom(target, &self.prefs_state.prefs.custom_agents)
-            .is_some_and(|(s, _)| s.state == StatusState::Blocked)
-        {
+        if effective_status(target).is_some_and(|s| s.state == StatusState::Blocked) {
             let _ = reply.send(crate::ipc::json_error(
                 tr("agent_blocked: 目标窗格当前处于等待处理状态，已取消发送", "agent_blocked: target pane is currently blocked; send cancelled"),
             ));
@@ -493,7 +493,7 @@ impl TincApp {
 
     /// 当指定窗格发生状态、命令块或退出变化时，唤醒所有满足条件的等待者并广播给 `tinc watch` 订阅者。
     pub(super) fn notify_ipc_waiters(&mut self, pane_id: u16, event: WaitEvent) {
-        if crate::ipc::has_watchers() && !matches!(event, WaitEvent::Frame) {
+        if crate::ipc::has_watchers() {
             self.publish_pane_watch_event(pane_id, event);
         }
         if self.runtime_caches.request_state.ipc_waiters.is_empty() {
@@ -526,7 +526,9 @@ impl TincApp {
                 baseline_block_id,
                 event,
             )
-            .map(|reason| wait_response_json(target, reason));
+            .map(|reason| {
+                wait_response_json(target, reason, &self.prefs_state.prefs.custom_agents)
+            });
             if let Some(response) = matched {
                 let waiter = self.runtime_caches.request_state.ipc_waiters.swap_remove(i);
                 let _ = waiter.reply.send(response);
@@ -1024,13 +1026,12 @@ fn allow_title_fallback(tab: &TermTab) -> bool {
     is_remote_or_container_pane(tab) || concrete_local_command_name(tab).is_none()
 }
 
-/// 当本机窗格运行了一个不在内置与已配置清单中的未知交互命令时，返回 `(命令名, 是否立即探测)`：
-/// - 进入 alt-screen、开启鼠标上报或主动发出 `OSC 7501` 时 `immediate = true`；
-/// - 普通行内 REPL 则 `immediate = false`（由调用方等待持续运行 ≥2 秒后再静默跑 `--help`，避免短命命令误触）。
-pub(crate) fn unknown_interactive_command_candidate(
+/// 当窗格主动发出携带 `app` 字段的 OSC 7501 状态且该 Agent 尚未内置或配置时，返回 `(command, osc_app)`。
+/// 仅依赖 OSC 7501 `app` 字段识别自定义 Agent（`OSC 9;4` 与普通 TUI/REPL 不会触发）。
+pub(crate) fn osc7501_unknown_agent_candidate(
     tab: &TermTab,
     custom_agents: &[super::settings::prefs::CustomAgentConfig],
-) -> Option<(String, bool)> {
+) -> Option<(String, String)> {
     if is_idle_shell_prompt(tab) {
         return None;
     }
@@ -1039,9 +1040,9 @@ pub(crate) fn unknown_interactive_command_candidate(
         .as_ref()
         .and_then(|s| s.app.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())?;
     // 优先使用真实可执行命令名（避免 OSC 7501 `app` 携带含空格或大小写不同的展示名时导致 `--help` 探测失败）。
-    let raw = concrete_local_command_name(tab).or(osc_app)?;
+    let raw = concrete_local_command_name(tab).unwrap_or(osc_app);
     let lower = raw.to_ascii_lowercase();
     if raw.len() < 2
         || raw.len() > 32
@@ -1050,74 +1051,15 @@ pub(crate) fn unknown_interactive_command_candidate(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         || crate::agent::AgentKind::from_name(&lower).is_some()
-        || has_custom_agent(custom_agents, raw, raw)
-        || is_common_non_agent_command(&lower)
+        || crate::agent::AgentKind::from_name(osc_app).is_some()
+        || has_custom_agent(custom_agents, osc_app, raw)
+        || super::settings::prefs::is_generic_runner_bin(&lower)
+        || is_remote_or_container_process(&lower)
+        || matches!(lower.as_str(), "tinc" | "tinc-pty" | "acp-tty")
     {
         return None;
     }
-    let immediate = osc_app.is_some()
-        || tab.modes.has(winc_pty::protocol::Modes::ALT_SCREEN)
-        || winc_pty::input::wants_mouse(tab.modes);
-    Some((raw.to_owned(), immediate))
-}
-
-/// 常见 Shell、运行时、容器/远程复用器与系统/开发工具黑名单
-/// （复用 `prefs::is_generic_runner_bin` 与 `is_remote_or_container_process`，避免重复维护清单）。
-fn is_common_non_agent_command(cmd: &str) -> bool {
-    super::settings::prefs::is_generic_runner_bin(cmd)
-        || is_remote_or_container_process(cmd)
-        || matches!(
-            cmd,
-            "login"
-                | "go"
-                | "rustc"
-                | "brew"
-                | "apt"
-                | "dnf"
-                | "pacman"
-                | "git"
-                | "lazygit"
-                | "gh"
-                | "scp"
-                | "sftp"
-                | "rsync"
-                | "vim"
-                | "nvim"
-                | "vi"
-                | "nano"
-                | "emacs"
-                | "less"
-                | "more"
-                | "man"
-                | "top"
-                | "htop"
-                | "btop"
-                | "ls"
-                | "ll"
-                | "cat"
-                | "bat"
-                | "rg"
-                | "grep"
-                | "fd"
-                | "find"
-                | "fzf"
-                | "sed"
-                | "awk"
-                | "jq"
-                | "curl"
-                | "wget"
-                | "make"
-                | "cmake"
-                | "ninja"
-                | "k9s"
-                | "tail"
-                | "watch"
-                | "sleep"
-                | "ping"
-                | "tinc"
-                | "tinc-pty"
-                | "acp-tty"
-        )
+    Some((raw.to_owned(), osc_app.to_owned()))
 }
 
 /// 根据前台进程名、OSC 133 运行中命令、窗口标题或远程屏幕特征轻量识别当前运行中的常见 AI Agent CLI
@@ -1295,156 +1237,18 @@ pub(crate) fn has_custom_agent(
     })
 }
 
-/// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent（含自定义 Agent）做轻量屏幕启发式回退。
-/// 若窗格已回到空闲 Shell 提示符，则过滤残留的 `Working`/`Blocked` 状态。
-pub(crate) fn effective_status_with_custom(
-    tab: &TermTab,
-    custom_agents: &[super::settings::prefs::CustomAgentConfig],
-) -> Option<(ProgramStatus, bool)> {
-    if let Some(status) = &tab.status {
-        if is_idle_shell_prompt(tab)
-            && matches!(status.state, StatusState::Working | StatusState::Blocked)
-        {
-            return None;
-        }
-        return Some((status.clone(), false));
-    }
-    let agent = pane_agent_name_with_custom(tab, custom_agents)?;
-    let mut is_blocked = false;
-    let mut is_working = false;
-    for line in tab
-        .rows
-        .iter()
-        .rev()
-        .map(|row| logical_text(row).trim())
-        .filter(|s| !s.is_empty())
-        .take(12)
+/// 返回窗格当前有效原生状态（OSC 7501 / OSC 9;4）；若窗格已回到空闲 Shell 提示符，过滤残留的 `Working`/`Blocked`。
+pub(crate) fn effective_status(tab: &TermTab) -> Option<ProgramStatus> {
+    let status = tab.status.as_ref()?;
+    if is_idle_shell_prompt(tab)
+        && matches!(status.state, StatusState::Working | StatusState::Blocked)
     {
-        if [
-            "[y/n]",
-            "(y/n)",
-            "allow once",
-            "allow always",
-            "do you want to",
-            "approve",
-            "permission",
-            "press enter",
-            "confirm",
-            "yes / no",
-        ]
-        .iter()
-        .any(|pat| contains_ci(line, pat))
-        {
-            is_blocked = true;
-            break;
-        }
-        if !is_working
-            && (line.chars().any(|c| {
-                matches!(
-                    c,
-                    '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏'
-                        | '⣾' | '⣽' | '⣻' | '⢿' | '⡿' | '⣟' | '⣯' | '⣷'
-                        | '◐' | '◓' | '◑' | '◒' | '◴' | '◷' | '◶' | '◵'
-                        | '✢' | '✳' | '✶' | '✻' | '✽'
-                )
-            }) || [
-                "esc to interrupt",
-                "esc to cancel",
-                "ctrl+c to",
-                "thinking",
-                "working",
-                "running",
-                "searching",
-                "reading",
-                "writing",
-                "editing",
-                "generating",
-                "executing",
-                "responding",
-                "analyzing",
-                "planning",
-                "streaming",
-                "思考中",
-                "运行中",
-                "执行中",
-                "生成中",
-                "搜索中",
-                "读取中",
-                "处理中",
-                "按 esc",
-            ]
-            .iter()
-            .any(|pat| contains_ci(line, pat)))
-        {
-            is_working = true;
-        }
+        return None;
     }
-    let (state, kind) = if is_blocked {
-        (StatusState::Blocked, Some(StatusKind::Permission))
-    } else if is_working {
-        (StatusState::Working, None)
-    } else {
-        (StatusState::Idle, None)
-    };
-    Some((
-        ProgramStatus {
-            state,
-            kind,
-            progress: None,
-            app: Some(agent.to_owned()),
-            title: None,
-            msg: None,
-        },
-        true,
-    ))
+    Some(status.clone())
 }
 
-/// 仅匹配内置 Agent 的 [`effective_status_with_custom`] 便捷包装（供不持有自定义配置的调用方使用）。
-pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
-    effective_status_with_custom(tab, &[])
-}
-
-/// 当启发式状态为 `Blocked` 时，判断是否仅命中 `"press enter"` 而未出现 `[y/n]` 等字符选项。
-pub(super) fn heuristic_press_enter_only_with_custom(
-    tab: &TermTab,
-    custom_agents: &[super::settings::prefs::CustomAgentConfig],
-) -> bool {
-    if tab.status.is_some() || pane_agent_name_with_custom(tab, custom_agents).is_none() {
-        return false;
-    }
-    let mut saw_press_enter = false;
-    for line in tab
-        .rows
-        .iter()
-        .rev()
-        .map(|row| logical_text(row).trim())
-        .filter(|s| !s.is_empty())
-        .take(12)
-    {
-        if [
-            "[y/n]",
-            "(y/n)",
-            "allow once",
-            "allow always",
-            "do you want to",
-            "approve",
-            "permission",
-            "confirm",
-            "yes / no",
-        ]
-        .iter()
-        .any(|pat| contains_ci(line, pat))
-        {
-            return false;
-        }
-        if contains_ci(line, "press enter") {
-            saw_press_enter = true;
-        }
-    }
-    saw_press_enter
-}
-
-fn write_status_json(w: &mut crate::ipc::JsonWriter, status: &ProgramStatus, inferred: bool) {
+fn write_status_json(w: &mut crate::ipc::JsonWriter, status: &ProgramStatus) {
     let state_str = match status.state {
         StatusState::Idle => "idle",
         StatusState::Done => "done",
@@ -1465,9 +1269,6 @@ fn write_status_json(w: &mut crate::ipc::JsonWriter, status: &ProgramStatus, inf
     w.field_opt_str("app", status.app.as_deref().filter(|s| !s.is_empty()));
     w.field_opt_str("title", status.title.as_deref().filter(|s| !s.is_empty()));
     w.field_opt_str("msg", status.msg.as_deref().filter(|s| !s.is_empty()));
-    if inferred {
-        w.field_bool("inferred", true);
-    }
 }
 
 fn last_finished_block_id(tab: &TermTab) -> Option<u32> {
@@ -1507,7 +1308,7 @@ fn wait_condition_satisfied_now(
     if tab.ended.is_some() {
         return Some("exited");
     }
-    let (status, _) = effective_status(tab)?;
+    let status = effective_status(tab)?;
     match_status_condition(until, status.state)
 }
 
@@ -1536,26 +1337,27 @@ fn wait_condition_matched_event(
                 _ => None,
             }
         }
-        WaitEvent::Status | WaitEvent::Frame => {
-            let (status, inferred) = effective_status(tab)?;
-            if matches!(event, WaitEvent::Frame) && !inferred {
-                return None;
-            }
+        WaitEvent::Status => {
+            let status = effective_status(tab)?;
             match_status_condition(until, status.state)
         }
     }
 }
 
-fn wait_response_json(tab: &TermTab, event: &str) -> String {
+fn wait_response_json(
+    tab: &TermTab,
+    event: &str,
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+) -> String {
     let mut w = crate::ipc::JsonWriter::with_capacity(128);
     w.object(|w| {
         w.field_bool("ok", true);
         w.field_display("pane", tab.id);
         w.field_str("event", event);
         w.field_bool("ended", tab.ended.is_some());
-        w.field_opt_str("agent", pane_agent_name(tab));
-        if let Some((status, inferred)) = effective_status(tab) {
-            w.field_object("status", |w| write_status_json(w, &status, inferred));
+        w.field_opt_str("agent", pane_agent_name_with_custom(tab, custom_agents));
+        if let Some(status) = effective_status(tab) {
+            w.field_object("status", |w| write_status_json(w, &status));
         }
     });
     w.into_string()
@@ -1595,7 +1397,7 @@ impl TincApp {
                 },
                 None => return,
             },
-            WaitEvent::Frame | WaitEvent::Closed => return,
+            WaitEvent::Closed => return,
         };
         let mut w = crate::ipc::JsonWriter::with_capacity(160);
         w.object(|w| {
@@ -1609,10 +1411,8 @@ impl TincApp {
                 "agent",
                 pane_agent_name_with_custom(tab, &self.prefs_state.prefs.custom_agents),
             );
-            if let Some((status, inferred)) =
-                effective_status_with_custom(tab, &self.prefs_state.prefs.custom_agents)
-            {
-                w.field_object("status", |w| write_status_json(w, &status, inferred));
+            if let Some(status) = effective_status(tab) {
+                w.field_object("status", |w| write_status_json(w, &status));
             }
         });
         crate::ipc::publish_watch_event(pane_id, tag, &w.into_string());
@@ -1758,28 +1558,13 @@ mod tests {
     }
 
     #[test]
-    fn help_introspection_and_command_extraction_discover_arbitrary_agents() {
-        use super::super::settings::prefs::looks_like_agent_cli_help;
+    fn osc7501_unknown_agent_candidate_requires_osc7501_app() {
         assert_eq!(
             super::extract_command_basename("DEBUG=1 /usr/local/bin/zerostack --model auto"),
             Some("zerostack")
         );
-        // 任意未知 AI Agent 的 --help 输出（不依赖白名单）
-        assert!(looks_like_agent_cli_help(
-            "ZeroStack - AI Coding Agent\nUsage: zerostack [OPTIONS]\n  -p, --prompt <TEXT>  Run once\n  --model <NAME>  Select model\n"
-        ));
-        assert!(looks_like_agent_cli_help(
-            "killi CLI\n  --continue  Continue last session\n  --mcp <CFG>  Attach MCP server\n"
-        ));
-        // 普通系统/开发工具 --help 不应误判
-        assert!(!looks_like_agent_cli_help(
-            "usage: git [-v | --version] [-h | --help] <command> [<args>]"
-        ));
-        assert!(!looks_like_agent_cli_help(
-            "VIM - Vi IMproved 9.1\n  -p[N]  Open N tab pages\n  --clean  Skip vimrc"
-        ));
 
-        // 本机运行未知 Agent（如 `killi`）且标题带模型名（如 `deepseek`）时，不应被误判为 DeepSeek
+        // 本机运行未知命令（如 `killi`）但未发出 OSC 7501 `app` 时，不应触发自定义 Agent 发现
         let mut tab = crate::app::terminal::TermTab::new(
             1,
             winc_pty::protocol::Size {
@@ -1792,12 +1577,20 @@ mod tests {
         tab.process = "killi".to_owned();
         tab.title = "killi · deepseek/deepseek-chat".to_owned();
         assert_eq!(super::detect_agent_name(&tab), None);
-        assert_eq!(
-            super::unknown_interactive_command_candidate(&tab, &[]),
-            Some(("killi".to_owned(), false))
-        );
+        assert_eq!(super::osc7501_unknown_agent_candidate(&tab, &[]), None);
 
-        // OSC 7501 `app` 携带含空格展示名时，仍优先取真实命令名 `killi` 且标记立即探测
+        // OSC 9;4（无 `app` 字段）也不应触发自定义 Agent 发现
+        tab.status = Some(winc_pty::protocol::ProgramStatus {
+            state: winc_pty::protocol::StatusState::Working,
+            kind: None,
+            progress: Some(42),
+            app: None,
+            title: None,
+            msg: None,
+        });
+        assert_eq!(super::osc7501_unknown_agent_candidate(&tab, &[]), None);
+
+        // OSC 7501 携带 `app` 时，优先取真实命令名 `killi` 作为 command，保留 `app` 作为展示名
         tab.status = Some(winc_pty::protocol::ProgramStatus {
             state: winc_pty::protocol::StatusState::Working,
             kind: None,
@@ -1807,8 +1600,8 @@ mod tests {
             msg: None,
         });
         assert_eq!(
-            super::unknown_interactive_command_candidate(&tab, &[]),
-            Some(("killi".to_owned(), true))
+            super::osc7501_unknown_agent_candidate(&tab, &[]),
+            Some(("killi".to_owned(), "Killi Agent".to_owned()))
         );
 
         // 已注册自定义 Agent `killi` 后，本机运行 `vim` 编辑 `killi` 目录文件不应因标题含 `killi` 误判
@@ -1990,17 +1783,10 @@ mod tests {
     }
 
     #[test]
-    fn custom_agent_heuristic_status_detects_working_and_idle() {
-        use crate::app::settings::prefs::CustomAgentConfig;
+    fn effective_status_returns_only_native_status() {
         use crate::app::terminal::TermTab;
-        use winc_pty::protocol::{Line, Marks, Size, StatusState};
+        use winc_pty::protocol::{Line, Marks, ProgramStatus, Size, StatusState};
 
-        let custom = vec![CustomAgentConfig {
-            name: "Killi".to_owned(),
-            command: "killi".to_owned(),
-            inline_args: String::new(),
-            continue_args: String::new(),
-        }];
         let mut tab = TermTab::new(
             1,
             Size {
@@ -2017,15 +1803,20 @@ mod tests {
             wrapped: false,
             marks: Marks::default(),
         });
-        let (st, inferred) = super::effective_status_with_custom(&tab, &custom)
-            .expect("custom agent should produce heuristic status");
-        assert!(inferred);
-        assert_eq!(st.state, StatusState::Working);
-        assert_eq!(st.app.as_deref(), Some("Killi"));
+        // 无原生 OSC 7501 / OSC 9;4 时不做启发式抓屏推断
+        assert_eq!(super::effective_status(&tab), None);
 
-        tab.rows.last_mut().unwrap().text = "> ".to_owned();
-        let (idle_st, _) = super::effective_status_with_custom(&tab, &custom)
-            .expect("idle custom agent should produce idle status");
-        assert_eq!(idle_st.state, StatusState::Idle);
+        tab.status = Some(ProgramStatus {
+            state: StatusState::Working,
+            kind: None,
+            progress: Some(50),
+            app: Some("Killi".to_owned()),
+            title: None,
+            msg: None,
+        });
+        let st = super::effective_status(&tab).expect("native status should be returned");
+        assert_eq!(st.state, StatusState::Working);
+        assert_eq!(st.progress, Some(50));
+        assert_eq!(st.app.as_deref(), Some("Killi"));
     }
 }

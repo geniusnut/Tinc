@@ -177,7 +177,6 @@ impl TincApp {
         if bytes.is_empty() || !self.has_any_transport() {
             return;
         }
-        let submitted = bytes.contains(&b'\r') || bytes.contains(&b'\n');
         self.record_agent_pane_input(pane_id, &bytes);
         let credit_due = {
             let Some(pane) = self.pane_by_id_mut(pane_id) else {
@@ -192,7 +191,7 @@ impl TincApp {
             pane.jump = None;
             std::mem::take(&mut pane.credit_due)
         };
-        self.note_manual_pane_input(pane_id, submitted);
+        self.note_manual_pane_input(pane_id);
         self.tabs_state
             .agent_panel
             .inline_agent

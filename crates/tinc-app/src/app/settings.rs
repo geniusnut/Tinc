@@ -611,14 +611,12 @@ pub(crate) enum Hit {
     /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
     #[cfg(target_os = "macos")]
     ToggleShellCommand,
-    /// 一键安装或更新指定 AI Agent 的 Skill 与 Hooks。
+    /// 一键安装或更新指定 AI Agent 的 Skill。
     InstallAgent(crate::agent::AgentKind),
     /// 重新检测本机已安装的 AI Agent 及其集成状态。
     RefreshAgents,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
     CopyMcpConfig,
-    /// 复制远程 SSH/tmux Hooks 一键安装脚本到剪贴板。
-    CopyRemoteHooks,
     /// 复制「Agent」页无交互命令模板预览到剪贴板。
     CopyCommandPreview,
     /// 重命名指定下标的用户自定义 Agent（编辑态下再次点击确认保存）。
@@ -809,8 +807,6 @@ pub(crate) enum HitEffect {
     InstallAgent(crate::agent::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
-    /// 点击了「复制脚本」复制远程 Hooks 安装脚本。
-    CopyRemoteHooks,
     /// 点击了「Agent」页命令预览行右侧的「复制」按钮。
     CopyCommandPreview,
     /// 点击了「打开」打开全局配置文件 `config.json`。
@@ -849,7 +845,7 @@ pub(crate) struct SettingsProbeResult {
     pub clear_notices: bool,
 }
 
-/// 设置页异步交互动作结果（避免安装 Agent Hooks/Skill 或切换默认终端阻塞主线程）。
+/// 设置页异步交互动作结果（避免安装 Agent Skill 或切换默认终端阻塞主线程）。
 pub(crate) enum SettingsActionResult {
     AgentInstalled {
         kind: crate::agent::AgentKind,
@@ -958,8 +954,6 @@ pub(crate) struct SettingsUi {
     pub agent_notice: Option<(crate::agent::AgentKind, String, bool)>,
     /// MCP Server JSON 配置刚被复制的反馈提示。
     pub mcp_copied: bool,
-    /// 远程 Agent Hooks 安装脚本刚被复制的反馈提示。
-    pub remote_hooks_copied: bool,
     /// 「Agent」页无交互命令预览刚被复制的反馈提示。
     pub command_preview_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
@@ -1015,7 +1009,6 @@ impl Default for SettingsUi {
             installed_agents: Vec::new(),
             agent_notice: None,
             mcp_copied: false,
-            remote_hooks_copied: false,
             command_preview_copied: false,
             probe_rx: None,
             update_state: crate::app::update::UpdateUiState::default(),
@@ -1139,7 +1132,6 @@ impl SettingsUi {
         self.hover = None;
         self.keyboard_hit = None;
         self.mcp_copied = false;
-        self.remote_hooks_copied = false;
         self.command_preview_copied = false;
         self.agent_notice = None;
         self.invalidate_backdrop();
@@ -1222,7 +1214,7 @@ impl SettingsUi {
         false
     }
 
-    /// 在后台线程执行 AI Agent Hooks/Skill 安装并刷新状态，完成后通过 `wake` 通知主线程。
+    /// 在后台线程执行 AI Agent Skill 安装并刷新状态，完成后通过 `wake` 通知主线程。
     pub(crate) fn spawn_install_agent(
         &mut self,
         kind: crate::agent::AgentKind,
@@ -1234,11 +1226,11 @@ impl SettingsUi {
         let tx = self.action_tx.clone();
         self.agent_notice = Some((
             kind,
-            tr("正在配置…", "Configuring…").to_owned(),
+            tr("正在安装…", "Installing…").to_owned(),
             false,
         ));
         let _ = crate::worker::run_blocking(move || {
-            let result = crate::agent::install_all_for(kind).map(|_| ());
+            let result = crate::agent::install_skill(kind).map(|_| ());
             let installed_agents = if result.is_ok() {
                 crate::agent::detect_installed_agents()
             } else {
@@ -1368,7 +1360,6 @@ impl SettingsUi {
         self.about_logo_at = None;
         self.invalidate_backdrop();
         crate::view::clear_about_logo_caches();
-        self.remote_hooks_copied = false;
         self.command_preview_copied = false;
     }
 

@@ -1100,7 +1100,6 @@ impl TincApp {
                     self.fetch_missing_history_for(id);
                 }
                 self.sync_prompt_idle_col(id);
-                self.notify_ipc_waiters(id, WaitEvent::Frame);
                 active
             }
             FromHelper::History {

@@ -37,7 +37,7 @@
 - **Inline Agent Commands (`?`)**: Press `?` on an empty prompt (or your custom shortcut) to send one-shot prompts in place to 10 built-in Agents (Claude Code, Codex, Antigravity, OpenCode, Copilot, DeepSeek, Qoder, Pi / Pig, Grok Build, Kimi) or custom CLI Agents, with `Tab` switching, per-pane session continuation, and automatic context from the last failed command.
 - **Auto-Discovery & Custom Agents**: Run any unconfigured local interactive CLI Agent and Tinc automatically detects its capabilities in the background and offers a one-click Toast to add it. Custom Agents display rich-color monogram badges on tabs and in the sidebar just like built-in Agents.
 - **Agent Status Sidebar (`⇧⌘A`)**: Single-row view tracking Agents across local, SSH, Docker, and Herdr panes (clean Logo + title + unified 7px status dot + bottom progress bar; idle Agents show no busy dot), with one-click approval, **Pane Write Lock (`⇧⌘L`)**, and **Send to Agent (`⇧⌘E`)**.
-- **Built-in MCP Server, CLI & `acp-tty`**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, set up Agent Hooks/Skills via `tinc hooks` / `tinc skill`, and bridge any stdio ACP server or stream-render Markdown with the standalone `acp-tty` utility.
+- **Built-in MCP Server, CLI & `acp-tty`**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, install Agent Skills via `tinc skill`, and bridge any stdio ACP server or stream-render Markdown with the standalone `acp-tty` utility.
 
 ### Modern Terminal & Session Keep-Alive
 - **Command Blocks & Navigation**: Sticky headers for long output, foldable/copyable command blocks, per-pane (`⌘F`) & global (`⇧⌘F`) find, `⌘/Ctrl+Click` file/URL jump, and keyboard Hint mode (`⇧⌘U`).
@@ -102,7 +102,7 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | `tinc capture [--last-command] [--ansi]` | Capture recent output or the last command block |
 | `tinc preview [--close] <file...>` | Quick Look preview on macOS (supports `-` stdin) |
 | `tinc mcp [--print-config]` | Run built-in stdio MCP Server or print client config |
-| `tinc hooks` / `tinc skill` | Install or print local & remote Agent Hooks / Skills |
+| `tinc skill` | Install or print Agent Skills |
 | `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | Pane focus, lifecycle, layout, and metadata control |
 
 ### `acp-tty` Standalone Utility

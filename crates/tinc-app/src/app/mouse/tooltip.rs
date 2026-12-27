@@ -5,7 +5,7 @@ use super::*;
 
 impl TincApp {
     /// 构造单窗格标签悬停提示文案（仅在无多窗格浮窗时由 `active_tooltip` 调用）。
-    /// 直接复用统一 `PaneAgentSnapshot`，仅展示标签/Agent 名、Hook 摘要、进度百分比、退出/锁定与工作目录，不再拼接状态描述词。
+    /// 直接复用统一 `PaneAgentSnapshot`，仅展示标签/Agent 名、OSC 7501 摘要、进度百分比、退出/锁定与工作目录，不再拼接状态描述词。
     fn single_pane_tab_tooltip(&self, tab: &TermTab) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         if let Some(tag) = self.tabs_state.pane_ui.pane_tags.get(&tab.id) {

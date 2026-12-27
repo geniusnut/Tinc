@@ -1,4 +1,4 @@
-//! 设置页「集成」页面与各项外部集成行（Agent、MCP、远程 Hooks、本地保活、默认终端、Shell 与启动目录）。
+//! 设置页「集成」页面与各项外部集成行（Agent、MCP、本地保活、默认终端、Shell 与启动目录）。
 
 use super::*;
 
@@ -40,16 +40,13 @@ pub(super) fn draw_integration_page(
     draw_pty_daemon_status_row(app, frame, r_daemon, clip);
     let y = keep_alive_group.bottom();
 
-    // 3. MCP 与 Hooks 分组（内置 MCP Server 与远程 SSH/tmux Hooks）。
+    // 3. MCP 分组（内置 MCP Server）。
     let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(app, frame, x, y, w, tr("MCP 与 Hooks", "MCP & Hooks"), clip);
-    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
+    let y = draw_heading(app, frame, x, y, w, tr("MCP", "MCP"), clip);
+    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW);
     frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
     let r_mcp = Rect::new(x, y, w, SETTINGS_ROW);
     draw_mcp_server_row(app, frame, r_mcp, clip);
-    draw_separator(frame, p, x, r_mcp.bottom(), w, clip);
-    let r_remote = Rect::new(x, r_mcp.bottom(), w, SETTINGS_ROW);
-    draw_remote_hooks_row(app, frame, r_remote, clip);
     let y = mcp_group.bottom();
 
     // 4. macOS 系统分组（设为默认终端与 `/usr/local/bin/tinc` 命令行入口）。
@@ -424,55 +421,6 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
             hint_color,
             btn_label,
             hit: Hit::CopyMcpConfig,
-            primary: false,
-            clickable: true,
-        },
-        clip,
-    );
-}
-
-/// 绘制远程 Hooks 行（一键复制可在 SSH / tmux 主机执行的 OSC 7501 安装脚本）。
-fn draw_remote_hooks_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let end = ui_text(
-        frame,
-        app,
-        row.x + SETTINGS_INSET,
-        row,
-        tr("远程 Hooks", "Remote Hooks"),
-        p.text,
-        clip,
-    );
-    let (hint, hint_color) = if app.settings.remote_hooks_copied {
-        (
-            tr(
-                "已复制远程 Hooks 安装脚本到剪贴板",
-                "Copied remote Hooks setup script to clipboard",
-            ),
-            p.accent,
-        )
-    } else {
-        (
-            tr("用于 SSH / tmux 远程主机", "For remote SSH / tmux hosts"),
-            p.text_dim,
-        )
-    };
-    let btn_label = if app.settings.remote_hooks_copied {
-        tr("已复制", "Copied")
-    } else {
-        tr("复制脚本", "Copy Script")
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint,
-            hint_color,
-            btn_label,
-            hit: Hit::CopyRemoteHooks,
             primary: false,
             clickable: true,
         },

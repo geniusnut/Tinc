@@ -983,12 +983,7 @@ impl TincApp {
         let mut out = Vec::new();
         for (tab_idx, tab) in self.tabs_state.tabs.iter().enumerate() {
             for pane in tab.split_order() {
-                let prio = match ipc_ops::effective_status_with_custom(
-                    pane,
-                    &self.prefs_state.prefs.custom_agents,
-                )
-                .map(|(s, _)| s.state)
-                {
+                let prio = match ipc_ops::effective_status(pane).map(|s| s.state) {
                     Some(StatusState::Blocked) => 3,
                     Some(StatusState::Error) if !pane.status_seen => 2,
                     Some(StatusState::Done) if !pane.status_seen => 1,

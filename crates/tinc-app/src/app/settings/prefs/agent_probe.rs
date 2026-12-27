@@ -195,45 +195,6 @@ fn run_cli_help_probe(command: &str) -> Option<String> {
     Some(combined)
 }
 
-/// 根据 `--help` 输出的语义特征判断某个未知 CLI 是否为 AI Coding Agent（零白名单、与界面语言无关）。
-pub(crate) fn looks_like_agent_cli_help(help_text: &str) -> bool {
-    let lower = help_text.to_ascii_lowercase();
-    // 高置信度 AI Agent 专属标志/短语：命中任意 1 个即可确认。
-    let strong_ai_signals = [
-        "--mcp",
-        "--system-prompt",
-        "--dangerously-skip-permissions",
-        "--permission-mode",
-        "--max-turns",
-        "--auto-approve",
-        "--yolo",
-        "coding agent",
-        "ai agent",
-        "ai coding",
-        "agentic",
-    ];
-    if strong_ai_signals.iter().any(|s| lower.contains(s)) {
-        return true;
-    }
-    // 组合信号：至少同时命中「模型/会话」类与「提示/Agent」类各 1 项，避免普通 CLI 误判。
-    let has_model_or_session = ["--model", "--provider", "--continue", "--resume", "--session"]
-        .iter()
-        .any(|s| lower.contains(s));
-    let has_prompt_or_llm = [
-        "--prompt",
-        "--print",
-        " -p,",
-        " -p ",
-        "prompt",
-        "llm",
-        "agent",
-        "chat",
-    ]
-    .iter()
-    .any(|s| lower.contains(s));
-    has_model_or_session && has_prompt_or_llm
-}
-
 /// 将命令名格式化为简洁的展示名称（例如 `zerostack` → `Zerostack`，`kiro-cli` → `Kiro Cli`）。
 fn display_name_from_command(command: &str) -> String {
     let mut out = String::new();
@@ -254,18 +215,23 @@ fn display_name_from_command(command: &str) -> String {
     }
 }
 
-/// 后台静默探测未知交互命令是否为 AI Coding Agent CLI；通过时返回可直接注册的 `CustomAgentConfig`。
-pub(crate) fn probe_discovered_agent_cli(command: &str) -> Option<CustomAgentConfig> {
-    let help = run_cli_help_probe(command)?;
-    if !looks_like_agent_cli_help(&help) {
-        return None;
-    }
-    let (inline_args, continue_args) = parse_custom_agent_help_flags(&help);
-    Some(CustomAgentConfig {
-        name: display_name_from_command(command),
+/// 根据已发出的 OSC 7501 `app` 构造可注册的 `CustomAgentConfig`，
+/// 并静默执行一次 `<command> --help` 仅用于提取 `-p` / `--continue` 参数（失败时留空）。
+pub(crate) fn probe_discovered_agent_cli(command: &str, osc_app: &str) -> CustomAgentConfig {
+    let trimmed = osc_app.trim();
+    let name = if trimmed.chars().any(|c| c.is_ascii_uppercase() || c.is_whitespace()) {
+        trimmed.to_owned()
+    } else {
+        display_name_from_command(trimmed)
+    };
+    let (inline_args, continue_args) = run_cli_help_probe(command)
+        .map(|help| parse_custom_agent_help_flags(&help))
+        .unwrap_or_default();
+    CustomAgentConfig {
+        name,
         command: command.to_owned(),
         inline_args,
         continue_args,
-    })
+    }
 }
 

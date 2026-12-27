@@ -359,7 +359,7 @@ impl SettingKey {
                 Page::Agent,
                 tr("Agent 状态提醒", "Agent Alerts"),
                 None,
-                "agent notify notification sound alert mcp hooks skill 通知 提醒 状态 提示音 系统通知 不通知 集成",
+                "agent notify notification sound alert mcp skill 通知 提醒 状态 提示音 系统通知 不通知 集成",
             ),
         };
         SettingSpec {

@@ -22,10 +22,6 @@ pub(crate) const SIDEBAR_ANIM: Duration = Duration::from_millis(160);
 pub(crate) const POPUP_IN: Duration = Duration::from_millis(150);
 /// 浮层原地淡出动画时长（对齐 Winc `POPUP_OUT`）。
 pub(crate) const POPUP_OUT: Duration = Duration::from_millis(110);
-/// 启发式 `Working -> Idle` 防闪烁滞回时长（超过此静默窗口才跃迁为 `DoneUnread`/`Idle`）。
-pub(crate) const HEURISTIC_HYSTERESIS: Duration = Duration::from_millis(1500);
-/// 人工回车提交后对启发式 `Blocked` 误判的短暂抑制窗口。
-pub(crate) const MANUAL_SUBMIT_BLOCKED_SUPPRESS: Duration = Duration::from_millis(1200);
 /// Agent 状态图标动画（`Working` 旋转环 / `Blocked` 呼吸波纹）聚焦节流帧间隔（~20fps，兼顾流畅与低 CPU）。
 pub(crate) const AGENT_STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(50);
 /// Agent 状态图标动画失焦节流帧间隔（~10fps，后台可见窗口省电降温）。
@@ -137,28 +133,22 @@ pub(crate) struct PaneAgentSnapshot {
     pub raw_state: Option<StatusState>,
     pub status_kind: Option<StatusKind>,
     pub progress: Option<u8>,
-    pub inferred: bool,
-    pub approve_enter_only: bool,
     pub summary: String,
 }
 
-/// 按 `pane_id` 维护的启发式滞回与抑制状态机。
+/// 按 `pane_id` 维护的原生状态跃迁跟踪器（仅用于后台 `Working -> Idle/None` 的未读完成态标记）。
 #[derive(Debug, Clone, Default)]
-pub(crate) struct HeuristicPaneState {
+pub(crate) struct PaneStatusTracker {
     pub last_state: Option<StatusState>,
-    pub last_working_at: Option<Instant>,
-    /// 仅当处于 `Working -> Idle` 1.5s 滞回窗口内时记录一次性精准唤醒时刻（零轮询）。
-    pub hysteresis_until: Option<Instant>,
-    pub inferred_done_unread: bool,
-    pub suppressed_blocked_until: Option<Instant>,
+    pub unread_done: bool,
 }
 
-/// 启发式视觉状态机单步推进结果。
+/// 视觉状态机单步推进结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VisualTransition {
     pub visual_state: AgentVisualState,
     pub raw_state: Option<StatusState>,
-    /// 本步是否首次由启发式 `Working` 跃迁为未读完成（用于去重触发一次通知）。
+    /// 本步是否首次由 `Working` 跃迁为未读完成（用于去重触发一次通知）。
     pub became_done_unread: bool,
 }
 
@@ -254,7 +244,6 @@ pub(crate) struct AgentPanelEntry {
     pub visual_state: AgentVisualState,
     pub progress: Option<u8>,
     pub status_kind: Option<StatusKind>,
-    pub approve_enter_only: bool,
     /// 仅当 `visual_state == Idle` 时回退显示的命令块状态小点。
     pub mark: Option<TabMark>,
     /// 预格式化的单行标题（随缓存复用，避免每帧 `format!` / `clone`）。
@@ -329,20 +318,16 @@ pub(crate) struct AgentPanelUi {
     scratch_live_ids: Vec<u16>,
     /// `sync_agent_snapshots` 复用的存活标签 ID 临时缓冲，避免每 150ms 重建 `HashMap`。
     scratch_tab_ids: Vec<u16>,
-    /// 按 `pane_id` 索引的启发式滞回与人工提交抑制状态。
-    heuristic_states: HashMap<u16, HeuristicPaneState>,
+    /// 按 `pane_id` 索引的原生状态跃迁跟踪器。
+    status_trackers: HashMap<u16, PaneStatusTracker>,
     /// 缓存的顶栏各标签 Agent 图标与聚合视觉状态（按 `tab.id` 索引，由快照聚合）。
     cached_tab_headers: HashMap<u16, TabHeaderMeta>,
     /// 状态指示动画的连续相位基准时刻。
     anim_epoch: Instant,
-    /// 本次运行已执行过 `--help` 自动发现探测的未知命令集合（每个命令至多探测一次）。
+    /// 本次运行已执行过 `--help` 参数提取的未知 OSC 7501 `app` 命令集合（每个命令至多探测一次）。
     probed_unknown_cmds: std::collections::HashSet<String>,
-    /// 非 alt-screen 未知命令的首次观察时刻（持续运行 ≥2 秒才触发静默 `--help` 探测，避免短命命令误触）。
-    unknown_cmd_seen: Option<(String, Instant)>,
-    /// 后台静默 `--help` 自动发现新 Agent 的结果通道（验证通过后才弹 Toast）。
-    discovery_probe_rx: Option<
-        std::sync::mpsc::Receiver<Option<settings::prefs::CustomAgentConfig>>,
-    >,
+    /// 后台静默 `--help` 提取自定义 Agent 参数的结果通道。
+    discovery_probe_rx: Option<std::sync::mpsc::Receiver<settings::prefs::CustomAgentConfig>>,
     /// Agent 终端右侧会话历史大纲与悬停目录浮窗状态（装箱存储，不增加 `TincApp` 体积）。
     pub(crate) session_history: Box<super::session_history::SessionHistoryUi>,
 }
@@ -373,11 +358,10 @@ impl Default for AgentPanelUi {
             cached_snapshots: HashMap::new(),
             scratch_live_ids: Vec::new(),
             scratch_tab_ids: Vec::new(),
-            heuristic_states: HashMap::new(),
+            status_trackers: HashMap::new(),
             cached_tab_headers: HashMap::new(),
             anim_epoch: Instant::now(),
             probed_unknown_cmds: std::collections::HashSet::new(),
-            unknown_cmd_seen: None,
             discovery_probe_rx: None,
             session_history: Box::default(),
         }
@@ -423,7 +407,7 @@ impl TincApp {
         self.tabs_state.agent_panel.cache_dirty = true;
     }
 
-    /// 标记指定窗格为已读：同步设置 `tab.status_seen = true`、清除启发式 `inferred_done_unread`，
+    /// 标记指定窗格为已读：同步设置 `tab.status_seen = true`、清除 `unread_done`，
     /// 并使 Agent 快照缓存失效，保证标签与面板红/绿未读点即时熄灭。
     pub(crate) fn mark_pane_seen(&mut self, pane_id: u16) {
         let mut changed = false;
@@ -433,10 +417,10 @@ impl TincApp {
             }
             pane.mark_seen();
         }
-        if let Some(st) = self.tabs_state.agent_panel.heuristic_states.get_mut(&pane_id)
-            && st.inferred_done_unread
+        if let Some(st) = self.tabs_state.agent_panel.status_trackers.get_mut(&pane_id)
+            && st.unread_done
         {
-            st.inferred_done_unread = false;
+            st.unread_done = false;
             changed = true;
         }
         if changed {
@@ -445,11 +429,10 @@ impl TincApp {
     }
 
     /// 记录用户向窗格主动发送输入（键盘/粘贴/快捷回复）：
-    /// 仅在存在未读态或处于启发式 `Blocked` 回车提交时才修改状态并失效缓存，
-    /// 避免普通打字每字符触发全窗格重扫，也不在普通 Shell 回车时挂无效的 1.2s 定时器。
-    pub(crate) fn note_manual_pane_input(&mut self, pane_id: u16, submitted: bool) {
+    /// 仅在存在未读态时修改状态并失效缓存，避免普通打字每字符触发全窗格重扫。
+    pub(crate) fn note_manual_pane_input(&mut self, pane_id: u16) {
         let mut changed = false;
-        let has_native_status = if let Some(pane) = self.pane_by_id_mut(pane_id) {
+        if let Some(pane) = self.pane_by_id_mut(pane_id) {
             if !pane.status_seen || super::ipc_ops::pane_effective_mark(pane).is_some() {
                 changed = true;
             }
@@ -462,38 +445,14 @@ impl TincApp {
                 pane.status = None;
                 changed = true;
             }
-            pane.status.is_some()
         } else {
             return;
-        };
-
-        let is_heuristic_blocked = !has_native_status
-            && (self
-                .tabs_state.agent_panel
-                .cached_snapshots
-                .get(&pane_id)
-                .is_some_and(|s| s.inferred && s.visual_state == AgentVisualState::Blocked)
-                || self
-                    .tabs_state.agent_panel
-                    .heuristic_states
-                    .get(&pane_id)
-                    .is_some_and(|st| st.last_state == Some(StatusState::Blocked)));
-
-        if let Some(tracker) = self.tabs_state.agent_panel.heuristic_states.get_mut(&pane_id)
-            && tracker.inferred_done_unread
-        {
-            tracker.inferred_done_unread = false;
-            changed = true;
         }
 
-        if submitted && is_heuristic_blocked {
-            let tracker = self
-                .tabs_state.agent_panel
-                .heuristic_states
-                .entry(pane_id)
-                .or_default();
-            tracker.suppressed_blocked_until =
-                Some(Instant::now() + MANUAL_SUBMIT_BLOCKED_SUPPRESS);
+        if let Some(tracker) = self.tabs_state.agent_panel.status_trackers.get_mut(&pane_id)
+            && tracker.unread_done
+        {
+            tracker.unread_done = false;
             changed = true;
         }
 
@@ -545,20 +504,6 @@ impl TincApp {
         self.tabs_state.agent_panel.anim_epoch.elapsed().as_secs_f32()
     }
 
-    /// 返回启发式滞回或人工提交抑制队列中最早的一次性精准唤醒时刻（零轮询）。
-    pub(crate) fn next_heuristic_wake(&self) -> Option<Instant> {
-        let mut earliest: Option<Instant> = None;
-        for st in self.tabs_state.agent_panel.heuristic_states.values() {
-            for t in [st.hysteresis_until, st.suppressed_blocked_until]
-                .into_iter()
-                .flatten()
-            {
-                earliest = Some(earliest.map_or(t, |cur| cur.min(t)));
-            }
-        }
-        earliest
-    }
-
     /// 当前是否有需要展示窗格摘要的界面（侧边栏或顶部多窗格浮窗）。
     fn needs_agent_summary(&self) -> bool {
         self.tabs_state.agent_panel.open
@@ -569,8 +514,8 @@ impl TincApp {
     /// 一次遍历原地刷新全部窗格的 `PaneAgentSnapshot`，并派生更新：
     /// 1) 顶栏各标签 `TabHeaderMeta`；
     /// 2) 顶栏边栏按钮角标 `cached_attention`；
-    /// 3) 清理已关闭窗格的 `HeuristicPaneState`；
-    /// 4) 对首次启发式 `Working -> DoneUnread` 的后台窗格去重触发一次提示音/系统通知。
+    /// 3) 清理已关闭窗格的 `PaneStatusTracker`；
+    /// 4) 对首次 `Working -> Idle/None` 的后台窗格去重触发一次提示音/系统通知。
     pub(crate) fn sync_agent_snapshots(&mut self) -> SnapshotSyncOutcome {
         let need_summary = self.needs_agent_summary();
         if !self.tabs_state.agent_panel.snapshots_dirty
@@ -583,7 +528,7 @@ impl TincApp {
         live_ids.clear();
         let mut panel_changed = false;
         let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
-        let mut probe_candidate: Option<(String, bool)> = None;
+        let mut probe_candidate: Option<(String, String)> = None;
         let can_probe_unknown = !self.window_host.flags.is_settings_window
             && self.tabs_state.agent_panel.discovery_probe_rx.is_none()
             && self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS;
@@ -598,28 +543,21 @@ impl TincApp {
                     ipc_ops::is_idle_shell_prompt(pane),
                     now,
                 );
-                let eff = ipc_ops::effective_status_with_custom(
-                    pane,
-                    &self.prefs_state.prefs.custom_agents,
-                );
-                let raw_tuple = match eff.as_ref().map(|(s, inferred)| (s.state, *inferred)) {
-                    None if inline_running => Some((StatusState::Working, true)),
-                    Some((StatusState::Idle, _)) if inline_running => {
-                        Some((StatusState::Working, true))
-                    }
+                let eff = ipc_ops::effective_status(pane);
+                let raw_state = match eff.as_ref().map(|s| s.state) {
+                    None | Some(StatusState::Idle) if inline_running => Some(StatusState::Working),
                     other => other,
                 };
                 let tracker = self
                     .tabs_state.agent_panel
-                    .heuristic_states
+                    .status_trackers
                     .entry(pane.id)
                     .or_default();
                 let transition = resolve_pane_visual_state(
                     pane.ended.is_some(),
-                    raw_tuple,
+                    raw_state,
                     pane.status_seen,
                     is_viewed,
-                    now,
                     tracker,
                 );
                 let (agent_kind, agent_name) =
@@ -627,13 +565,13 @@ impl TincApp {
                         Some((kind, name)) => (kind, Some(name.to_owned())),
                         None => (None, None),
                     };
-                // 零白名单自动发现：仅对本机窗格运行中的未知交互命令执行一次性静默 `--help` 自省。
+                // 仅对主动发出 OSC 7501 `app` 的未配置 Agent 触发后台 `--help` 参数提取与 Toast 提示。
                 if probe_candidate.is_none()
                     && can_probe_unknown
                     && agent_kind.is_none()
                     && pane.remote_target.is_none()
                     && !self.pane_has_ssh_control(pane.id)
-                    && let Some((cmd, immediate)) = ipc_ops::unknown_interactive_command_candidate(
+                    && let Some((cmd, osc_app)) = ipc_ops::osc7501_unknown_agent_candidate(
                         pane,
                         &self.prefs_state.prefs.custom_agents,
                     )
@@ -643,12 +581,12 @@ impl TincApp {
                         .probed_unknown_cmds
                         .contains(&cmd.to_ascii_lowercase())
                 {
-                    probe_candidate = Some((cmd, immediate));
+                    probe_candidate = Some((cmd, osc_app));
                 }
                 if transition.became_done_unread {
                     newly_done_notifies.push((agent_name.clone(), pane.label().to_owned()));
                 }
-                let status_ref = eff.as_ref().map(|(s, _)| s);
+                let status_ref = eff.as_ref();
                 let status_kind = if transition.visual_state == AgentVisualState::Blocked {
                     status_ref.and_then(|s| s.kind)
                 } else {
@@ -662,13 +600,6 @@ impl TincApp {
                 } else {
                     None
                 };
-                let inferred = raw_tuple.is_some_and(|(_, inf)| inf);
-                let approve_enter_only = transition.visual_state == AgentVisualState::Blocked
-                    && matches!(status_kind, None | Some(StatusKind::Permission))
-                    && ipc_ops::heuristic_press_enter_only_with_custom(
-                        pane,
-                        &self.prefs_state.prefs.custom_agents,
-                    );
                 // 懒计算 `summary`：仅在面板或浮窗可见时拼接原生 OSC 7501 `title`/`msg`，平时零分配。
                 let summary = extract_pane_summary(status_ref, need_summary);
 
@@ -680,8 +611,6 @@ impl TincApp {
                     raw_state: transition.raw_state,
                     status_kind,
                     progress,
-                    inferred,
-                    approve_enter_only,
                     summary,
                 };
                 if upsert_snapshot_in_place(&mut self.tabs_state.agent_panel.cached_snapshots, snap) {
@@ -694,7 +623,7 @@ impl TincApp {
             panel_changed = true;
         }
         self.tabs_state.agent_panel
-            .heuristic_states
+            .status_trackers
             .retain(|id, _| live_ids.contains(id));
         self.tabs_state.agent_panel
             .inline_agent
@@ -723,9 +652,9 @@ impl TincApp {
         }
 
         for (agent_name, tab_label) in newly_done_notifies {
-            self.notify_inferred_done(agent_name.as_deref(), &tab_label);
+            self.notify_background_done(agent_name.as_deref(), &tab_label);
         }
-        self.maybe_start_discovered_agent_probe(probe_candidate, now);
+        self.maybe_start_discovered_agent_probe(probe_candidate);
 
         SnapshotSyncOutcome {
             panel_changed,
@@ -733,40 +662,16 @@ impl TincApp {
         }
     }
 
-    /// 按交互行为门控（alt-screen/鼠标上报/OSC 7501 立即触发，其余持续运行 ≥2s）静默启动后台 `--help` 自省。
-    fn maybe_start_discovered_agent_probe(
-        &mut self,
-        candidate: Option<(String, bool)>,
-        now: Instant,
-    ) {
-        const NON_TUI_DWELL: Duration = Duration::from_secs(2);
-        let Some((cmd, immediate)) = candidate else {
-            self.tabs_state.agent_panel.unknown_cmd_seen = None;
+    /// 针对主动发出 OSC 7501 `app` 的未配置 Agent，在后台静默提取 `-p` / `--continue` 参数。
+    fn maybe_start_discovered_agent_probe(&mut self, candidate: Option<(String, String)>) {
+        let Some((cmd, osc_app)) = candidate else {
             return;
         };
-        if !immediate {
-            let due = match &self.tabs_state.agent_panel.unknown_cmd_seen {
-                Some((prev, since)) if prev.eq_ignore_ascii_case(&cmd) => *since + NON_TUI_DWELL,
-                _ => {
-                    self.tabs_state.agent_panel.unknown_cmd_seen = Some((cmd.clone(), now));
-                    now + NON_TUI_DWELL
-                }
-            };
-            if now < due {
-                self.runtime_caches.agent_panel_inval_due = Some(
-                    self.runtime_caches
-                        .agent_panel_inval_due
-                        .map_or(due, |d| d.min(due)),
-                );
-                return;
-            }
-        }
-        self.tabs_state.agent_panel.unknown_cmd_seen = None;
         let (tx, rx) = std::sync::mpsc::channel();
         let probed_key = cmd.to_ascii_lowercase();
         let wake = Arc::clone(&self.window_host.wake);
         if crate::worker::run_blocking(move || {
-            let discovered = settings::prefs::probe_discovered_agent_cli(&cmd);
+            let discovered = settings::prefs::probe_discovered_agent_cli(&cmd, &osc_app);
             let _ = tx.send(discovered);
             wake();
         }) {
@@ -778,13 +683,13 @@ impl TincApp {
         }
     }
 
-    /// 轮询后台静默 `--help` 发现结果：仅当确认是 AI Agent CLI 时才弹出「一键添加」Toast。
+    /// 轮询后台静默 `--help` 参数提取结果并弹出「一键添加」Toast。
     pub(crate) fn poll_discovered_agent_probe(&mut self) -> bool {
         let Some(rx) = self.tabs_state.agent_panel.discovery_probe_rx.as_ref() else {
             return false;
         };
         match rx.try_recv() {
-            Ok(Some(config)) => {
+            Ok(config) => {
                 self.tabs_state.agent_panel.discovery_probe_rx = None;
                 let blocking_toast = self.tabs_state.header_state.toast.error.is_some()
                     && (self.tabs_state.header_state.toast.tag != NoticeTag::Default
@@ -828,7 +733,7 @@ impl TincApp {
                 }
                 true
             }
-            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.tabs_state.agent_panel.discovery_probe_rx = None;
                 false
             }
@@ -865,8 +770,8 @@ impl TincApp {
         );
     }
 
-    /// 启发式 `Working -> DoneUnread` 跃迁时按 `prefs.agent_notify` 触发一次去重提醒。
-    fn notify_inferred_done(&mut self, agent_name: Option<&str>, tab_label: &str) {
+    /// 后台窗格从 `Working` 跃迁为未读完成态时按 `prefs.agent_notify` 触发一次去重提醒。
+    fn notify_background_done(&mut self, agent_name: Option<&str>, tab_label: &str) {
         if !self.window_host.flags.focused {
             self.request_attention();
         }
@@ -967,7 +872,6 @@ impl TincApp {
         let agent_icon = snap.and_then(snapshot_badge_icon);
         let agent = snap.and_then(|s| s.agent_name.as_deref());
         let status_kind = snap.and_then(|s| s.status_kind);
-        let approve_enter_only = snap.is_some_and(|s| s.approve_enter_only);
         let priority = match visual_state {
             AgentVisualState::Blocked => 5,
             AgentVisualState::Error => 4,
@@ -991,7 +895,6 @@ impl TincApp {
             visual_state,
             progress: snap.and_then(|s| s.progress),
             status_kind,
-            approve_enter_only,
             mark,
             heading,
             ended,
@@ -1391,34 +1294,34 @@ impl TincApp {
     }
 }
 
-/// 统一处理 `StatusState::Idle` 的未读完成态跃迁（原生与启发式路径共用）：
+/// 统一处理 `Idle` / `None` 的未读完成态跃迁：
 /// - 刚从 `Working` 结束且窗格不在视野内时跃迁为 `DoneUnread`（首次置 `became_done_unread = true`）；
 /// - 处于未读完成态且窗格切入视野时立即熄灭为 `Idle`。
 fn resolve_idle_unread(
-    tracker: &mut HeuristicPaneState,
+    tracker: &mut PaneStatusTracker,
     just_finished: bool,
     is_viewed: bool,
 ) -> VisualTransition {
     if just_finished {
         if !is_viewed {
-            let newly_done = !tracker.inferred_done_unread;
-            tracker.inferred_done_unread = true;
+            let newly_done = !tracker.unread_done;
+            tracker.unread_done = true;
             return VisualTransition {
                 visual_state: AgentVisualState::DoneUnread,
                 raw_state: Some(StatusState::Done),
                 became_done_unread: newly_done,
             };
         }
-        tracker.inferred_done_unread = false;
+        tracker.unread_done = false;
         return VisualTransition {
             visual_state: AgentVisualState::Idle,
             raw_state: Some(StatusState::Idle),
             became_done_unread: false,
         };
     }
-    if tracker.inferred_done_unread {
+    if tracker.unread_done {
         if is_viewed {
-            tracker.inferred_done_unread = false;
+            tracker.unread_done = false;
         } else {
             return VisualTransition {
                 visual_state: AgentVisualState::DoneUnread,
@@ -1434,22 +1337,18 @@ fn resolve_idle_unread(
     }
 }
 
-/// 根据窗格退出状态、有效状态 `(state, inferred)`、已读标志与视野状态，
-/// 推进单窗格启发式滞回状态机并返回统一 `AgentVisualState`。
+/// 根据窗格退出状态、原生状态（OSC 7501 / OSC 9;4 或 `?` 快捷指令运行态）、已读标志与视野状态，
+/// 推进单窗格视觉状态机并返回统一 `AgentVisualState`。
 pub(crate) fn resolve_pane_visual_state(
     ended: bool,
-    raw: Option<(StatusState, bool)>,
+    raw_state: Option<StatusState>,
     status_seen: bool,
     is_viewed: bool,
-    now: Instant,
-    tracker: &mut HeuristicPaneState,
+    tracker: &mut PaneStatusTracker,
 ) -> VisualTransition {
     if ended {
         tracker.last_state = None;
-        tracker.last_working_at = None;
-        tracker.hysteresis_until = None;
-        tracker.inferred_done_unread = false;
-        tracker.suppressed_blocked_until = None;
+        tracker.unread_done = false;
         return VisualTransition {
             visual_state: AgentVisualState::Ended,
             raw_state: None,
@@ -1457,156 +1356,52 @@ pub(crate) fn resolve_pane_visual_state(
         };
     }
 
-    if tracker
-        .suppressed_blocked_until
-        .is_some_and(|until| now >= until)
-    {
-        tracker.suppressed_blocked_until = None;
-    }
+    let prev_state = tracker.last_state;
+    tracker.last_state = raw_state;
 
-    let Some((raw_state, inferred)) = raw else {
-        tracker.last_state = None;
-        tracker.last_working_at = None;
-        tracker.hysteresis_until = None;
-        tracker.inferred_done_unread = false;
-        return VisualTransition {
-            visual_state: AgentVisualState::Idle,
-            raw_state: None,
-            became_done_unread: false,
-        };
-    };
-
-    if !inferred {
-        let prev_state = tracker.last_state;
-        tracker.last_state = Some(raw_state);
-        tracker.hysteresis_until = None;
-        if raw_state == StatusState::Working {
-            // 保留最近一次原生 Working 时间：OpenCode 默认关闭 `terminal-results` 时任务结束会发送
-            // `state=clear` 退回启发式 Idle，借此仍能经由滞回平滑跃迁为 `DoneUnread`。
-            tracker.last_working_at = Some(now);
-            tracker.inferred_done_unread = false;
-            return VisualTransition {
+    match raw_state {
+        Some(StatusState::Working) => {
+            tracker.unread_done = false;
+            VisualTransition {
                 visual_state: AgentVisualState::Working,
                 raw_state: Some(StatusState::Working),
                 became_done_unread: false,
-            };
+            }
         }
-        tracker.last_working_at = None;
-        if raw_state == StatusState::Idle {
-            return resolve_idle_unread(tracker, prev_state == Some(StatusState::Working), is_viewed);
+        Some(StatusState::Blocked) => {
+            tracker.unread_done = false;
+            VisualTransition {
+                visual_state: AgentVisualState::Blocked,
+                raw_state: Some(StatusState::Blocked),
+                became_done_unread: false,
+            }
         }
-        tracker.inferred_done_unread = false;
-        let visual_state = match raw_state {
-            StatusState::Blocked => AgentVisualState::Blocked,
-            StatusState::Error => {
-                if status_seen {
+        Some(StatusState::Error) => {
+            tracker.unread_done = false;
+            VisualTransition {
+                visual_state: if status_seen {
                     AgentVisualState::Idle
                 } else {
                     AgentVisualState::Error
-                }
-            }
-            StatusState::Done => {
-                if status_seen {
-                    AgentVisualState::Idle
-                } else {
-                    AgentVisualState::DoneUnread
-                }
-            }
-            StatusState::Working | StatusState::Idle => unreachable!(),
-        };
-        return VisualTransition {
-            visual_state,
-            raw_state: Some(raw_state),
-            became_done_unread: false,
-        };
-    }
-
-    match raw_state {
-        StatusState::Blocked => {
-            if tracker
-                .suppressed_blocked_until
-                .is_some_and(|until| now < until)
-            {
-                tracker.last_state = Some(StatusState::Idle);
-                tracker.hysteresis_until = None;
-                VisualTransition {
-                    visual_state: AgentVisualState::Idle,
-                    raw_state: Some(StatusState::Idle),
-                    became_done_unread: false,
-                }
-            } else {
-                tracker.last_state = Some(StatusState::Blocked);
-                tracker.last_working_at = None;
-                tracker.hysteresis_until = None;
-                tracker.inferred_done_unread = false;
-                VisualTransition {
-                    visual_state: AgentVisualState::Blocked,
-                    raw_state: Some(StatusState::Blocked),
-                    became_done_unread: false,
-                }
-            }
-        }
-        StatusState::Error => {
-            tracker.last_state = Some(StatusState::Error);
-            tracker.last_working_at = None;
-            tracker.hysteresis_until = None;
-            tracker.inferred_done_unread = false;
-            let visual_state = if status_seen {
-                AgentVisualState::Idle
-            } else {
-                AgentVisualState::Error
-            };
-            VisualTransition {
-                visual_state,
+                },
                 raw_state: Some(StatusState::Error),
                 became_done_unread: false,
             }
         }
-        StatusState::Working => {
-            tracker.last_state = Some(StatusState::Working);
-            tracker.last_working_at = Some(now);
-            tracker.hysteresis_until = None;
-            tracker.inferred_done_unread = false;
+        Some(StatusState::Done) => {
+            tracker.unread_done = false;
             VisualTransition {
-                visual_state: AgentVisualState::Working,
-                raw_state: Some(StatusState::Working),
-                became_done_unread: false,
-            }
-        }
-        StatusState::Done => {
-            tracker.last_state = Some(StatusState::Done);
-            tracker.last_working_at = None;
-            tracker.hysteresis_until = None;
-            let visual_state = if status_seen {
-                tracker.inferred_done_unread = false;
-                AgentVisualState::Idle
-            } else {
-                AgentVisualState::DoneUnread
-            };
-            VisualTransition {
-                visual_state,
+                visual_state: if status_seen {
+                    AgentVisualState::Idle
+                } else {
+                    AgentVisualState::DoneUnread
+                },
                 raw_state: Some(StatusState::Done),
                 became_done_unread: false,
             }
         }
-        StatusState::Idle => {
-            if let Some(last_work) = tracker.last_working_at {
-                if now.saturating_duration_since(last_work) < HEURISTIC_HYSTERESIS {
-                    tracker.hysteresis_until = Some(last_work + HEURISTIC_HYSTERESIS);
-                    return VisualTransition {
-                        visual_state: AgentVisualState::Working,
-                        raw_state: Some(StatusState::Working),
-                        became_done_unread: false,
-                    };
-                }
-                tracker.last_working_at = None;
-                tracker.hysteresis_until = None;
-                tracker.last_state = Some(StatusState::Idle);
-                return resolve_idle_unread(tracker, true, is_viewed);
-            }
-            tracker.hysteresis_until = None;
-            tracker.last_state = Some(StatusState::Idle);
-            resolve_idle_unread(tracker, false, is_viewed)
+        Some(StatusState::Idle) | None => {
+            resolve_idle_unread(tracker, prev_state == Some(StatusState::Working), is_viewed)
         }
     }
 }

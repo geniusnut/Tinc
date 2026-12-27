@@ -92,7 +92,7 @@ pub(crate) struct PromptIdleCol {
     pub user_typed: bool,
 }
 
-/// 记录通过 `?` 快捷指令提交、尚未返回提示符的窗格运行态（无 Hooks / 无 spinner 时也驱动蓝色忙碌状态点）。
+/// 记录通过 `?` 快捷指令提交、尚未返回提示符的窗格运行态（无原生 OSC 7501 状态时也驱动蓝色忙碌状态点）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InlineRunningPane {
     pub pane_id: u16,
@@ -122,7 +122,7 @@ pub(crate) struct InlineAgentState {
     pub last_window_focus_at: Option<std::time::Instant>,
     /// 最近一次由键盘事件直接处理 `?` / `？` 的时刻（唤起或 `??` 逃逸），用于抑制同一次物理按键随后产生的重复 `Ime::Commit`。
     pub last_question_key_at: Option<std::time::Instant>,
-    /// 正在执行单次 `?` 快捷指令的窗格集合（无 Hooks / 无 spinner 时兜底显示忙碌状态）。
+    /// 正在执行单次 `?` 快捷指令的窗格集合（无原生 OSC 7501 状态时兜底显示忙碌状态）。
     pub running_panes: Vec<InlineRunningPane>,
 }
 

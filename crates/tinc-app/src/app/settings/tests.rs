@@ -726,10 +726,19 @@ fn parse_custom_agent_help_flags_detects_prompt_and_continue_without_false_posit
         (String::new(), String::new())
     );
 
-    // 不存在或运行失败的命令应返回 None
-    assert!(probe_discovered_agent_cli("definitely-nonexistent-agent-bin-xyz").is_none());
+    // 不存在或运行失败的命令仍返回保留 osc_app 名称的配置，参数留空
+    let missing = probe_discovered_agent_cli("definitely-nonexistent-agent-bin-xyz", "My Agent");
+    assert_eq!(missing.name, "My Agent");
+    assert_eq!(missing.command, "definitely-nonexistent-agent-bin-xyz");
+    assert!(missing.inline_args.is_empty());
+    assert!(missing.continue_args.is_empty());
     #[cfg(unix)]
-    assert!(probe_discovered_agent_cli("/usr/bin/false").is_none());
+    {
+        let failed = probe_discovered_agent_cli("/usr/bin/false", "my-agent");
+        assert_eq!(failed.name, "My Agent");
+        assert!(failed.inline_args.is_empty());
+        assert!(failed.continue_args.is_empty());
+    }
 }
 
 #[test]
@@ -742,8 +751,6 @@ fn unrelated_settings_action_results_do_not_report_or_mark_agents_probed() {
     fn status() -> AgentStatus {
         AgentStatus {
             skill_installed: true,
-            hooks_installed: true,
-            supports_hooks: true,
         }
     }
 
@@ -818,7 +825,7 @@ fn unrelated_settings_action_results_do_not_report_or_mark_agents_probed() {
     ui.action_tx
         .send(SettingsActionResult::AgentInstalled {
             kind: AgentKind::Codex,
-            result: Err("hook write failed".to_owned()),
+            result: Err("skill write failed".to_owned()),
             installed_agents: Vec::new(),
         })
         .expect("send failed agent install");
@@ -846,8 +853,6 @@ fn successful_agent_install_reports_agents_updated_and_marks_probe_state() {
     fn status() -> AgentStatus {
         AgentStatus {
             skill_installed: true,
-            hooks_installed: true,
-            supports_hooks: true,
         }
     }
 

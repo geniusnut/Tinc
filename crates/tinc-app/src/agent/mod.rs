@@ -2,7 +2,7 @@
 //!
 //! 子模块划分：
 //! - [`command`]：交互式 TUI、独立 `acp-tty` 与行内无交互（headless）命令构造及权限/续接策略；
-//! - [`setup`]：Skill、OSC 7501 Hooks 与 MCP 配置探测及一键安装。
+//! - [`setup`]：Skill 与 MCP 配置探测及一键安装。
 
 pub(crate) mod command;
 pub(crate) mod setup;
@@ -19,8 +19,7 @@ pub(crate) use command::{
     resolve_agent_tui_shell, resolve_custom_agent_tui_shell, resolve_headless_command,
 };
 pub(crate) use setup::{
-    SKILL_MD, detect_installed_agents, hooks_snippet, install_all_for, install_hooks,
-    install_skill, mcp_full_config_doc, mcp_json_snippet, remote_hooks_script,
+    SKILL_MD, detect_installed_agents, install_skill, mcp_full_config_doc, mcp_json_snippet,
 };
 
 /// 支持自动集成的核心内置 AI Coding Agent 类型（其余长尾 CLI / ACP Agent 通过自定义 Agent 添加）。
@@ -54,7 +53,6 @@ pub(crate) struct AgentSpec {
     pub display_name: &'static str,
     pub cli_flag: &'static str,
     pub binary_names: &'static [&'static str],
-    pub supports_hooks: bool,
     pub headless_continue_flag: Option<&'static str>,
     pub shared_write_permission_flag: Option<&'static str>,
     /// 相对 `$HOME` 的 `skills` 目录路径段（调用方统一追加 `tinc/SKILL.md`）。
@@ -67,7 +65,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Claude Code",
         cli_flag: "claude",
         binary_names: &["claude"],
-        supports_hooks: true,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
         skill_dir_parts: &[".claude", "skills"],
@@ -77,7 +74,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Codex CLI",
         cli_flag: "codex",
         binary_names: &["codex"],
-        supports_hooks: true,
         headless_continue_flag: None,
         shared_write_permission_flag: None,
         skill_dir_parts: &[".codex", "skills"],
@@ -87,7 +83,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Antigravity",
         cli_flag: "agy",
         binary_names: &["agy", "gemini"],
-        supports_hooks: true,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--dangerously-skip-permissions"),
         skill_dir_parts: &[".gemini", "skills"],
@@ -97,7 +92,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "OpenCode",
         cli_flag: "opencode",
         binary_names: &["opencode"],
-        supports_hooks: false,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--auto"),
         skill_dir_parts: &[".config", "opencode", "skills"],
@@ -107,7 +101,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Copilot CLI",
         cli_flag: "copilot",
         binary_names: &["copilot"],
-        supports_hooks: false,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
         skill_dir_parts: &[".copilot", "skills"],
@@ -117,7 +110,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "DeepSeek",
         cli_flag: "dsh",
         binary_names: &["dsh"],
-        supports_hooks: false,
         headless_continue_flag: None,
         shared_write_permission_flag: Some("--permission-mode workspace-write"),
         skill_dir_parts: &[".dsh", "skills"],
@@ -127,7 +119,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Qoder",
         cli_flag: "qoder",
         binary_names: &["qodercli", "qoder"],
-        supports_hooks: false,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--yolo"),
         skill_dir_parts: &[".qoder", "skills"],
@@ -137,7 +128,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Pi",
         cli_flag: "pi",
         binary_names: &["pi", "pig"],
-        supports_hooks: false,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
         skill_dir_parts: &[".pi", "agent", "skills"],
@@ -147,7 +137,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Grok Build",
         cli_flag: "grok",
         binary_names: &["grok", "cursor-agent"],
-        supports_hooks: false,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--always-approve"),
         skill_dir_parts: &[".grok", "skills"],
@@ -157,7 +146,6 @@ const SPECS: [AgentSpec; 10] = [
         display_name: "Kimi CLI",
         cli_flag: "kimi",
         binary_names: &["kimi"],
-        supports_hooks: false,
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--yolo"),
         skill_dir_parts: &[".kimi", "skills"],
@@ -233,11 +221,6 @@ impl AgentKind {
         }
     }
 
-    /// 是否支持 Hooks / Notify 状态桥接。
-    pub const fn supports_hooks(self) -> bool {
-        self.spec().supports_hooks
-    }
-
     /// 对应 CLI 可执行文件候选名称。
     pub const fn binary_names(self) -> &'static [&'static str] {
         self.spec().binary_names
@@ -259,30 +242,20 @@ impl AgentKind {
 pub struct AgentStatus {
     /// Skill 文档是否已写入。
     pub skill_installed: bool,
-    /// Hooks / Notify 桥接是否已配置。
-    pub hooks_installed: bool,
-    /// 该 Agent 是否支持 Hooks / Notify。
-    pub supports_hooks: bool,
 }
 
 impl AgentStatus {
     /// 是否已完成该 Agent 支持的全部集成项。
     pub fn is_complete(self) -> bool {
-        if self.supports_hooks {
-            self.skill_installed && self.hooks_installed
-        } else {
-            self.skill_installed
-        }
+        self.skill_installed
     }
 
-    /// 返回面向设置页展示的简短中文状态文案。
+    /// 返回面向设置页展示的简短状态文案。
     pub fn summary(self) -> &'static str {
-        match (self.supports_hooks, self.hooks_installed, self.skill_installed) {
-            (true, true, true) => tr("已配置 Hooks & Skill", "Hooks & Skill configured"),
-            (true, true, false) => tr("已配置 Hooks，未装 Skill", "Hooks configured, Skill missing"),
-            (true, false, true) => tr("已安装 Skill，未配 Hooks", "Skill installed, Hooks missing"),
-            (false, _, true) => tr("已安装 Skill", "Skill installed"),
-            _ => tr("未配置", "Not configured"),
+        if self.skill_installed {
+            tr("已安装 Skill", "Skill installed")
+        } else {
+            tr("未安装 Skill", "Skill not installed")
         }
     }
 }

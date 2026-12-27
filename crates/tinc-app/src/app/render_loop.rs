@@ -597,22 +597,6 @@ impl TincApp {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
         }
-        if let Some(at) = self.next_heuristic_wake() {
-            if now >= at {
-                self.invalidate_agent_panel_cache();
-                let outcome = self.sync_agent_snapshots();
-                if outcome.needs_redraw(
-                    self.tabs_state.agent_panel.open || self.tabs_state.agent_panel.popover_anchor.is_some(),
-                ) {
-                    redraw = true;
-                }
-                if let Some(next_at) = self.next_heuristic_wake() {
-                    due = Some(due.map_or(next_at, |d| d.min(next_at)));
-                }
-            } else {
-                due = Some(due.map_or(at, |d| d.min(at)));
-            }
-        }
         if !self.runtime_caches.approve_cooldowns.is_empty() {
             let before = self.runtime_caches.approve_cooldowns.len();
             self.runtime_caches.approve_cooldowns.retain(|_, &mut until| now < until);

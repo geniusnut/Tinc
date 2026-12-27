@@ -479,7 +479,6 @@ pub(crate) struct IpcWaiter {
 #[derive(Debug, Clone, Copy)]
 enum WaitEvent {
     Status,
-    Frame,
     Blocks,
     Exited,
     Disconnected,

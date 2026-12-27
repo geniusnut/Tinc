@@ -140,7 +140,6 @@ pub(crate) fn apply_hit(
                 }
                 if page == Page::Integration {
                     ui.mcp_copied = false;
-                    ui.remote_hooks_copied = false;
                     return HitEffect::RefreshIntegration { force: false };
                 }
             }
@@ -589,10 +588,6 @@ pub(crate) fn apply_hit(
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;
             HitEffect::CopyMcpConfig
-        }
-        Hit::CopyRemoteHooks => {
-            ui.remote_hooks_copied = true;
-            HitEffect::CopyRemoteHooks
         }
         Hit::CopyCommandPreview => {
             ui.command_preview_copied = true;
