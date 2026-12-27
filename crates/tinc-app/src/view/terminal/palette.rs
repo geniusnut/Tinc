@@ -436,7 +436,7 @@ fn draw_card_contents(
                     ConnectTarget::CustomAgent(_) => {
                         let icon_rect = Rect::new(text_x, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0);
                         agent_icons::draw_custom_badge(
-                            frame, app, label, icon_rect, p.accent, p.text, list_clip,
+                            frame, app, label, icon_rect, 1.0, list_clip,
                         );
                     }
                     ConnectTarget::SshHost(_)

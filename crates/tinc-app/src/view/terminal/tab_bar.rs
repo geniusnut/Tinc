@@ -253,7 +253,7 @@ pub(super) fn draw_header_tabs(
             let has_leading_dot = header_meta
                 .and_then(|m| m.visual_state)
                 .is_some_and(|vs| crate::app::agent_panel::agent_state_dot_color(p, vs).is_some())
-                || tab.group_mark().is_some();
+                || crate::app::ipc_ops::group_effective_mark(tab).is_some();
             if has_leading_dot { TAB_DOT_EXTRA_W } else { 0.0 }
         };
         let label = match app.tabs_state.search_state.rename.as_deref() {
@@ -445,7 +445,9 @@ pub(super) fn draw_terminal_tab(
                 clip,
             );
             non_agent_leading_dot = true;
-        } else if let Some(dot) = tab.group_mark().map(|mark| mark_color(p, mark)) {
+        } else if let Some(dot) =
+            crate::app::ipc_ops::group_effective_mark(tab).map(|mark| mark_color(p, mark))
+        {
             let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, TAB_DOT, TAB_DOT);
             frame.rect_clipped(at, dot_r, dot, clip);
             non_agent_leading_dot = true;
@@ -615,8 +617,8 @@ pub(in crate::view) fn mark_color(p: &Palette, mark: TabMark) -> Color {
     match mark {
         TabMark::Blocked => p.warning,
         TabMark::Failed => p.error,
-        TabMark::Finished => p.accent,
-        TabMark::Busy => p.text_dim,
+        TabMark::Finished => p.git_added,
+        TabMark::Busy => p.accent,
     }
 }
 
@@ -625,8 +627,8 @@ const TAB_AGENT_STEP: f32 = 17.5;
 
 /// Agent 图标与状态指示的绘制规格。
 #[derive(Clone, Copy)]
-pub(in crate::view) struct AgentIconSpec {
-    pub(in crate::view) kind: crate::agent::AgentKind,
+pub(in crate::view) struct AgentIconSpec<'a> {
+    pub(in crate::view) icon: crate::app::agent_panel::AgentBadgeIconRef<'a>,
     pub(in crate::view) center: (f32, f32),
     pub(in crate::view) icon_size: f32,
     pub(in crate::view) bar_h: f32,
@@ -645,14 +647,15 @@ pub(in crate::view) struct AgentIconSpec {
 /// - `DoneUnread`：原色图标 + 右上角静态镂空绿点，呼应 Tinc 图标上的绿色 `i` 点（0 FPS）；
 /// - `Error`：原色图标 + 右上角静态镂空红点（0 FPS）。
 pub(in crate::view) fn draw_agent_icon_with_status(
+    app: &App,
     frame: &mut Frame<'_>,
     p: &Palette,
-    spec: AgentIconSpec,
+    spec: AgentIconSpec<'_>,
     anim: AgentAnim,
     clip: Rect,
 ) {
     let AgentIconSpec {
-        kind,
+        icon,
         center: (cx, cy),
         icon_size,
         bar_h,
@@ -665,7 +668,7 @@ pub(in crate::view) fn draw_agent_icon_with_status(
         phase_secs,
         animated,
     } = anim;
-    use crate::app::agent_panel::AgentVisualState;
+    use crate::app::agent_panel::{AgentBadgeIconRef, AgentVisualState};
     use std::f32::consts::TAU;
 
     let has_bar = matches!(state, AgentVisualState::Working | AgentVisualState::Blocked);
@@ -683,7 +686,19 @@ pub(in crate::view) fn draw_agent_icon_with_status(
         icon_size,
         icon_size,
     );
-    super::agent_icons::draw(frame, kind, icon_rect, icon_color, clip);
+    match icon {
+        AgentBadgeIconRef::Builtin(kind) => {
+            super::agent_icons::draw(frame, kind, icon_rect, icon_color, clip);
+        }
+        AgentBadgeIconRef::Custom(name) => {
+            let alpha = if state == AgentVisualState::Ended {
+                0.45
+            } else {
+                1.0
+            };
+            super::agent_icons::draw_custom_badge(frame, app, name, icon_rect, alpha, clip);
+        }
+    }
 
     // 2. Working / Blocked 底部微流光条（或实测进度条），紧贴固定图标正下方
     if has_bar {
@@ -813,10 +828,11 @@ pub(super) fn draw_tab_label(
             for (idx, badge) in badges.iter().take(visible_count).enumerate() {
                 let cx = rect.x + FIRST_CX + idx as f32 * TAB_AGENT_STEP;
                 draw_agent_icon_with_status(
+                    app,
                     frame,
                     p,
                     AgentIconSpec {
-                        kind: badge.kind,
+                        icon: badge.icon.as_ref(),
                         center: (cx, cy),
                         icon_size: ICON_SIZE,
                         bar_h: BAR_H,

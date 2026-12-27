@@ -109,31 +109,57 @@ pub(crate) fn custom_agent_monogram<'a>(name: &str, buf: &'a mut [u8; 8]) -> &'a
     }
 }
 
-/// 在 `rect` 内绘制自定义 Agent 的双字母（中文单字）圆角微底徽标（零堆分配）。
+/// 为自定义 Agent 名称确定性选取适合白字反白的浓郁底色（对齐 `winc-theme::BADGES_LIGHT` 的 9 个彩色槽位）。
+pub(crate) fn custom_agent_badge_rgb(name: &str) -> (u8, u8, u8) {
+    const COLORS: [(u8, u8, u8); 9] = [
+        (0xD9, 0x47, 0x5D),
+        (0xDE, 0x73, 0x33),
+        (0xB9, 0x86, 0x18),
+        (0x3E, 0x9C, 0x58),
+        (0x1F, 0x94, 0x8C),
+        (0x2E, 0x86, 0xC7),
+        (0x47, 0x67, 0xDB),
+        (0x84, 0x54, 0xD4),
+        (0xC1, 0x45, 0x96),
+    ];
+    let idx = crate::view::session_env_tint_index(name, COLORS.len());
+    COLORS[idx]
+}
+
+/// 在 `rect` 内绘制自定义 Agent 的浓郁底色 + 白色双字母（中文单字）圆角徽标（零堆分配）。
 pub(in crate::view) fn draw_custom_badge(
     frame: &mut Frame<'_>,
     app: &crate::app::TincApp,
     name: &str,
     rect: Rect,
-    accent: Color,
-    text_color: Color,
+    alpha: f32,
     clip: Rect,
 ) {
+    let a = alpha.clamp(0.0, 1.0);
     let radius = (rect.w.min(rect.h) * 0.25).clamp(3.0, 4.5);
+    let (r, g, b) = custom_agent_badge_rgb(name);
     let bg = Color {
-        r: accent.r,
-        g: accent.g,
-        b: accent.b,
-        a: 0.18,
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+        a: 0.94 * a,
     };
     frame.rect_clipped(rect, radius, bg, clip);
 
     let mut buf = [0u8; 8];
     let monogram = custom_agent_monogram(name, &mut buf);
-    let font_size = (rect.h * 0.56).clamp(8.5, 10.5);
+    let font_size = (rect.h * 0.56).clamp(7.5, 10.5);
     let tw = frame.measure(cpui_render::Font::ui(font_size), monogram);
     let tx = (rect.x + (rect.w - tw) * 0.5).round();
-    super::label(frame, app, font_size, (tx, rect), monogram, text_color, clip);
+    super::label(
+        frame,
+        app,
+        font_size,
+        (tx, rect),
+        monogram,
+        Color::hex(0xFFFFFF).alpha(a),
+        clip,
+    );
 }
 
 /// 在 `rect` 内绘制指定 `AgentKind` 的图标（带像素尺寸与主题色级线程局部缓存）。
@@ -494,5 +520,11 @@ mod tests {
         assert_eq!(custom_agent_monogram("x", &mut buf), "X");
         assert_eq!(custom_agent_monogram("代码助手", &mut buf), "代");
         assert_eq!(custom_agent_monogram("   ", &mut buf), "AG");
+    }
+
+    #[test]
+    fn custom_agent_badge_rgb_is_deterministic_and_case_insensitive() {
+        assert_eq!(custom_agent_badge_rgb("Killi"), custom_agent_badge_rgb("killi"));
+        assert_eq!(custom_agent_badge_rgb("Forge"), custom_agent_badge_rgb("FORGE"));
     }
 }

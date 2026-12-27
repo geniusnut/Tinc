@@ -253,8 +253,7 @@ fn draw_level(app: &App, frame: &mut Frame<'_>, level: &PopupLevel, check: f32) 
             }
             Some(crate::menu::MenuIcon::CustomAgent(name)) => {
                 let icon_rect = Rect::new(rect.x + check, cy - 8.0, 16.0, 16.0);
-                let badge_accent = if hovered { ink } else { p.accent };
-                agent_icons::draw_custom_badge(frame, app, name, icon_rect, badge_accent, ink, clip);
+                agent_icons::draw_custom_badge(frame, app, name, icon_rect, 1.0, clip);
             }
             None => {}
         }

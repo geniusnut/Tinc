@@ -291,6 +291,8 @@ pub(crate) struct PaneUiState {
     pub(crate) pane_command_titles: HashMap<u16, String>,
     /// 已锁定的窗格编号集合。
     pub(crate) locked_panes: HashSet<u16>,
+    /// 本机处于 `root` 提权（如 `sudo` / `su`）前台进程的窗格编号集合。
+    pub(crate) elevated_panes: HashSet<u16>,
     /// 外部写入高亮记录（`pane_id -> 写入时刻`）。
     pub(crate) external_writes: HashMap<u16, Instant>,
     /// 终端响铃视觉闪烁记录（`pane_id -> 响铃时刻`）。

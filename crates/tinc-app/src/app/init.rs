@@ -196,6 +196,7 @@ impl TincApp {
                     pane_shell_titles: HashMap::new(),
                     pane_command_titles: HashMap::new(),
                     locked_panes: HashSet::new(),
+                    elevated_panes: HashSet::new(),
                     external_writes: HashMap::new(),
                     bell_flashes: HashMap::new(),
                 }),

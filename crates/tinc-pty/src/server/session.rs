@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use winc_pty::Terminal;
 use winc_pty::protocol::{Block, Cursor, Frame, ProgramStatus, Size, StatusState};
 
-use super::spawn::process_short_name;
+use super::spawn::process_info;
 
 pub(super) const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub(super) const HANGUP_GRACE: Duration = Duration::from_millis(500);
@@ -40,7 +40,7 @@ pub(super) struct Session {
     pub(super) record_path: Option<PathBuf>,
     pub(super) record_save: bool,
     pub(super) record_buf: VecDeque<u8>,
-    pub(super) last_process: Option<(libc::pid_t, String)>,
+    pub(super) last_process: Option<(libc::pid_t, String, bool)>,
 }
 
 fn append_record_buf(record_buf: &mut VecDeque<u8>, bytes: &[u8]) {
@@ -210,14 +210,14 @@ impl Session {
         }
     }
 
-    pub(super) fn foreground_process(&self) -> Option<(libc::pid_t, String)> {
+    pub(super) fn foreground_process(&self) -> Option<(libc::pid_t, String, bool)> {
         let master = self.master.as_ref()?;
         // SAFETY: `tcgetpgrp` 只查询，`master` 为有效 PTY 主端描述符。
         let pgid = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
         if pgid <= 0 {
             return None;
         }
-        process_short_name(pgid).map(|name| (pgid, name))
+        process_info(pgid).map(|(name, elevated)| (pgid, name, elevated))
     }
 
     /// 判定会话当前是否正在运行活跃任务（与 GUI 侧 `TermTab::busy` / Agent 状态对齐）：
@@ -254,7 +254,10 @@ impl Session {
                 if Some(pgid) != self.child_pid {
                     return true;
                 }
-                if let Some(name) = process_short_name(pgid) {
+                if let Some((name, elevated)) = process_info(pgid) {
+                    if elevated {
+                        return true;
+                    }
                     let trimmed = name.trim_start_matches('-');
                     if !trimmed.is_empty() && !SHELLS.contains(&trimmed) {
                         return true;

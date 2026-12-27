@@ -253,8 +253,7 @@ fn draw_custom_agent_item_row(
         app,
         badge_name,
         icon_rect,
-        p.accent,
-        p.text,
+        1.0,
         clip,
     );
 

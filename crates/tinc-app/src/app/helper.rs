@@ -457,15 +457,14 @@ impl TincApp {
 
     /// 判定优雅关窗/退出时指定窗格的 `pty-daemon` 会话是否应保留（Detach）；返回 `false` 时应回收（Kill）。
     ///
-    /// 通过「新建远程终端」直接以 `ssh` 作为 PTY 领头进程启动的窗格不会触发 `pane.busy()`
-    /// （因 `tcgetpgrp == leader_pid`），但只要尚未退出仍属于活跃远程会话，在 `BusyOnly` 模式下同样应保活。
+    /// 通过 `ssh` / `docker` / `hc` 等外部会话包装器启动的窗格停在提示符时不会触发
+    /// `pane_effective_busy()`，但只要尚未退出仍属于活跃外部会话，在 `BusyOnly` 模式下同样应保活。
     pub(super) fn should_keep_daemon_pane_on_close(&self, pane: &TermTab) -> bool {
-        let is_active_ssh = self.transport_state.paste_state.pane_ssh.contains_key(&pane.id)
-            || pane.remote_target.is_some();
+        let is_active_external = self.tab_session_env_name(pane).is_some();
         let is_busy = self.busy_pane_confirm_title(pane).is_some()
             || ipc_ops::pane_agent_name_with_custom(pane, &self.prefs_state.prefs.custom_agents)
                 .is_some()
-            || is_active_ssh;
+            || is_active_external;
         should_keep_daemon_session(
             self.prefs_state.prefs.local_keep_alive,
             is_busy,
@@ -1396,19 +1395,31 @@ impl TincApp {
                 is_active || unseen_changed || restored || folded
             }
             FromHelper::Process { tab: id, name } => {
+                let (clean_name, elevated) = tinc_pty::protocol::decode_process_name(&name);
                 let mut changed = false;
                 let mut was_busy = false;
+                let mut found = false;
                 if let Some(tab) = self.pane_by_id_mut(id) {
+                    found = true;
                     was_busy = !ipc_ops::is_idle_shell_prompt(tab);
-                    if tab.process != name {
-                        tab.process = name;
+                    if tab.process != clean_name {
+                        clean_name.clone_into(&mut tab.process);
                         changed = true;
                     }
+                }
+                if found {
+                    let elev_changed = if elevated {
+                        self.tabs_state.pane_ui.elevated_panes.insert(id)
+                    } else {
+                        self.tabs_state.pane_ui.elevated_panes.remove(&id)
+                    };
+                    changed |= elev_changed;
                 }
                 let restored = self.restore_pane_after_command_exit(id, was_busy);
                 changed || restored
             }
             FromHelper::Exited { tab: id, code, .. } => {
+                self.tabs_state.pane_ui.elevated_panes.remove(&id);
                 let typed = self.pane_by_id_mut(id).is_some_and(|tab| {
                     tab.ended = Some(TabEnd::Exited(code));
                     tab.typed
@@ -1427,6 +1438,7 @@ impl TincApp {
                 true
             }
             FromHelper::Disconnected { tab: id } => {
+                self.tabs_state.pane_ui.elevated_panes.remove(&id);
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                 }

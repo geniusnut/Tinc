@@ -645,18 +645,20 @@ unsafe fn make_agent_menu_image(
 
 /// 将自定义 Agent 的双字母（中文单字）圆角徽标绘制为 16×16 pt（32×32 px `@2x`）原生 `NSImage`，
 /// 按 `(monogram, dark)` 在主线程缓存（上限 64 项）。
-unsafe fn make_custom_agent_menu_image(name: &str, dark: bool) -> Option<Retained<AnyObject>> {
+unsafe fn make_custom_agent_menu_image(name: &str) -> Option<Retained<AnyObject>> {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    type CustomMenuIconCache = HashMap<(String, (u8, u8, u8)), Retained<AnyObject>>;
     thread_local! {
-        static CUSTOM_MENU_ICON_CACHE: RefCell<HashMap<(String, bool), Retained<AnyObject>>> =
+        static CUSTOM_MENU_ICON_CACHE: RefCell<CustomMenuIconCache> =
             RefCell::new(HashMap::new());
     }
 
     let mut buf = [0u8; 8];
     let monogram = crate::view::agent_icons::custom_agent_monogram(name, &mut buf);
-    let key = (monogram.to_owned(), dark);
+    let rgb = crate::view::agent_icons::custom_agent_badge_rgb(name);
+    let key = (monogram.to_owned(), rgb);
     if let Some(cached) = CUSTOM_MENU_ICON_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return Some(cached);
     }
@@ -702,12 +704,14 @@ unsafe fn make_custom_agent_menu_image(name: &str, dark: bool) -> Option<Retaine
         let () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
         let () = msg_send![class!(NSGraphicsContext), setCurrentContext: ctx];
 
-        let accent: *mut AnyObject = msg_send![class!(NSColor), controlAccentColor];
-        let bg: *mut AnyObject = if !accent.is_null() {
-            msg_send![accent, colorWithAlphaComponent: 0.22f64]
-        } else {
-            msg_send![class!(NSColor), colorWithWhite: if dark { 1.0f64 } else { 0.0f64 }, alpha: 0.16f64]
-        };
+        let (r, g, b) = rgb;
+        let bg: *mut AnyObject = msg_send![
+            class!(NSColor),
+            colorWithSRGBRed: f64::from(r) / 255.0,
+            green: f64::from(g) / 255.0,
+            blue: f64::from(b) / 255.0,
+            alpha: 0.94f64
+        ];
         if !bg.is_null() {
             let () = msg_send![bg, setFill];
             let rect = CGRect::new(CGPoint::new(0.5, 0.5), CGSize::new(15.0, 15.0));
@@ -725,11 +729,7 @@ unsafe fn make_custom_agent_menu_image(name: &str, dark: bool) -> Option<Retaine
         if let Some(ns_text) = ns_string(monogram) {
             let font: *mut AnyObject =
                 msg_send![class!(NSFont), systemFontOfSize: 8.5f64, weight: 0.23f64];
-            let fg: *mut AnyObject = if dark {
-                msg_send![class!(NSColor), colorWithWhite: 0.94f64, alpha: 1.0f64]
-            } else {
-                msg_send![class!(NSColor), colorWithWhite: 0.12f64, alpha: 1.0f64]
-            };
+            let fg: *mut AnyObject = msg_send![class!(NSColor), colorWithWhite: 1.0f64, alpha: 1.0f64];
             let attrs: *mut AnyObject =
                 msg_send![class!(NSMutableDictionary), dictionaryWithCapacity: 2usize];
             if !attrs.is_null() && !font.is_null() && !fg.is_null() {
@@ -797,7 +797,7 @@ unsafe fn populate_popup_menu(
                                 make_agent_menu_image(*kind, dark)
                             }
                             Some(crate::menu::MenuIcon::CustomAgent(name)) => {
-                                make_custom_agent_menu_image(name, dark)
+                                make_custom_agent_menu_image(name)
                             }
                             None => None,
                         };

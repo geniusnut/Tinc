@@ -1221,19 +1221,33 @@ pub(in crate::view) fn session_env_tint_index(env_name: &str, chromatic_slots: u
     (h as usize) % chromatic_slots.max(1)
 }
 
-/// 返回外部会话环境对应的柔和标签背景色（激活态略深、非激活态更克制，深浅主题自适应）。
-pub(in crate::view) fn session_env_tab_tint(p: &Palette, env_name: &str, active: bool) -> Color {
+/// 返回外部会话或提权环境对应的基础色：`"Root"` 固定使用主题危险色 `p.error`，
+/// 其余环境按 FNV-1a 哈希取 `Palette.badges` 前 9 个彩色槽位。
+pub(in crate::view) fn session_env_base_color(p: &Palette, env_name: &str) -> Color {
+    if env_name.eq_ignore_ascii_case("Root") {
+        return p.error;
+    }
     // 跳过最后一个中性灰槽位，使所有外部会话都能获得与本地普通标签有明显区分度的彩色染色。
     let chromatic_slots = p.badges.len().saturating_sub(1).max(1);
     let idx = session_env_tint_index(env_name, chromatic_slots);
-    let base = p.badges[idx].0;
-    let alpha = if p.dark {
-        if active { 0.14 } else { 0.08 }
-    } else if active {
-        0.12
-    } else {
-        0.07
-    };
+    p.badges[idx].0
+}
+
+/// 返回外部会话环境对应的柔和标签背景色（激活态 0.25、非激活态 0.15，深浅主题统一）。
+pub(in crate::view) fn session_env_tab_tint(p: &Palette, env_name: &str, active: bool) -> Color {
+    let base = session_env_base_color(p, env_name);
+    let alpha = if active { 0.25 } else { 0.15 };
+    base.alpha(alpha)
+}
+
+/// 返回外部会话环境对应的窗格 1px 圆角细边框颜色（激活窗格 0.55、非激活 0.30，深浅主题统一）。
+pub(in crate::view) fn session_env_pane_border(
+    p: &Palette,
+    env_name: &str,
+    active_pane: bool,
+) -> Color {
+    let base = session_env_base_color(p, env_name);
+    let alpha = if active_pane { 0.55 } else { 0.30 };
     base.alpha(alpha)
 }
 
@@ -1677,5 +1691,29 @@ mod tests {
         assert_ne!(ssh, docker);
         assert_ne!(ssh, herdr);
         assert_ne!(docker, herdr);
+    }
+
+    #[test]
+    fn session_env_tab_and_pane_border_share_base_and_scale_alpha() {
+        let themes = crate::theme::Themes::built_in();
+        let dark = &themes.list(true)[0].palette;
+        let light = &themes.list(false)[0].palette;
+        for env in ["SSH", "Docker", "Herdr", "Root"] {
+            for p in [dark, light] {
+                let tab_on = super::session_env_tab_tint(p, env, true);
+                let tab_off = super::session_env_tab_tint(p, env, false);
+                let border_on = super::session_env_pane_border(p, env, true);
+                let border_off = super::session_env_pane_border(p, env, false);
+                assert_eq!((tab_on.r, tab_on.g, tab_on.b), (border_on.r, border_on.g, border_on.b));
+                assert_eq!((tab_off.r, tab_off.g, tab_off.b), (border_off.r, border_off.g, border_off.b));
+                if env == "Root" {
+                    assert_eq!((tab_on.r, tab_on.g, tab_on.b), (p.error.r, p.error.g, p.error.b));
+                }
+                assert!((tab_on.a - 0.25).abs() < 1e-6);
+                assert!((tab_off.a - 0.15).abs() < 1e-6);
+                assert!((border_on.a - 0.55).abs() < 1e-6);
+                assert!((border_off.a - 0.30).abs() < 1e-6);
+            }
+        }
     }
 }

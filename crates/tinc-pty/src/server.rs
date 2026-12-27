@@ -542,7 +542,8 @@ impl DaemonServer {
                 if proc_now.is_some() {
                     sess.last_process.clone_from(&proc_now);
                 }
-                let proc_name = proc_now.map(|(_, name)| name);
+                let proc_name = proc_now
+                    .map(|(_, name, elevated)| crate::protocol::encode_process_name(&name, elevated));
                 if let Some(c) = self.clients.get_mut(&client_id) {
                     c.queue_ctrl(&CtrlResponse::AttachResult {
                         request_id,
@@ -1100,7 +1101,7 @@ impl DaemonServer {
                 continue;
             };
             if sess.last_process.as_ref() != Some(&found) {
-                let name = found.1.clone();
+                let name = crate::protocol::encode_process_name(&found.1, found.2);
                 sess.last_process = Some(found);
                 if let Some((cid, tab)) = sess.attached {
                     updates.push((cid, tab, name));

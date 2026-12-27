@@ -45,12 +45,12 @@ impl TincApp {
             if !st.summary.is_empty() {
                 parts.push(st.summary.clone());
             } else if agent_name.is_none()
-                && let Some(proc_name) = tab.busy()
+                && let Some(proc_name) = super::ipc_ops::pane_effective_busy(tab)
                 && proc_name != label
             {
                 parts.push(proc_name.to_owned());
             }
-        } else if let Some(proc_name) = tab.busy()
+        } else if let Some(proc_name) = super::ipc_ops::pane_effective_busy(tab)
             && proc_name != label
         {
             parts.push(proc_name.to_owned());

@@ -171,6 +171,7 @@ impl TincApp {
         self.tabs_state.pane_ui.pane_shell_titles.remove(&id);
         self.tabs_state.pane_ui.pane_command_titles.remove(&id);
         self.tabs_state.pane_ui.locked_panes.remove(&id);
+        self.tabs_state.pane_ui.elevated_panes.remove(&id);
         self.tabs_state.pane_ui.external_writes.remove(&id);
         self.tabs_state.pane_ui.bell_flashes.remove(&id);
         self.runtime_caches.request_state.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
@@ -285,6 +286,7 @@ impl TincApp {
         if self.tabs_state.pane_ui.locked_panes.remove(&old_id) {
             self.tabs_state.pane_ui.locked_panes.insert(new_id);
         }
+        self.tabs_state.pane_ui.elevated_panes.remove(&old_id);
         self.discard_inline_agent_for_pane(old_id);
         self.cleanup_pane_metadata(old_id);
         self.invalidate_agent_panel_cache();
@@ -563,7 +565,7 @@ impl TincApp {
 
     /// 返回正在运行的窗格用于关闭确认提示的统一标题（复用 `resolve_agent_pane_heading`）。
     pub(super) fn busy_pane_confirm_title(&self, pane: &TermTab) -> Option<String> {
-        let proc_name = pane.busy()?;
+        let proc_name = ipc_ops::pane_effective_busy(pane)?;
         let agent = self
             .pane_agent_snapshot(pane.id)
             .and_then(|s| s.agent_name.as_deref())

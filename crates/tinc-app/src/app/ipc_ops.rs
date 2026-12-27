@@ -696,6 +696,88 @@ pub(crate) fn pane_session_env_name(tab: &TermTab) -> Option<&'static str> {
         .or_else(|| tab.remote_target.as_ref().map(|_| "SSH"))
 }
 
+/// 提取命令行首个真实可执行词（跳过前置 `KEY=VAL` 环境变量与 `env`/`exec`/`command` 包装词）。
+fn first_command_word(cmd: &str) -> Option<&str> {
+    let mut skip_env_flags = false;
+    for token in cmd.split_whitespace() {
+        if skip_env_flags {
+            if token == "--" {
+                skip_env_flags = false;
+                continue;
+            }
+            if token.starts_with('-') {
+                continue;
+            }
+            skip_env_flags = false;
+        }
+        if let Some((k, _)) = token.split_once('=')
+            && !k.is_empty()
+            && k.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !k.as_bytes()[0].is_ascii_digit()
+        {
+            continue;
+        }
+        if matches!(token, "exec" | "command") {
+            continue;
+        }
+        if token == "env" {
+            skip_env_flags = true;
+            continue;
+        }
+        let token = token.trim_matches(|c| matches!(c, '\'' | '"'));
+        if token.is_empty() {
+            continue;
+        }
+        return Some(token);
+    }
+    None
+}
+
+/// 返回窗格当前是否真有“忙碌”中的用户任务：
+/// - 统一所有外部会话包装器（`ssh` / `docker` / `hc` / `kubectl` 等，无论菜单启动还是手动键入）：
+///   停在提示符（无运行中命令块，或最后运行块本身就是外层 `ssh`/`docker`/`hc` 启动命令）时返回 `None`；
+///   仅当存在内部真实运行命令块或任务终端（`tab.run`）时返回 `Some(...)`。
+/// - 普通本地前台程序照常透传 `tab.busy()`。
+pub(crate) fn pane_effective_busy(tab: &TermTab) -> Option<&str> {
+    let proc_name = tab.busy()?;
+    if tab.run.is_some() {
+        return Some(proc_name);
+    }
+    if pane_session_env_name(tab).is_some() {
+        let running = tab.blocks.last().filter(|b| b.running())?;
+        let text = running.text.trim();
+        if text.is_empty()
+            || first_command_word(text).is_some_and(|w| remote_or_container_env_name(w).is_some())
+        {
+            return None;
+        }
+        return Some(text);
+    }
+    Some(proc_name)
+}
+
+/// 返回单个窗格的统一状态点（与 `TermTab::mark()` 同构，仅将 `busy()` 回退替换为 `pane_effective_busy()`）。
+pub(crate) fn pane_effective_mark(tab: &TermTab) -> Option<crate::app::terminal::TabMark> {
+    use crate::app::terminal::TabMark;
+    let status = tab.status.as_ref().map(|s| s.state);
+    let unread = !tab.status_seen;
+    match (status, tab.unseen) {
+        (Some(StatusState::Blocked), _) => Some(TabMark::Blocked),
+        (Some(StatusState::Error), _) if unread => Some(TabMark::Failed),
+        (_, Some(true)) => Some(TabMark::Failed),
+        (Some(StatusState::Done), _) if unread => Some(TabMark::Finished),
+        (_, Some(false)) => Some(TabMark::Finished),
+        (Some(StatusState::Working), _) => Some(TabMark::Busy),
+        _ => pane_effective_busy(tab).map(|_| TabMark::Busy),
+    }
+}
+
+/// 返回标签组内全部窗格中优先级最高的统一状态点。
+pub(crate) fn group_effective_mark(tab: &TermTab) -> Option<crate::app::terminal::TabMark> {
+    tab.panes().filter_map(pane_effective_mark).min()
+}
+
 /// 判断窗格是否运行在 SSH / 容器 / `herdr-core` 等远程或套壳环境中。
 pub(super) fn is_remote_or_container_pane(tab: &TermTab) -> bool {
     pane_session_env_name(tab).is_some()
@@ -1498,8 +1580,11 @@ impl TincApp {
         crate::ipc::publish_watch_event(pane_id, tag, &w.into_string());
     }
 
-    /// 返回标签所属的外部会话环境名（如 `"SSH"`、`"Docker"`、`"Herdr"` 等，供标签背景哈希染色与工具提示共用）。
+    /// 返回标签所属的外部会话或提权环境名（如 `"Root"`、`"SSH"`、`"Docker"`、`"Herdr"` 等，供标签染色、窗格边框与工具提示共用）。
     pub(crate) fn tab_session_env_name(&self, tab: &TermTab) -> Option<&'static str> {
+        if self.tabs_state.pane_ui.elevated_panes.contains(&tab.id) {
+            return Some("Root");
+        }
         pane_session_env_name(tab).or_else(|| {
             self.transport_state
                 .paste_state
@@ -1776,5 +1861,93 @@ mod tests {
         local.process = "node".to_owned();
         local.title = "killi · Tinc · DeepSeek V4.1 Flash · working".to_owned();
         assert_eq!(super::detect_agent_name(&local), None);
+    }
+
+    #[test]
+    fn pane_effective_busy_and_mark_unify_external_sessions() {
+        use crate::app::terminal::{TabMark, TermTab};
+        use winc_pty::protocol::{Block, ProgramStatus, Size, StatusState};
+
+        let make_tab = |process: &str, cmd: Option<&str>| {
+            let mut tab = TermTab::new(
+                1,
+                Size {
+                    cols: 80,
+                    rows: 24,
+                    width: 0,
+                    height: 0,
+                },
+            );
+            tab.process = process.to_owned();
+            if let Some(text) = cmd {
+                tab.blocks.push(Block {
+                    id: 1,
+                    prompt: 0,
+                    command: 0,
+                    output: Some(1),
+                    end: None,
+                    exit: None,
+                    duration: None,
+                    text: text.to_owned(),
+                    cwd: Vec::new(),
+                });
+            }
+            tab
+        };
+
+        // 空闲外部会话（无命令块，或外层启动命令块）统一视为不忙碌、无圆点。
+        for (proc_name, cmd) in [
+            ("hc", None),
+            ("hc", Some("hc attach t1")),
+            ("docker", None),
+            ("docker", Some("docker exec -it dev-api sh")),
+            ("ssh", None),
+            ("ssh", Some("TERM=xterm ssh prod")),
+            ("ssh", Some("env FOO=1 ssh prod")),
+            ("hc", Some("\"/usr/local/bin/hc\" attach t1")),
+            ("ssh", Some("'ssh' prod")),
+        ] {
+            let tab = make_tab(proc_name, cmd);
+            assert_eq!(super::pane_effective_busy(&tab), None, "{proc_name} / {cmd:?}");
+            assert_eq!(super::pane_effective_mark(&tab), None, "{proc_name} / {cmd:?}");
+        }
+
+        // `remote_target` 已设置但 `process` 为空时，外层 `ssh prod` 命令块同样视为不忙碌。
+        let mut remote_empty_proc = make_tab("", Some("ssh prod"));
+        remote_empty_proc.remote_target = Some(winc_backend::Target::new("prod"));
+        assert_eq!(super::pane_effective_busy(&remote_empty_proc), None);
+        assert_eq!(super::pane_effective_mark(&remote_empty_proc), None);
+
+        // 外部会话内真正运行的命令块（OSC 133）仍报 Busy。
+        let running = make_tab("hc", Some("cargo test"));
+        assert_eq!(super::pane_effective_busy(&running), Some("cargo test"));
+        assert_eq!(super::pane_effective_mark(&running), Some(TabMark::Busy));
+
+        // OSC 7501 语义状态照常生效。
+        for (state, expected) in [
+            (StatusState::Blocked, TabMark::Blocked),
+            (StatusState::Error, TabMark::Failed),
+            (StatusState::Done, TabMark::Finished),
+            (StatusState::Working, TabMark::Busy),
+        ] {
+            let mut tab = make_tab("hc", Some("hc attach t1"));
+            tab.status = Some(ProgramStatus {
+                state,
+                kind: None,
+                progress: None,
+                app: None,
+                title: None,
+                msg: None,
+            });
+            tab.status_seen = false;
+            assert_eq!(super::pane_effective_mark(&tab), Some(expected));
+        }
+
+        // 普通本地前台程序保持原有忙碌判定。
+        for proc_name in ["cargo", "vim"] {
+            let tab = make_tab(proc_name, None);
+            assert_eq!(super::pane_effective_busy(&tab), Some(proc_name));
+            assert_eq!(super::pane_effective_mark(&tab), Some(TabMark::Busy));
+        }
     }
 }

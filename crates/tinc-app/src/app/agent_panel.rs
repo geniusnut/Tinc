@@ -200,13 +200,54 @@ pub(crate) enum AgentPanelHit {
     Sidebar,
 }
 
+/// Agent 徽标图标来源（内置官方图标或自定义双字母徽标）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentBadgeIcon {
+    Builtin(crate::agent::AgentKind),
+    Custom(String),
+}
+
+/// 零堆分配借用版 Agent 徽标图标来源（供渲染热路径复用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentBadgeIconRef<'a> {
+    Builtin(crate::agent::AgentKind),
+    Custom(&'a str),
+}
+
+impl AgentBadgeIcon {
+    pub(crate) fn as_ref(&self) -> AgentBadgeIconRef<'_> {
+        match self {
+            Self::Builtin(kind) => AgentBadgeIconRef::Builtin(*kind),
+            Self::Custom(name) => AgentBadgeIconRef::Custom(name.as_str()),
+        }
+    }
+}
+
+/// 从单窗格快照零分配借用解析统一 Agent 徽标图标（内置优先，其次自定义 Agent 名称）。
+pub(crate) fn snapshot_badge_icon_ref(snap: &PaneAgentSnapshot) -> Option<AgentBadgeIconRef<'_>> {
+    snap.agent_kind.map(AgentBadgeIconRef::Builtin).or_else(|| {
+        snap.agent_name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .map(AgentBadgeIconRef::Custom)
+    })
+}
+
+/// 从单窗格快照解析统一拥有版 Agent 徽标图标（内置优先，其次自定义 Agent 名称）。
+pub(crate) fn snapshot_badge_icon(snap: &PaneAgentSnapshot) -> Option<AgentBadgeIcon> {
+    snapshot_badge_icon_ref(snap).map(|icon| match icon {
+        AgentBadgeIconRef::Builtin(kind) => AgentBadgeIcon::Builtin(kind),
+        AgentBadgeIconRef::Custom(name) => AgentBadgeIcon::Custom(name.to_owned()),
+    })
+}
+
 /// 总览边栏中展示的单条快照（普通模式与选目标模式均按窗格平铺）。
 #[derive(Debug, Clone)]
 pub(crate) struct AgentPanelEntry {
     pub pane_id: u16,
     pub tab_idx: usize,
     pub is_active: bool,
-    pub agent_kind: Option<crate::agent::AgentKind>,
+    pub agent_icon: Option<AgentBadgeIcon>,
     pub has_agent: bool,
     pub visual_state: AgentVisualState,
     pub progress: Option<u8>,
@@ -224,9 +265,9 @@ pub(crate) struct AgentPanelEntry {
 }
 
 /// 顶栏单个标签中展示的单个 Agent 窗格徽标（图标 + 该窗格自身视觉状态与可选进度）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TabAgentBadge {
-    pub kind: crate::agent::AgentKind,
+    pub icon: AgentBadgeIcon,
     pub visual_state: AgentVisualState,
     pub progress: Option<u8>,
 }
@@ -390,7 +431,7 @@ impl TincApp {
     pub(crate) fn mark_pane_seen(&mut self, pane_id: u16) {
         let mut changed = false;
         if let Some(pane) = self.pane_by_id_mut(pane_id) {
-            if !pane.status_seen || pane.mark().is_some() {
+            if !pane.status_seen || super::ipc_ops::pane_effective_mark(pane).is_some() {
                 changed = true;
             }
             pane.mark_seen();
@@ -412,7 +453,7 @@ impl TincApp {
     pub(crate) fn note_manual_pane_input(&mut self, pane_id: u16, submitted: bool) {
         let mut changed = false;
         let has_native_status = if let Some(pane) = self.pane_by_id_mut(pane_id) {
-            if !pane.status_seen || pane.mark().is_some() {
+            if !pane.status_seen || super::ipc_ops::pane_effective_mark(pane).is_some() {
                 changed = true;
             }
             pane.mark_seen();
@@ -900,7 +941,7 @@ impl TincApp {
             },
             |s| s.visual_state,
         );
-        let agent_kind = snap.and_then(|s| s.agent_kind);
+        let agent_icon = snap.and_then(snapshot_badge_icon);
         let agent = snap.and_then(|s| s.agent_name.as_deref());
         let status_kind = snap.and_then(|s| s.status_kind);
         let approve_enter_only = snap.is_some_and(|s| s.approve_enter_only);
@@ -921,12 +962,16 @@ impl TincApp {
         } else {
             crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd))
         };
-        let mark = if ended { None } else { pane.mark() };
+        let mark = if ended {
+            None
+        } else {
+            super::ipc_ops::pane_effective_mark(pane)
+        };
         AgentPanelEntry {
             pane_id: pane.id,
             tab_idx,
             is_active,
-            agent_kind,
+            agent_icon,
             has_agent: agent.is_some(),
             visual_state,
             progress: snap.and_then(|s| s.progress),
@@ -1606,11 +1651,11 @@ pub(crate) fn aggregate_tab_header_from_panes(
         let Some(snap) = snapshots.get(&pane_id) else {
             continue;
         };
-        if let Some(kind) = snap.agent_kind {
+        if let Some(icon) = snapshot_badge_icon(snap) {
             ranked_badges.push((
                 (snap.visual_state.priority(), is_active_pane, usize::MAX - idx),
                 TabAgentBadge {
-                    kind,
+                    icon,
                     visual_state: snap.visual_state,
                     progress: snap.progress,
                 },

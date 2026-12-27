@@ -242,7 +242,7 @@ fn draw_entry_row(
     } else {
         bg.map_or(p.frame_bg, |fill| over(p.frame_bg, fill))
     };
-    let text_x = if let Some(kind) = entry.agent_kind {
+    let text_x = if let Some(icon) = entry.agent_icon.as_ref() {
         // 方案 A（微条合一 + 徽章与标题同行）：14px 原色图标居中对齐第一行标题，下方紧贴微流光/进度条，左上角镂空角标，Idle 零光条零圆点。
         let base_icon_color = if entry.ended {
             p.text_dim
@@ -255,7 +255,7 @@ fn draw_entry_row(
             app,
             frame,
             PaneBadgeSpec {
-                agent_kind: Some(kind),
+                agent_icon: Some(icon.as_ref()),
                 icon_center: (row.x + 16.0, top_y + top_h / 2.0),
                 icon_size: 14.0,
                 bar_h: 2.0,
@@ -275,7 +275,7 @@ fn draw_entry_row(
             app,
             frame,
             PaneBadgeSpec {
-                agent_kind: None,
+                agent_icon: None,
                 icon_center: (0.0, 0.0),
                 icon_size: 0.0,
                 bar_h: 0.0,
@@ -649,11 +649,9 @@ fn popover_cell_dot_color(
             ) => Some(p.error),
             None => None,
         },
-        crate::app::agent_panel::AgentVisualState::Idle => pane
-            .busy()
-            .is_some()
-            .then_some(p.accent)
-            .or_else(|| pane.mark().map(|m| super::terminal::mark_color(p, m))),
+        crate::app::agent_panel::AgentVisualState::Idle => {
+            crate::app::ipc_ops::pane_effective_mark(pane).map(|m| super::terminal::mark_color(p, m))
+        }
         _ => None,
     }
 }
@@ -743,7 +741,8 @@ fn popover_cell_subtitle(
         out.push('#');
         out.push_str(t);
     }
-    if let Some(proc_name) = pane.busy() {
+    let eff_busy = crate::app::ipc_ops::pane_effective_busy(pane);
+    if let Some(proc_name) = eff_busy {
         push_sep(out);
         out.push_str(proc_name);
     } else if is_broadcast {
@@ -751,7 +750,7 @@ fn popover_cell_subtitle(
         out.push_str(tr("广播中", "Broadcast"));
     }
     if !out.is_empty() {
-        return if is_broadcast && pane.busy().is_none() && tag.is_none() && !is_zoomed {
+        return if is_broadcast && eff_busy.is_none() && tag.is_none() && !is_zoomed {
             p.warning
         } else {
             p.text_dim
@@ -888,13 +887,13 @@ fn draw_popover_cell(
         right_limit -= 12.0;
     }
 
-    let agent_kind = snap.and_then(|s| s.agent_kind);
+    let agent_icon = snap.and_then(crate::app::agent_panel::snapshot_badge_icon_ref);
     let mut tx = cell.x + 7.0;
-    let drew_agent_icon = if let Some(kind) = agent_kind
+    let drew_agent_icon = if let Some(icon) = agent_icon
         && cell.w >= 20.0
         && cell.h >= 16.0
     {
-        // 与顶栏标签、Agent 面板完全一致：直接复用官方原色图标 + 底部微流光/实测进度/琥珀呼吸条 + 镂空角标。
+        // 与顶栏标签、Agent 面板完全一致：直接复用官方原色图标或自定义徽标 + 底部微流光/实测进度/琥珀呼吸条 + 镂空角标。
         let icon_size = 11.5;
         let cx = if cell.w < 46.0 {
             cell.x + cell.w / 2.0
@@ -906,7 +905,7 @@ fn draw_popover_cell(
             app,
             frame,
             PaneBadgeSpec {
-                agent_kind: Some(kind),
+                agent_icon: Some(icon),
                 icon_center: (cx, cy),
                 icon_size,
                 bar_h: 1.6,
@@ -929,7 +928,7 @@ fn draw_popover_cell(
                 app,
                 frame,
                 PaneBadgeSpec {
-                    agent_kind: None,
+                    agent_icon: None,
                     icon_center: (0.0, 0.0),
                     icon_size: 0.0,
                     bar_h: 0.0,
@@ -1022,8 +1021,8 @@ fn draw_popover_cell(
 
 /// 窗格 Agent 徽标或状态点绘制规格。
 #[derive(Clone, Copy)]
-struct PaneBadgeSpec {
-    agent_kind: Option<crate::agent::AgentKind>,
+struct PaneBadgeSpec<'a> {
+    agent_icon: Option<crate::app::agent_panel::AgentBadgeIconRef<'a>>,
     icon_center: (f32, f32),
     icon_size: f32,
     bar_h: f32,
@@ -1040,11 +1039,11 @@ struct PaneBadgeSpec {
 fn draw_pane_agent_badge(
     app: &App,
     frame: &mut Frame<'_>,
-    spec: PaneBadgeSpec,
+    spec: PaneBadgeSpec<'_>,
     clip: Rect,
 ) -> bool {
     let PaneBadgeSpec {
-        agent_kind,
+        agent_icon,
         icon_center,
         icon_size,
         bar_h,
@@ -1057,12 +1056,13 @@ fn draw_pane_agent_badge(
     } = spec;
     let p = &*app.theme_state.palette;
     let anim = super::terminal::AgentAnim::from_app(app);
-    if let Some(kind) = agent_kind {
+    if let Some(icon) = agent_icon {
         super::terminal::draw_agent_icon_with_status(
+            app,
             frame,
             p,
             super::terminal::AgentIconSpec {
-                kind,
+                icon,
                 center: icon_center,
                 icon_size,
                 bar_h,

@@ -364,6 +364,26 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 );
             }
         });
+        let pane_env = app
+            .tabs_state
+            .tabs
+            .get(app.tabs_state.active)
+            .and_then(|group| group.panes().find(|pane| pane.id == pane_id))
+            .and_then(|pane| app.tab_session_env_name(pane));
+        if let Some(env_name) = pane_env
+            && rect.w > 2.0
+            && rect.h > 2.0
+        {
+            let border = crate::view::session_env_pane_border(p, env_name, is_active_pane);
+            let stroke_corners = corners.map(|r| (r - 0.5).max(0.0));
+            frame.stroke_rounded(
+                rect.inset(0.5, 0.5),
+                stroke_corners,
+                cpui_render::StrokeStyle::new(1.0),
+                border,
+                rect,
+            );
+        }
     }
     marks.clear();
     app.runtime_caches.render_cache.scratch.marks = marks;
@@ -939,7 +959,7 @@ fn draw_inline_agent_capsule(
                 agent_icons::draw(frame, *kind, icon_rect, p.text, pane_rect);
             }
             crate::app::inline_agent::InlineAgentTarget::Custom(name) => {
-                agent_icons::draw_custom_badge(frame, app, name, icon_rect, p.accent, p.text, pane_rect);
+                agent_icons::draw_custom_badge(frame, app, name, icon_rect, 1.0, pane_rect);
             }
         }
         if prompt.attach_error_ctx {

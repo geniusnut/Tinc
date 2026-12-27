@@ -82,7 +82,7 @@ pub(super) fn draw_about_page(
 
     // 简介与更新检查卡片。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 2.0);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 4.0);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
@@ -97,7 +97,13 @@ pub(super) fn draw_about_page(
     );
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
     draw_separator(frame, p, x, r1.y, w, clip);
-    draw_update_status_row(app, frame, r1, clip);
+    draw_about_status_colors_row(app, frame, p, r1, clip);
+    let r2 = Rect::new(x, card_y + SETTINGS_ROW * 2.0, w, SETTINGS_ROW);
+    draw_separator(frame, p, x, r2.y, w, clip);
+    draw_about_env_colors_row(app, frame, p, r2, clip);
+    let r3 = Rect::new(x, card_y + SETTINGS_ROW * 3.0, w, SETTINGS_ROW);
+    draw_separator(frame, p, x, r3.y, w, clip);
+    draw_update_status_row(app, frame, r3, clip);
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let inline_cmd_desc: std::borrow::Cow<'static, str> = if let Some(chord) = app
@@ -185,6 +191,135 @@ pub(super) fn draw_about_page(
     }
 
     feat_group.bottom()
+}
+
+/// 计算「关于」页色板行右侧的安全裁剪区，避免窄窗下与左侧标题重叠。
+fn about_right_clip(clip: Rect, row: Rect, title_end: f32) -> Option<Rect> {
+    let left = clip.x.max(title_end + 14.0);
+    let right = clip.right().min(row.right() - SETTINGS_INSET);
+    let top = clip.y.max(row.y);
+    let bottom = clip.bottom().min(row.bottom());
+    (right > left && bottom > top).then(|| Rect::new(left, top, right - left, bottom - top))
+}
+
+/// 在「关于」页直接绘制当前主题的 4 种状态语义色圆点与短标签（零堆分配）。
+fn draw_about_status_colors_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    row: Rect,
+    clip: Rect,
+) {
+    use crate::app::agent_panel::{AgentVisualState, agent_state_dot_color};
+
+    const DOT_D: f32 = 6.0;
+    const DOT_GAP: f32 = 5.0;
+    const ITEM_GAP: f32 = 12.0;
+
+    let title_end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("状态颜色", "Status Colors"),
+        p.text,
+        clip,
+    );
+    let Some(row_clip) = about_right_clip(clip, row, title_end) else {
+        return;
+    };
+
+    let items = [
+        (AgentVisualState::Working, tr("运行", "Busy")),
+        (AgentVisualState::Blocked, tr("等待", "Wait")),
+        (AgentVisualState::DoneUnread, tr("完成", "Done")),
+        (AgentVisualState::Error, tr("出错", "Error")),
+    ];
+    let font = Font::ui(app.theme_state.fonts.ui_small);
+    let mut widths = [0.0f32; 4];
+    let mut total_w = 0.0f32;
+    for (i, (_, text)) in items.iter().enumerate() {
+        let lw = frame.measure(font, text);
+        widths[i] = lw;
+        total_w += DOT_D + DOT_GAP + lw;
+        if i + 1 < items.len() {
+            total_w += ITEM_GAP;
+        }
+    }
+
+    let mut cur_x = (row_clip.right() - total_w).max(row_clip.x);
+    let dot_y = (row.y + (row.h - DOT_D) / 2.0).round();
+    for (i, (state, text)) in items.iter().enumerate() {
+        if let Some(color) = agent_state_dot_color(p, *state) {
+            let dot = Rect::new(cur_x, dot_y, DOT_D, DOT_D);
+            frame.rect_clipped(dot, DOT_D / 2.0, color, row_clip);
+        }
+        cur_x += DOT_D + DOT_GAP;
+        ui_text_small(frame, app, cur_x, row, text, p.text_muted, row_clip);
+        cur_x += widths[i] + ITEM_GAP;
+    }
+}
+
+/// 在「关于」页直接绘制当前主题的 SSH / Docker / Herdr 迷你染色胶囊（复用标签底色与 1px 边框色）。
+fn draw_about_env_colors_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    row: Rect,
+    clip: Rect,
+) {
+    const PILL_H: f32 = 20.0;
+    const PILL_PAD_X: f32 = 8.0;
+    const PILL_R: f32 = 5.0;
+    const PILL_GAP: f32 = 6.0;
+
+    let title_end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("环境颜色", "Env Colors"),
+        p.text,
+        clip,
+    );
+    let Some(row_clip) = about_right_clip(clip, row, title_end) else {
+        return;
+    };
+
+    let envs = ["SSH", "Docker", "Herdr", "Root"];
+    let font = Font::ui(app.theme_state.fonts.ui_small);
+    let mut text_ws = [0.0f32; 4];
+    let mut pill_ws = [0.0f32; 4];
+    let mut total_w = 0.0f32;
+    for (i, env) in envs.iter().enumerate() {
+        let tw = frame.measure(font, env);
+        let pw = (tw + PILL_PAD_X * 2.0).ceil();
+        text_ws[i] = tw;
+        pill_ws[i] = pw;
+        total_w += pw;
+        if i + 1 < envs.len() {
+            total_w += PILL_GAP;
+        }
+    }
+
+    let mut cur_x = (row_clip.right() - total_w).max(row_clip.x);
+    let pill_y = (row.y + (row.h - PILL_H) / 2.0).round();
+    for (i, env) in envs.iter().enumerate() {
+        let pill = Rect::new(cur_x, pill_y, pill_ws[i], PILL_H);
+        let fill = crate::view::session_env_tab_tint(p, env, true);
+        let border = crate::view::session_env_pane_border(p, env, true);
+        frame.rect_clipped(pill, PILL_R, fill, row_clip);
+        frame.stroke_rounded(
+            pill.inset(0.5, 0.5),
+            PILL_R - 0.5,
+            cpui_render::StrokeStyle::new(1.0),
+            border,
+            row_clip,
+        );
+        let tx = pill.x + ((pill.w - text_ws[i]) / 2.0).round();
+        ui_text_small(frame, app, tx, pill, env, p.text, row_clip);
+        cur_x += pill_ws[i] + PILL_GAP;
+    }
 }
 
 /// 在「关于」页卡片内绘制整合后的「每日检查更新」行（右侧开关 + 开关左侧「立即检查」/ 实时更新操作按钮 + 状态文案 + 下载进度条）。

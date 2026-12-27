@@ -21,6 +21,29 @@ use winc_pty::protocol::{IDLE_BUFFER, Message};
 /// v4：新增 `ReleaseClient`（窗口关闭/应用退出单帧移交保活清单并清理其余会话）与
 /// `ReconcileDetached`（启动后对账并清理未认领的空闲/已退出孤儿会话）。
 pub const PROTOCOL_VERSION: u32 = 4;
+/// `FromHelper::Process.name` 中携带本机提权（`uid == 0`）状态的轻量向后兼容后缀标记。
+const ELEVATED_ROOT_MARKER: &str = "\0root";
+
+/// 将前台进程短名与本机 `root` 提权状态编码为 `FromHelper::Process.name` 字符串。
+pub fn encode_process_name(name: &str, elevated_root: bool) -> String {
+    if elevated_root {
+        let mut out = String::with_capacity(name.len() + ELEVATED_ROOT_MARKER.len());
+        out.push_str(name);
+        out.push_str(ELEVATED_ROOT_MARKER);
+        out
+    } else {
+        name.to_owned()
+    }
+}
+
+/// 从 `FromHelper::Process.name` 解码 `(clean_process_name, elevated_root)`。
+pub fn decode_process_name(raw: &str) -> (&str, bool) {
+    match raw.strip_suffix(ELEVATED_ROOT_MARKER) {
+        Some(name) => (name, true),
+        None => (raw, false),
+    }
+}
+
 /// 帧类型：透传 `winc_pty::protocol` 消息（`ToHelper` / `FromHelper`）。
 pub const FRAME_PTY: u8 = 0x01;
 /// 帧类型：Tinc 会话管理控制帧（`CtrlRequest` / `CtrlResponse`）。
@@ -846,5 +869,16 @@ mod tests {
         let sock = daemon_socket_path(12345);
         assert!(sock.ends_with(format!("daemon-v{PROTOCOL_VERSION}-12345.sock")));
         assert!(active_pointer_path().ends_with(format!("active-v{PROTOCOL_VERSION}.path")));
+    }
+
+    #[test]
+    fn process_name_encodes_and_decodes_elevated_root_marker() {
+        let normal = encode_process_name("zsh", false);
+        assert_eq!(decode_process_name(&normal), ("zsh", false));
+
+        let elevated = encode_process_name("zsh", true);
+        assert_eq!(decode_process_name(&elevated), ("zsh", true));
+
+        assert_eq!(decode_process_name("sudo"), ("sudo", false));
     }
 }

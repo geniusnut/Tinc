@@ -11,19 +11,104 @@ use std::path::{Path, PathBuf};
 
 use winc_pty::protocol::Size;
 
+use std::sync::OnceLock;
+
+/// 缓存当前 `tinc-pty` 进程有效 UID（用于仅在非 root 用户提权到 `uid == 0` 时标记 `Root`）。
+fn self_uid() -> u32 {
+    static UID: OnceLock<u32> = OnceLock::new();
+    // SAFETY: `geteuid` 无参数、线程安全且无失败路径。
+    *UID.get_or_init(|| unsafe { libc::geteuid() })
+}
+
 #[cfg(target_os = "macos")]
-pub(super) fn process_short_name(pid: libc::pid_t) -> Option<String> {
+fn process_short_name(pid: libc::pid_t) -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: `buf` 为有效栈上缓冲区，长度通过 `buf.len()` 如实传入。
     let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn process_info(pid: libc::pid_t) -> Option<(String, bool)> {
+    // 64-bit Darwin `struct kinfo_proc` 稳定 ABI 偏移（已对 macOS SDK `<sys/sysctl.h>` 实测校验）。
+    // 使用 `sysctl(KERN_PROC_PID)` 而非 `proc_pidinfo`，因为非 root 进程读取 `uid == 0` 进程时
+    // `proc_pidinfo`/`proc_name` 会返回 `EPERM`，而 `sysctl` 仍可正常读取。
+    const KINFO_PROC_SIZE: usize = 648;
+    const OFF_P_COMM: usize = 243;
+    const LEN_P_COMM: usize = 17;
+    const OFF_CR_UID: usize = 420;
+
+    let mut buf = [0u8; KINFO_PROC_SIZE];
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROC,
+        libc::KERN_PROC_PID,
+        pid as libc::c_int,
+    ];
+    let mut len = buf.len();
+    // SAFETY: `buf` 为栈上 648 字节有效缓冲区，`mib` 指向 4 个有效 `c_int` 元素。
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr().cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len < OFF_CR_UID + 4 {
+        return None;
+    }
+    let name = process_short_name(pid).or_else(|| {
+        let comm = &buf[OFF_P_COMM..OFF_P_COMM + LEN_P_COMM];
+        let end = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
+        (end > 0).then(|| String::from_utf8_lossy(&comm[..end]).into_owned())
+    })?;
+    let uid = u32::from_ne_bytes([
+        buf[OFF_CR_UID],
+        buf[OFF_CR_UID + 1],
+        buf[OFF_CR_UID + 2],
+        buf[OFF_CR_UID + 3],
+    ]);
+    let elevated_root = self_uid() != 0 && uid == 0;
+    Some((name, elevated_root))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{process_info, self_uid};
+
+    #[test]
+    fn macos_process_info_reads_root_launchd_and_self() {
+        let (self_name, self_elevated) = process_info(std::process::id() as libc::pid_t).unwrap();
+        assert!(!self_name.is_empty());
+        assert!(!self_elevated || self_uid() == 0);
+
+        if self_uid() != 0 {
+            let (init_name, init_elevated) = process_info(1).expect("sysctl must read pid 1");
+            assert_eq!(init_name, "launchd");
+            assert!(init_elevated);
+        }
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(super) fn process_short_name(pid: libc::pid_t) -> Option<String> {
+fn process_short_name(pid: libc::pid_t) -> Option<String> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     let trimmed = name.trim_end();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn process_info(pid: libc::pid_t) -> Option<(String, bool)> {
+    use std::os::unix::fs::MetadataExt;
+    let name = process_short_name(pid)?;
+    let elevated_root = self_uid() != 0
+        && std::fs::metadata(format!("/proc/{pid}"))
+            .ok()
+            .is_some_and(|m| m.uid() == 0);
+    Some((name, elevated_root))
 }
 
 /// 复用 `winc_pty::scripts` 为 zsh/bash/fish 注入 Shell 集成（OSC 133 命令块、OSC 7 CWD 与 `WINC_NONCE`）。
