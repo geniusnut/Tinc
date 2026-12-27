@@ -332,7 +332,6 @@ pub struct TincShell {
     settings_view: Option<winc_config::SettingsView>,
     shared_state: SharedUiState,
     initial_focused: usize,
-    show_welcome_help: bool,
     /// 已记录的最高运行版本号（保存 `state.json` 时沿用，防止旧版本退出时回退覆盖高版本）。
     recorded_version: String,
     ipc_guard: Option<crate::ipc::IpcGuard>,
@@ -441,7 +440,6 @@ impl TincShell {
                 };
                 (dir, keep)
             });
-        let show_welcome_help = state.last_version.is_none();
         let (upgraded, save_version) =
             check_version_upgrade(state.last_version.as_deref(), winc_version::VERSION);
         if save_version {
@@ -514,7 +512,6 @@ impl TincShell {
             settings_view,
             shared_state,
             initial_focused,
-            show_welcome_help,
             recorded_version,
             ipc_guard,
             running_marker,

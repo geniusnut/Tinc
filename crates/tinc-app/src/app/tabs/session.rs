@@ -290,7 +290,6 @@ impl TincApp {
         let (pane_rects, _) = layout.compute(body, &pane_ids);
         let mut panes = Vec::with_capacity(saved_tab.panes.len());
         let mut tab_deferred = Vec::new();
-        let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
         for (pane_idx, (id, saved_pane)) in pane_ids
             .iter()
             .copied()
@@ -312,7 +311,6 @@ impl TincApp {
             {
                 self.tabs_state.pane_ui.pane_tags.insert(id, tag.to_owned());
             }
-            let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
             let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), fallback_cwd);
             let (pane_program, pane_args) = match saved_pane.shell.as_deref() {
                 Some(label) => self.spawn_shell(terminal::command_words(label)),
@@ -338,7 +336,6 @@ impl TincApp {
                     cwd,
                     scrollback,
                     integration.clone(),
-                    is_active_pane,
                     attach_deadline,
                 );
                 pane.output = output_name;
@@ -353,7 +350,6 @@ impl TincApp {
                     output_saved: saved_pane.output.clone(),
                     daemon_session: saved_pane.daemon_session.clone(),
                     daemon_socket: saved_pane.daemon_socket.clone(),
-                    is_active_pane,
                 });
                 pane.output = saved_pane.output.clone();
             }
@@ -511,7 +507,6 @@ impl TincApp {
         cwd: Vec<u8>,
         scrollback: u32,
         integration: Option<Vec<u8>>,
-        is_active_pane: bool,
         attach_deadline: Option<Instant>,
     ) -> Option<String> {
         let attached_daemon = daemon_session.is_some_and(|sid| {
@@ -524,13 +519,8 @@ impl TincApp {
             Some((out, path)) => (Some(out.name), path, Some(out.record)),
             None => (None, None, None),
         };
-        let welcome = if is_active_pane {
-            self.take_welcome_replay_for(pane_id)
-        } else {
-            Vec::new()
-        };
         let env = local_env(&self.config, self.window_host.window_key, pane_id);
-        let mut spawn_msg = ToHelper::Spawn {
+        let spawn_msg = ToHelper::Spawn {
             tab: pane_id,
             program,
             args,
@@ -546,11 +536,8 @@ impl TincApp {
         };
         if let Some(path) = replay_path {
             // 有崩溃回放：先规划好 Spawn，后台读完再经 ReplayReady 发出，避免首帧前阻塞主线程读盘。
-            self.defer_replay_spawn(pane_id, spawn_msg, welcome, path);
+            self.defer_replay_spawn(pane_id, spawn_msg, path);
             return output_name;
-        }
-        if let ToHelper::Spawn { replay, .. } = &mut spawn_msg {
-            replay.extend_from_slice(&welcome);
         }
         self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
         output_name
@@ -572,7 +559,6 @@ impl TincApp {
                 output_saved,
                 daemon_session,
                 daemon_socket,
-                is_active_pane,
             } = item;
             if self.pane_by_id(pane_id).is_none() {
                 continue;
@@ -589,7 +575,6 @@ impl TincApp {
                 cwd,
                 scrollback,
                 integration,
-                is_active_pane,
                 attach_deadline,
             );
             if let Some(pane) = self.pane_by_id_mut(pane_id) {
@@ -705,11 +690,10 @@ impl TincApp {
                 .map(|(p, args)| terminal::format_command_words(p, args));
             let (output_name, remote_target) = {
                 let output = self.start_pane_output(None);
-                let (output_name, mut replay, record) = match output {
+                let (output_name, replay, record) = match output {
                     Some(out) => (Some(out.name), out.replay, Some(out.record)),
                     None => (None, Vec::new(), None),
                 };
-                replay.extend_from_slice(&self.take_welcome_replay_for(id));
                 let mut env = local_env(&self.config, self.window_host.window_key, id);
                 for (k, v) in req.env {
                     let k_bytes = k.into_bytes();

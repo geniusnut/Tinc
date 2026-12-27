@@ -45,7 +45,7 @@ mod perf;
 mod confirm;
 mod clipboard;
 pub(crate) use clipboard::Clipboard;
-pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit};
+pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit, ManualRow, ManualRowKind};
 pub(crate) mod find;
 pub(crate) mod geometry;
 mod render_loop;
@@ -684,7 +684,6 @@ type LeavingToast = (String, NoticeLevel, Option<ToastAction>, Instant);
 /// 待后台读取的崩溃回放：读完再发 Spawn，避免首帧前在主线程阻塞磁盘读。
 pub(crate) struct PendingReplaySpawn {
     pub(crate) spawn: ToHelper,
-    pub(crate) welcome: Vec<u8>,
 }
 
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
@@ -980,28 +979,6 @@ impl TincApp {
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_mut().map(|p| &mut p.field),
             Focus::SettingsField(field) => self.settings.text_field_mut(field),
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
-        }
-    }
-
-    /// 设置新版本首次启动时待写入活动终端窗格的帮助输出。
-    pub(crate) fn set_welcome_help_replay(&mut self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            self.tabs_state.session_lifecycle.welcome_replay = Some((None, bytes));
-        }
-    }
-
-    /// 取出待写入指定窗格的新版本欢迎帮助输出（若绑定了其他窗格则保留不消费）。
-    pub(super) fn take_welcome_replay_for(&mut self, pane_id: u16) -> Vec<u8> {
-        let matches = self
-            .tabs_state.session_lifecycle.welcome_replay
-            .as_ref()
-            .is_some_and(|(target, _)| target.is_none_or(|id| id == pane_id));
-        if matches {
-            self.tabs_state.session_lifecycle.welcome_replay
-                .take()
-                .map_or_else(Vec::new, |(_, bytes)| bytes)
-        } else {
-            Vec::new()
         }
     }
 

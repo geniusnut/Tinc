@@ -234,8 +234,6 @@ pub(crate) struct SessionLifecycle {
     pub(crate) deferred_tab_spawns: std::collections::VecDeque<tabs::DeferredTabSpawn>,
     /// 启动待恢复的单窗口会话（握手完成后应用）。
     pub(crate) restore_state: Option<Box<state::SavedWindow>>,
-    /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流。
-    pub(crate) welcome_replay: Option<(Option<u16>, Vec<u8>)>,
     /// 已建好 Spawn 但尚在后台读取崩溃回放的窗格（等 `ReplayReady` 后发出）。
     pub(crate) pending_replays: HashMap<u16, PendingReplaySpawn>,
 }

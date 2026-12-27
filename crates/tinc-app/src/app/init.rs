@@ -188,7 +188,6 @@ impl TincApp {
                     pending_spawns,
                     deferred_tab_spawns: std::collections::VecDeque::new(),
                     restore_state: restore_state.map(Box::new),
-                    welcome_replay: None,
                     pending_replays: HashMap::new(),
                 }),
                 pane_ui: Box::new(PaneUiState {

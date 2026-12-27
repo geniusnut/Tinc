@@ -19,7 +19,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     // 主窗口下的即时提示：`⌘+悬停` 链接地址卡。
-    if !app.settings.open
+    if app.window_host.confirm.is_none()
+        && !app.settings.open
         && let Some(link) = app.tabs_state.header_state.hover_state.hover_link.clone()
         && app
             .tabs_state.tabs

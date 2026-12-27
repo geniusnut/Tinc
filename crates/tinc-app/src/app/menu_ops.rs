@@ -47,6 +47,7 @@ impl TincApp {
                 self.window_host.shell.open_settings(Some(settings::Page::About));
             }
             MenuCommand::ReleaseNotes => self.open_release_notes(),
+            MenuCommand::CliManual => self.open_cli_manual(),
             MenuCommand::OpenGitHub => links::open_url(&update::repo_url()),
             MenuCommand::CheckForUpdates => self.start_update_check(true),
             MenuCommand::NewTab => self.new_tab(self.active_cwd()),
@@ -650,7 +651,7 @@ impl TincApp {
         self.popup_menu_placed(x, y, right_aligned, 180.0, true, &entries);
     }
 
-    /// 构造非 macOS 顶栏应用菜单（Shell / 编辑 / 视图 / 窗口 / 帮助，底部直放设置、检查更新、关于与退出）。
+    /// 构造非 macOS 顶栏应用菜单（Shell / 编辑 / 视图 / 窗口 / 帮助，底部直放设置、检查更新、更新日志、关于与退出）。
     #[cfg(not(target_os = "macos"))]
     fn build_app_menu_entries(&self) -> Vec<crate::menu::PopupEntry> {
         use crate::menu::PopupEntry;
@@ -886,8 +887,8 @@ impl TincApp {
         let help_menu = PopupEntry::Submenu {
             title: Cow::Borrowed(tr("帮助", "Help")),
             items: vec![
-                PopupEntry::item(tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, true),
-                PopupEntry::item(tr("更新日志", "Release Notes"), MenuCommand::ReleaseNotes, true),
+                PopupEntry::item(tr("快捷键", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, true),
+                PopupEntry::item(tr("命令行手册", "Command Line Manual"), MenuCommand::CliManual, true),
                 PopupEntry::item(tr("项目主页", "Project Homepage"), MenuCommand::OpenGitHub, true),
             ],
         };
@@ -905,6 +906,7 @@ impl TincApp {
                 MenuCommand::CheckForUpdates,
                 true,
             ),
+            PopupEntry::item(tr("更新日志", "Release Notes"), MenuCommand::ReleaseNotes, true),
             PopupEntry::item(tr("关于 Tinc", "About Tinc"), MenuCommand::About, true),
             PopupEntry::Separator,
             PopupEntry::item(tr("退出 Tinc", "Quit Tinc"), MenuCommand::Quit, true),

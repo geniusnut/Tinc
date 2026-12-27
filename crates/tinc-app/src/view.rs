@@ -230,6 +230,7 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
         settings::draw(app, frame, false);
         if app.window_host.confirm.is_some() {
             confirm::draw(app, frame);
+            tooltip::draw(app, frame);
         } else if app.window_host.popup_menu.is_some() {
             popup_menu::draw(app, frame);
         } else {
@@ -286,6 +287,7 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     }
     if app.window_host.confirm.is_some() {
         confirm::draw(app, frame);
+        tooltip::draw(app, frame);
     } else if app.window_host.popup_menu.is_some() {
         popup_menu::draw(app, frame);
     } else {

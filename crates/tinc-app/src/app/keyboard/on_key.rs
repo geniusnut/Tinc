@@ -21,12 +21,79 @@ impl TincApp {
         };
 
         if let Some(confirm) = &mut self.window_host.confirm {
+            if confirm.manual && confirm.focused == ConfirmHit::Search {
+                match event.logical_key {
+                    Key::Named(NamedKey::Tab) => {
+                        confirm.focused = if m.shift_key() {
+                            ConfirmHit::Cancel
+                        } else {
+                            ConfirmHit::Confirm
+                        };
+                        self.request_redraw();
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        if confirm.scroll_detail(-38.0) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowDown) => {
+                        if confirm.scroll_detail(38.0) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::PageUp) => {
+                        if confirm.scroll_detail(-190.0) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::PageDown) => {
+                        if confirm.scroll_detail(190.0) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::Home) => {
+                        let delta = -confirm.detail_max_scroll;
+                        if confirm.scroll_detail(delta) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::End) => {
+                        let delta = confirm.detail_max_scroll;
+                        if confirm.scroll_detail(delta) {
+                            self.request_redraw();
+                        }
+                    }
+                    Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
+                    _ => {
+                        let before = confirm.search.text().to_owned();
+                        handle_field_key(&mut confirm.search, event, m, cmd, None);
+                        if confirm.search.text() != before {
+                            confirm.detail_scroll = 0.0;
+                        }
+                        self.request_redraw();
+                    }
+                }
+                return;
+            }
             match event.logical_key {
                 Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
-                    confirm.focused = match confirm.focused {
-                        ConfirmHit::Confirm => ConfirmHit::Cancel,
-                        ConfirmHit::Cancel => ConfirmHit::Confirm,
-                    };
+                    let forward = matches!(event.logical_key, Key::Named(NamedKey::ArrowRight))
+                        || !m.shift_key();
+                    if confirm.manual {
+                        confirm.focused = match (confirm.focused, forward) {
+                            (ConfirmHit::Search, true) => ConfirmHit::Confirm,
+                            (ConfirmHit::Confirm, true) => ConfirmHit::Cancel,
+                            (ConfirmHit::Cancel, true) => ConfirmHit::Search,
+                            (ConfirmHit::Search, false) => ConfirmHit::Cancel,
+                            (ConfirmHit::Confirm, false) => ConfirmHit::Search,
+                            (ConfirmHit::Cancel, false) => ConfirmHit::Confirm,
+                        };
+                    } else {
+                        confirm.focused = match confirm.focused {
+                            ConfirmHit::Confirm => ConfirmHit::Cancel,
+                            ConfirmHit::Cancel | ConfirmHit::Search => ConfirmHit::Confirm,
+                        };
+                    }
                     self.request_redraw();
                 }
                 Key::Named(NamedKey::ArrowUp) => {
@@ -64,6 +131,7 @@ impl TincApp {
                 Key::Named(NamedKey::Enter | NamedKey::Space) => match confirm.focused {
                     ConfirmHit::Confirm => self.accept_confirm(),
                     ConfirmHit::Cancel => self.dismiss_confirm(),
+                    ConfirmHit::Search => {}
                 },
                 Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
                 _ => {}

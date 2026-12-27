@@ -366,9 +366,6 @@ impl TincShell {
         let (width, height, position, maximized) = place_window(frame, event_loop);
         let (key, mut app) = self.create_app(font_system, restored, false);
         app.window_host.flags.is_quick_terminal = quick;
-        if !quick && std::mem::take(&mut self.show_welcome_help) {
-            app.set_welcome_help_replay(crate::cli::welcome_help_replay());
-        }
         let wayland_transparent = is_wayland_display(event_loop);
         let mut attrs = base_window_attributes(
             "Tinc",

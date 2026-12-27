@@ -570,7 +570,7 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
     },
     PaletteItem {
         cmd: PaletteCmd::Menu(MenuCommand::Shortcuts),
-        zh: "快捷键…",
+        zh: "快捷键",
         en: "Keyboard Shortcuts…",
         group_zh: "设置",
         group_en: "Settings",
@@ -590,9 +590,18 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
         cmd: PaletteCmd::Menu(MenuCommand::ReleaseNotes),
         zh: "更新日志",
         en: "Release Notes",
+        group_zh: "应用",
+        group_en: "App",
+        pinyin: "gengxinrizhi gxrz rizhi rz",
+        macos_only: false,
+    },
+    PaletteItem {
+        cmd: PaletteCmd::Menu(MenuCommand::CliManual),
+        zh: "命令行手册",
+        en: "Command Line Manual",
         group_zh: "帮助",
         group_en: "Help",
-        pinyin: "gengxinrizhi gxrz rizhi rz",
+        pinyin: "minglinghangshouce mlhsc shouce sc",
         macos_only: false,
     },
     PaletteItem {

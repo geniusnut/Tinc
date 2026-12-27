@@ -63,7 +63,6 @@ impl TincApp {
         &mut self,
         pane_id: u16,
         spawn: ToHelper,
-        welcome: Vec<u8>,
         replay_path: PathBuf,
     ) {
         let shell = self.window_host.shell.clone();
@@ -85,26 +84,21 @@ impl TincApp {
             .is_some();
         if enqueued {
             self.tabs_state.session_lifecycle.pending_replays
-                .insert(pane_id, PendingReplaySpawn { spawn, welcome });
+                .insert(pane_id, PendingReplaySpawn { spawn });
         } else {
             // 线程创建失败：退回无回放启动，至少不丢失 Spawn。
-            let mut spawn = spawn;
-            if let ToHelper::Spawn { replay, .. } = &mut spawn {
-                replay.extend_from_slice(&welcome);
-            }
             self.spawn_local_on_routed_transport(pane_id, &spawn);
         }
     }
 
-    /// 后台回放就绪：补上回放与欢迎输出后发出延迟的 Spawn。
-    pub(crate) fn complete_deferred_replay(&mut self, pane_id: u16, mut bytes: Vec<u8>) {
+    /// 后台回放就绪：补上崩溃回放后发出延迟的 Spawn。
+    pub(crate) fn complete_deferred_replay(&mut self, pane_id: u16, bytes: Vec<u8>) {
         let Some(mut pending) = self.tabs_state.session_lifecycle.pending_replays.remove(&pane_id) else {
             return;
         };
         if self.pane_by_id(pane_id).is_none() {
             return;
         }
-        bytes.extend_from_slice(&pending.welcome);
         if let ToHelper::Spawn { replay, .. } = &mut pending.spawn {
             *replay = bytes;
         }

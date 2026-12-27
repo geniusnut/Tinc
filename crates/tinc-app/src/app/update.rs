@@ -591,30 +591,32 @@ impl TincApp {
             tr("前往发布页", "Open Release")
         }
         .to_owned();
-        self.open_confirm_with_cancel(
+        self.open_info_dialog(
             title,
             detail,
             action_label,
-            Some(winc_i18n::t!("common-close")),
-            false,
             super::ConfirmAction::InstallUpdate {
                 version,
                 release_url,
             },
         );
+        if let Some(confirm) = self.window_host.confirm.as_mut() {
+            confirm.release_notes = true;
+        }
     }
 
     /// 弹出「更新日志」浮层（附带前往 GitHub 发布页入口）。
     fn show_current_release_notes_dialog(&mut self, notes: &str, url: String) {
         let title = tr("Tinc 更新日志", "Tinc Release Notes").to_owned();
-        self.open_confirm_with_cancel(
+        self.open_info_dialog(
             title,
             notes.to_owned(),
             tr("前往发布页", "Open Release").to_owned(),
-            Some(winc_i18n::t!("common-close")),
-            false,
             super::ConfirmAction::OpenUrl(url),
         );
+        if let Some(confirm) = self.window_host.confirm.as_mut() {
+            confirm.release_notes = true;
+        }
     }
 
     /// 打开更新日志：若有待安装的新版本优先展示新版更新内容，否则展示最近更新日志（优先读离线缓存，未命中时后台按需拉取）。

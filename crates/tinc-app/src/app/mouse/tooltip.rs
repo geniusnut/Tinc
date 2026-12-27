@@ -268,6 +268,23 @@ impl TincApp {
     pub(crate) fn active_tooltip(
         &self,
     ) -> Option<(Rect, Cow<'static, str>, Option<Cow<'static, str>>)> {
+        if let Some(confirm) = self.window_host.confirm.as_ref() {
+            let hit = confirm.hover?;
+            let (rect, label) = match hit {
+                ConfirmHit::Confirm => (confirm.confirm_rect, Cow::Owned(confirm.action_label.clone())),
+                ConfirmHit::Cancel => {
+                    let label = match &confirm.action {
+                        ConfirmAction::CopyCliManual
+                        | ConfirmAction::InstallUpdate { .. }
+                        | ConfirmAction::OpenUrl(_) => tr("关闭", "Close"),
+                        _ => tr("取消", "Cancel"),
+                    };
+                    (confirm.cancel_rect, Cow::Borrowed(label))
+                }
+                ConfirmHit::Search => return None,
+            };
+            return Some((rect, label, None));
+        }
         if self.settings.open {
             let hit = self.settings.hover?;
             let rect = self.settings.rect_of(hit)?;

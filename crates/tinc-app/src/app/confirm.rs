@@ -1,6 +1,7 @@
 //! 窗口内非阻塞确认浮层（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
 
 use super::*;
+use crate::field::TextField;
 use crate::i18n::tr;
 
 /// 窗口内非阻塞确认浮层点确认后要执行的动作。
@@ -22,6 +23,8 @@ pub(crate) enum ConfirmAction {
     InstallUpdate { version: String, release_url: String },
     /// 在默认浏览器中打开指定链接（如 GitHub Release 页面）。
     OpenUrl(String),
+    /// 确认后将命令行手册复制到系统剪贴板。
+    CopyCliManual,
 }
 
 /// 确认浮层内可点击的按钮。
@@ -31,6 +34,8 @@ pub(crate) enum ConfirmHit {
     Confirm,
     /// 取消按钮。
     Cancel,
+    /// 命令行手册搜索框。
+    Search,
 }
 
 /// 窗口内非阻塞确认浮层状态（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
@@ -41,8 +46,6 @@ pub(crate) struct ConfirmDialog {
     pub detail: String,
     /// 确认按钮文案。
     pub action_label: String,
-    /// 取消/关闭按钮文案（默认 `common-cancel`）。
-    pub cancel_label: Option<&'static str>,
     /// 是否为危险操作（关闭运行中终端时用错误色突出）。
     pub destructive: bool,
     /// 确认后执行的动作。
@@ -65,6 +68,40 @@ pub(crate) struct ConfirmDialog {
     pub cached_detail_max_w: Option<(u32, f32)>,
     /// 正文折行缓存 `(wrap_w_bits, detail_size_bits, lines)`（`Arc` 共享，滚动时零堆分配）。
     pub cached_detail_lines: Option<(u32, u32, std::sync::Arc<[String]>)>,
+    /// 是否展示结构化命令行手册（与普通说明文本互斥）。
+    pub manual: bool,
+    /// 是否把更新日志里的版本号渲染为章节标题。
+    pub release_notes: bool,
+    /// 命令行手册搜索框（仅 `manual` 时使用）。
+    pub search: TextField,
+    /// 本帧绘制的搜索框区域。
+    pub search_rect: Rect,
+    /// 手册行缓存 `(wrap_w_bits, query, rows)`。
+    pub cached_manual_rows: Option<(u32, String, std::sync::Arc<[ManualRow]>)>,
+    /// 更新日志行缓存 `(wrap_w_bits, detail_size_bits, rows)`。
+    pub cached_release_rows: Option<(u32, u32, std::sync::Arc<[ManualRow]>)>,
+}
+
+/// 结构化命令行手册中的单行类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualRowKind {
+    /// 分组标题。
+    Section,
+    /// 等宽命令语法。
+    Usage,
+    /// 说明文字。
+    Description,
+    /// 更新日志正文行。
+    Body,
+    /// 空行。
+    Blank,
+}
+
+/// 结构化命令行手册中的一行。
+#[derive(Debug, Clone)]
+pub(crate) struct ManualRow {
+    pub(crate) kind: ManualRowKind,
+    pub(crate) text: String,
 }
 
 impl ConfirmDialog {
@@ -74,6 +111,8 @@ impl ConfirmDialog {
             Some(ConfirmHit::Confirm)
         } else if self.cancel_rect.contains(x, y) {
             Some(ConfirmHit::Cancel)
+        } else if self.manual && self.search_rect.contains(x, y) {
+            Some(ConfirmHit::Search)
         } else {
             None
         }
@@ -104,16 +143,15 @@ impl TincApp {
         destructive: bool,
         action: ConfirmAction,
     ) {
-        self.open_confirm_with_cancel(title, detail, action_label, None, destructive, action);
+        self.open_confirm_dialog(title, detail, action_label, destructive, action);
     }
 
-    /// 打开窗口内非阻塞确认浮层，并可自定义次要按钮文案（默认 `common-cancel`）。
-    pub(super) fn open_confirm_with_cancel(
+    /// 打开窗口内非阻塞确认浮层；右上角采用图标按钮（关闭 X + 有语义图标的操作）。
+    pub(super) fn open_confirm_dialog(
         &mut self,
         title: String,
         detail: String,
         action_label: String,
-        cancel_label: Option<&'static str>,
         destructive: bool,
         action: ConfirmAction,
     ) {
@@ -136,7 +174,6 @@ impl TincApp {
             title,
             detail,
             action_label,
-            cancel_label,
             destructive,
             action,
             hover: None,
@@ -152,9 +189,40 @@ impl TincApp {
             motion: ui_state::CardMotion::new(),
             cached_detail_max_w: None,
             cached_detail_lines: None,
+            manual: false,
+            release_notes: false,
+            search: TextField::default(),
+            search_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            cached_manual_rows: None,
+            cached_release_rows: None,
         }));
         self.update_cursor_icon();
         self.request_redraw();
+    }
+
+    /// 打开带滚动正文的信息浮层（更新说明、命令行手册等共用）；主按钮执行 action，次按钮关闭。
+    pub(super) fn open_info_dialog(
+        &mut self,
+        title: String,
+        detail: String,
+        action_label: String,
+        action: ConfirmAction,
+    ) {
+        self.open_confirm_dialog(title, detail, action_label, false, action);
+    }
+
+    /// 打开内置「命令行手册」浮层，复用更新说明的信息卡片与正文滚动。
+    pub(crate) fn open_cli_manual(&mut self) {
+        self.open_info_dialog(
+            tr("Tinc 命令行手册", "Tinc Command Line Manual").to_owned(),
+            String::new(),
+            tr("复制", "Copy").to_owned(),
+            ConfirmAction::CopyCliManual,
+        );
+        if let Some(confirm) = self.window_host.confirm.as_mut() {
+            confirm.manual = true;
+            confirm.focused = ConfirmHit::Search;
+        }
     }
 
     /// 弹出「全部允许」权限模式的安全确认浮层（用户确认后再生效）。
@@ -178,6 +246,7 @@ impl TincApp {
 
     /// 取消并关闭当前确认浮层。
     pub(super) fn dismiss_confirm(&mut self) {
+        self.dismiss_tooltip();
         if let Some(dialog) = self.window_host.confirm.take() {
             self.window_host.confirm_leaving = dialog.motion.into_ghost(self.animations_enabled());
             self.update_cursor_icon();
@@ -187,6 +256,7 @@ impl TincApp {
 
     /// 确认并执行当前确认浮层挂起的动作。
     pub(super) fn accept_confirm(&mut self) {
+        self.dismiss_tooltip();
         let Some(dialog) = self.window_host.confirm.take() else {
             return;
         };
@@ -237,6 +307,11 @@ impl TincApp {
             } => self.trigger_install_update(version, release_url),
             ConfirmAction::OpenUrl(url) => {
                 links::open_url(&url);
+            }
+            ConfirmAction::CopyCliManual => {
+                if let Some(clipboard) = self.clipboard_mut() {
+                    let _ = clipboard.set_text(crate::cli::help_text());
+                }
             }
         }
     }

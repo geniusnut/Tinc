@@ -893,7 +893,8 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
         if let Some(app_item) = app_item.as_ref() {
             let app_menu: *mut AnyObject = msg_send![app_item, submenu];
             if let Some(app_menu) = app_menu.as_ref() {
-                let (has_settings, has_check_updates) = localize_app_menu(app_menu, app, delegate);
+                let (has_settings, has_check_updates, has_release_notes) =
+                    localize_app_menu(app_menu, app, delegate);
                 if !has_check_updates
                     && let Some(check) = make_cmd_item(
                         tr("检查更新…", "Check for Updates…"),
@@ -906,6 +907,19 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
                     let count: isize = msg_send![app_menu, numberOfItems];
                     let index = count.min(1);
                     let () = msg_send![app_menu, insertItem: &*check, atIndex: index];
+                }
+                if !has_release_notes
+                    && let Some(notes) = make_cmd_item(
+                        tr("更新日志", "Release Notes"),
+                        MenuCommand::ReleaseNotes,
+                        "",
+                        0,
+                        delegate,
+                    )
+                {
+                    let count: isize = msg_send![app_menu, numberOfItems];
+                    let index = count.min(2);
+                    let () = msg_send![app_menu, insertItem: &*notes, atIndex: index];
                 }
                 if !has_settings {
                     let (key, mask) = shortcuts.menu_key_equivalent(MenuCommand::Settings);
@@ -1094,10 +1108,9 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
         // 6. 「帮助」菜单。
         let help_title = tr("帮助", "Help");
         if let Some(menu) = new_menu(help_title) {
-            add_cmd_item(&menu, tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, "", 0, delegate);
-            add_cmd_item(&menu, tr("更新日志", "Release Notes"), MenuCommand::ReleaseNotes, "", 0, delegate);
+            add_cmd_item(&menu, tr("快捷键", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, "", 0, delegate);
+            add_cmd_item(&menu, tr("命令行手册", "Command Line Manual"), MenuCommand::CliManual, "", 0, delegate);
             add_cmd_item(&menu, tr("项目主页", "Project Homepage"), MenuCommand::OpenGitHub, "", 0, delegate);
-            add_cmd_item(&menu, tr("关于 Tinc", "About Tinc"), MenuCommand::About, "", 0, delegate);
             append_submenu(main_menu, help_title, &menu);
             let () = msg_send![app, setHelpMenu: &*menu];
         }
@@ -1112,11 +1125,12 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
     }
 }
 
-unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) -> (bool, bool) {
+unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) -> (bool, bool, bool) {
     use crate::i18n::tr;
 
     let mut has_settings = false;
     let mut has_check_updates = false;
+    let mut has_release_notes = false;
     // SAFETY: 在主线程遍历 `winit` 默认生成的应用菜单并替换标题，同时将标准「关于」改绑为打开设置关于页。
     unsafe {
         let services: *mut AnyObject = msg_send![app, servicesMenu];
@@ -1138,6 +1152,10 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &An
                     Some(MenuCommand::CheckForUpdates) => {
                         has_check_updates = true;
                         Some(tr("检查更新…", "Check for Updates…"))
+                    }
+                    Some(MenuCommand::ReleaseNotes) => {
+                        has_release_notes = true;
+                        Some(tr("更新日志", "Release Notes"))
                     }
                     Some(MenuCommand::Settings) => {
                         has_settings = true;
@@ -1165,7 +1183,7 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &An
             }
         }
     }
-    (has_settings, has_check_updates)
+    (has_settings, has_check_updates, has_release_notes)
 }
 
 unsafe fn append_submenu(main_menu: &AnyObject, title: &str, submenu: &AnyObject) {

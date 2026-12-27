@@ -167,7 +167,6 @@ fn pop_deferred_tab_for_pane_pops_matching_tab_on_demand_and_preserves_fifo_orde
             output_saved: None,
             daemon_session: None,
             daemon_socket: None,
-            is_active_pane: false,
         }],
     });
     queue.push_back(DeferredTabSpawn {
@@ -182,7 +181,6 @@ fn pop_deferred_tab_for_pane_pops_matching_tab_on_demand_and_preserves_fifo_orde
             output_saved: None,
             daemon_session: None,
             daemon_socket: None,
-            is_active_pane: false,
         }],
     });
     queue.push_back(DeferredTabSpawn {

@@ -78,6 +78,11 @@ impl TincShell {
                     ));
                 }
             }
+            MenuCommand::CliManual => {
+                if let Some(app) = self.target_window_mut() {
+                    app.open_cli_manual();
+                }
+            }
             MenuCommand::MoveTabToNewWindow(idx) => {
                 self.move_tab_to_new_window(event_loop, idx);
             }

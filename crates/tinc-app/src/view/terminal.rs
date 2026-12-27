@@ -720,7 +720,7 @@ fn draw_pane(
         draw_sticky(app, frame, tab, &colors, block, card, is_active_pane);
     }
 
-    // 窗格顶部 2px OSC 7501 状态/进度条（分屏多 Agent 并行时直观识别状态）。
+    // 窗格底部 2px OSC 7501 状态/进度条（分屏多 Agent 并行时直观识别状态）。
     if let Some(status) = &tab.status {
         let bar = match (status.state, status.progress) {
             (StatusState::Blocked, _) => Some((card.w, p.warning)),
@@ -731,7 +731,7 @@ fn draw_pane(
         if let Some((w, color)) = bar
             && w > 0.5
         {
-            frame.rect_clipped(Rect::new(card.x, card.y, w, 2.0), 0.0, color, card);
+            frame.rect_clipped(Rect::new(card.x, card.bottom() - 2.0, w, 2.0), 0.0, color, card);
         }
     }
 

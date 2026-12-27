@@ -11,6 +11,8 @@ pub enum MenuCommand {
     About,
     /// 查看当前版本或新版本的更新日志。
     ReleaseNotes,
+    /// 查看 Tinc 命令行接口参考手册。
+    CliManual,
     /// 在默认浏览器中打开项目主页。
     OpenGitHub,
     /// 检查是否有新版本。
@@ -240,6 +242,7 @@ impl MenuCommand {
             Self::CheckForUpdates => 45,
             Self::OpenGitHub => 46,
             Self::ReleaseNotes => 55,
+            Self::CliManual => 62,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -492,6 +495,7 @@ impl MenuCommand {
             53 => Self::DefaultAgentAuto,
             54 => Self::ConnectHcNew,
             55 => Self::ReleaseNotes,
+            62 => Self::CliManual,
             56 => Self::ToggleFullScreen,
             57 => Self::MinimizeWindow,
             58 => Self::ToggleMaximizeWindow,
@@ -611,6 +615,8 @@ mod tests {
             MenuCommand::MoveTabToNewWindow(7),
             MenuCommand::MoveTabToWindow(1),
             MenuCommand::MoveTabToWindow(42),
+            MenuCommand::ReleaseNotes,
+            MenuCommand::CliManual,
             MenuCommand::ConnectDockerContainer(0),
             MenuCommand::ConnectDockerContainer(12),
             MenuCommand::ConnectHcNew,

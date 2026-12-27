@@ -155,10 +155,10 @@ impl TincApp {
         {
             CursorIcon::Default
         } else if let Some(confirm) = &self.window_host.confirm {
-            if confirm.hover.is_some() {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
+            match confirm.hover {
+                Some(ConfirmHit::Search) => CursorIcon::Text,
+                Some(_) => CursorIcon::Pointer,
+                None => CursorIcon::Default,
             }
         } else if self.settings.open {
             settings_cursor_icon(self.settings.hover)
@@ -250,6 +250,7 @@ impl TincApp {
                 }
             });
             if sb_changed || btn_changed {
+                self.refresh_tooltip_target();
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -849,6 +850,12 @@ impl TincApp {
                     match pressed {
                         Some(ConfirmHit::Confirm) => self.accept_confirm(),
                         Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
+                        Some(ConfirmHit::Search) => {
+                            if let Some(confirm) = self.window_host.confirm.as_mut() {
+                                confirm.focused = ConfirmHit::Search;
+                            }
+                            self.request_redraw();
+                        }
                         None => {}
                     }
                 }

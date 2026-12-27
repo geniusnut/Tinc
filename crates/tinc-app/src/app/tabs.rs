@@ -20,7 +20,6 @@ pub(crate) struct DeferredPaneSpawn {
     pub output_saved: Option<String>,
     pub daemon_session: Option<String>,
     pub daemon_socket: Option<String>,
-    pub is_active_pane: bool,
 }
 
 /// 待错峰或按需拉起的单个后台标签页。
