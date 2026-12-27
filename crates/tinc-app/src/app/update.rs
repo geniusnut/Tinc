@@ -1585,7 +1585,7 @@ fn download_and_install_update(
 
     #[cfg(target_os = "linux")]
     {
-        return match linux::install_verified_package(&spec.linux_mode, &dmg_path, &dir) {
+        match linux::install_verified_package(&spec.linux_mode, &dmg_path, &dir) {
             linux::LinuxInstallOutcome::InstalledAndReady { exe_path } => {
                 UpdateDownloadResult::InstalledAndReady {
                     version: clean_ver,
@@ -1603,7 +1603,7 @@ fn download_and_install_update(
                 release_url: release_url.to_owned(),
             },
             linux::LinuxInstallOutcome::Failed(reason) => fail(reason),
-        };
+        }
     }
 
     #[cfg(target_os = "macos")]

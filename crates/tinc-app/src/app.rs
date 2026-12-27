@@ -168,11 +168,18 @@ pub use ui_state::ThemeState;
 /// 供零拷贝挂载的 `winc-app` 子模块（如 `app/terminal/cursor.rs`）和 `crate::view` 统一引用的别名。
 pub(crate) type App = TincApp;
 
-/// 供零拷贝挂载的 `winc-app/src/macos/text_input.rs` 派发原生文字事件的最小事件类型。
-#[cfg(target_os = "macos")]
+/// 供零拷贝挂载的 `winc-app` 平台模块（macOS `text_input.rs` / Linux `x11/xim.rs`）派发事件的最小事件类型。
+#[cfg(unix)]
 pub(crate) enum UserEvent {
     /// 字符面板或输入法在按键外直接插入的文字。
+    #[cfg(target_os = "macos")]
     NativeText(String),
+    /// 上游 `text_input` `- quickLookWithEvent:` 触发的查词事件（Tinc 暂不拦截）。
+    #[cfg(target_os = "macos")]
+    LookUp,
+    /// Linux X11 XIM 输入法连接有新消息到达（唤醒事件循环收取）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    InputMethod,
 }
 
 /// 系统交由 Tinc 打开的外部目标（本地文件/目录或 `ssh://` 链接）。
@@ -435,6 +442,8 @@ pub(crate) enum Drag {
         grab_offset: f32,
         /// 是否已越过拖动阈值进入拖动状态。
         active: bool,
+        /// 双击标签时延迟到鼠标松开再进入重命名，避免拖放时误触发。
+        rename_on_release: bool,
     },
     /// 拖动左侧 Agent 总览边栏右边缘调整宽度（参考 Winc `Drag::Panel`）。
     AgentSidebar {
@@ -546,6 +555,8 @@ pub(crate) struct TermFind {
     pub invalid: bool,
     pub matches: Vec<(Point, Point)>,
     pub current: Option<usize>,
+    /// 打开查找条时选区的起点：优先跳到从这里开始的匹配，用户改词或翻历史后清除。
+    pub near: Option<Point>,
     pub matcher: Option<TextSearch>,
     pub scan: Option<u64>,
     pub immutable_end: u64,
@@ -1083,6 +1094,8 @@ impl TincApp {
         }
         self.reset_blink();
         if focused {
+            // 仅聚焦窗口更新 IME 候选窗位置：重获焦点时强制下一帧重新同步。
+            self.ime.last_cursor = None;
             self.tabs_state.agent_panel.inline_agent.last_window_focus_at = Some(Instant::now());
             if let Some(pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
                 self.mark_pane_seen(pane_id);

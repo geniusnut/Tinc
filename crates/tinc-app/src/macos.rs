@@ -717,9 +717,10 @@ pub fn hook_text_input(
 ) -> Option<std::rc::Rc<InputContext>> {
     let ctx = text_input::hook_text_input(
         window,
-        Some(crate::winc::WindowProxy::new(
-            move |crate::app::UserEvent::NativeText(text)| on_text(text),
-        )),
+        Some(crate::winc::WindowProxy::new(move |event| match event {
+            crate::app::UserEvent::NativeText(text) => on_text(text),
+            crate::app::UserEvent::LookUp => {}
+        })),
     )?;
     ctx.update(Some((&ropey::Rope::new(), winc_core::Selection::point(0))));
     Some(ctx)

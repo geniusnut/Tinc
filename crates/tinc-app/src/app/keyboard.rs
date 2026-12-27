@@ -1103,7 +1103,13 @@ impl TincApp {
                 let changed = self
                     .tabs_state.search_state.find
                     .as_mut()
-                    .is_some_and(|find| find.field.recall(back));
+                    .is_some_and(|find| {
+                        let ok = find.field.recall(back);
+                        if ok {
+                            find.near = None;
+                        }
+                        ok
+                    });
                 if changed {
                     self.recompute_find();
                 }
@@ -1118,6 +1124,9 @@ impl TincApp {
                     let clip = self.window_host.clipboard.as_mut();
                     handle_field_key(&mut find.field, event, self.pointer.input_state.modifiers, cmd, clip);
                     changed = find.field.text() != before;
+                    if changed {
+                        find.near = None;
+                    }
                 }
                 if changed {
                     self.recompute_find();

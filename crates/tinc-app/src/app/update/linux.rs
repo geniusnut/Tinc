@@ -393,10 +393,9 @@ pub(super) fn install_from_stage_dir(stage_dir: &Path, bin_dir: &Path) -> Result
         let dst_icon = data_home.join("icons/hicolor/scalable/apps/tinc.svg");
         if dst_icon.is_file()
             && let Ok(tmp) = stage_temp_file(&src_icon, &dst_icon, 0o644)
+            && fs::rename(&tmp, &dst_icon).is_err()
         {
-            if fs::rename(&tmp, &dst_icon).is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
+            let _ = fs::remove_file(&tmp);
         }
     }
     Ok(())

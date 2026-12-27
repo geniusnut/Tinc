@@ -113,6 +113,7 @@ pub mod image {
 
             // SAFETY: 所有成员均为只读 C 函数指针，初始化后永不修改也不卸载 `.so`。
             unsafe impl Send for GdkPixbufApi {}
+            // SAFETY: 同上，成员均为只读 C 函数指针，可跨线程并发只读共享。
             unsafe impl Sync for GdkPixbufApi {}
 
             static API: OnceLock<Option<GdkPixbufApi>> = OnceLock::new();
@@ -190,7 +191,7 @@ pub mod image {
                     return "unknown error".to_owned();
                 }
                 // SAFETY: `err` 是 GLib 分配的 `GError`，读取后立即通过 `g_error_free` 释放。
-                let msg = unsafe {
+                unsafe {
                     let msg_ptr = (*err).message;
                     let text = if msg_ptr.is_null() {
                         "unknown error".to_owned()
@@ -199,8 +200,7 @@ pub mod image {
                     };
                     (api.error_free)(err);
                     text
-                };
-                msg
+                }
             }
 
             pub(super) fn decode_bytes(bytes: &[u8]) -> Result<Pixels, String> {
@@ -354,11 +354,11 @@ pub mod image {
                     if channels == 4 && has_alpha {
                         rgba.extend_from_slice(row);
                     } else if channels == 4 {
-                        for px in row.chunks_exact(4) {
+                        for px in row.as_chunks::<4>().0 {
                             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
                         }
                     } else {
-                        for px in row.chunks_exact(3) {
+                        for px in row.as_chunks::<3>().0 {
                             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
                         }
                     }

@@ -270,12 +270,17 @@ pub(super) fn spawn_unix_pty(
 ) -> Result<(OwnedFd, libc::pid_t, String), String> {
     let mut master_fd: RawFd = -1;
     let mut slave_fd: RawFd = -1;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut ws = libc::winsize {
         ws_row: size.rows.max(1),
         ws_col: size.cols.max(1),
         ws_xpixel: size.width,
         ws_ypixel: size.height,
     };
+    #[cfg(target_os = "macos")]
+    let ws_ptr = &mut ws;
+    #[cfg(not(target_os = "macos"))]
+    let ws_ptr = &ws;
     // SAFETY: `openpty` 写入有效栈变量 `master_fd`/`slave_fd`，`ws` 为有效 `winsize`。
     if unsafe {
         libc::openpty(
@@ -283,7 +288,7 @@ pub(super) fn spawn_unix_pty(
             &mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws,
+            ws_ptr,
         )
     } != 0
     {

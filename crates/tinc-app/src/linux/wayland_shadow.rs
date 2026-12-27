@@ -155,6 +155,7 @@ fn shadow_alpha(px: f32, py: f32, width: f32, height: f32, radius: f32, dark: bo
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn write_shadow_range(
     row: &mut [u8],
     cols: std::ops::Range<usize>,
@@ -307,10 +308,10 @@ impl ShadowStrip {
         }
         self.surface.attach(None, 0, 0);
         self.surface.commit();
-        if let Some(prev) = self.active.take() {
-            if prev.busy.load(Ordering::Acquire) {
-                self.retired.push(prev);
-            }
+        if let Some(prev) = self.active.take()
+            && prev.busy.load(Ordering::Acquire)
+        {
+            self.retired.push(prev);
         }
         self.visible = false;
     }

@@ -495,6 +495,23 @@ impl TincApp {
         let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
+        // 在终端空闲且无冲突（无修饰、非 IME 组字、非 alt-screen、无运行中任务、非 Agent）时，
+        // 允许按 `Esc` 直接关闭已打开的查找条（不区分本地 / 远程 / 容器 / Root）。
+        let no_mods = !m.control_key() && !m.alt_key() && !m.super_key() && !m.shift_key();
+        if no_mods
+            && event.logical_key == Key::Named(NamedKey::Escape)
+            && self.focus == Focus::Terminal
+            && self.tabs_state.search_state.find.is_some()
+            && self.ime.preedit.is_empty()
+            && !tab.modes.has(Modes::ALT_SCREEN)
+            && ipc_ops::pane_effective_busy(tab).is_none()
+            && !self
+                .pane_agent_snapshot(tab.id)
+                .is_some_and(|s| s.agent_name.is_some())
+        {
+            self.close_find();
+            return;
+        }
         // 终端行首 `?` / `？` 触发行内无交互 Agent 快捷指令（不向 PTY 发送 `?`）。
         if !m.control_key()
             && !m.alt_key()

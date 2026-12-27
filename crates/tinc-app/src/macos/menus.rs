@@ -451,6 +451,17 @@ unsafe fn apply_menu_shortcuts(menu: &AnyObject, shortcuts: &ShortcutMap) {
 }
 
 
+/// 返回高 `height` 的菜单左上角的纵坐标（屏幕坐标，纵轴向上）。
+///
+/// 下方放不下时改为向上展开；上下均放不下时从 `visible` 顶端展开（对齐上游 Winc `menu_top`）。
+fn menu_top(y: f64, height: f64, visible: CGRect) -> f64 {
+    const MARGIN: f64 = 8.0;
+    if y - height >= visible.origin.y + MARGIN {
+        return y;
+    }
+    (y + height).min(visible.origin.y + visible.size.height - MARGIN)
+}
+
 /// 在下一轮主运行循环默认模式中于窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 菜单
 /// （统一支持副标题、勾选状态与子菜单）。
 ///
@@ -501,8 +512,8 @@ pub fn popup_menu(
         };
         let block = RcBlock::new(move || {
             // SAFETY: 已退出 `winit` 事件回调，在主运行循环默认模式下执行；先确认视图仍挂载于窗口，
-            // 再将翻转视图坐标换算为屏幕坐标并以 `inView: nil` 弹出（对齐上游 Winc #2080，
-            // 避免屏幕底部弹出时触发 AppKit 翻转定位错误导致菜单跳顶、高度塌陷与无法滚动）。
+            // 再将翻转视图坐标换算为屏幕坐标并以 `inView: nil` 弹出；下方放不下时向上展开（对齐上游 Winc `menu_top`），
+            // 避免屏幕底部弹出时触发 AppKit 翻转定位错误导致菜单跳顶、高度塌陷与无法滚动。
             let ns_win: *mut AnyObject = msg_send![&*view, window];
             if !ns_win.is_null() {
                 let window_point: CGPoint = msg_send![
@@ -510,10 +521,22 @@ pub fn popup_menu(
                     convertPoint: point,
                     toView: std::ptr::null::<AnyObject>()
                 ];
-                let screen_point: CGPoint = msg_send![
+                let mut screen_point: CGPoint = msg_send![
                     ns_win,
                     convertPointToScreen: window_point
                 ];
+                let screen: *mut AnyObject = msg_send![ns_win, screen];
+                if let Some(screen) = screen.as_ref() {
+                    let frame: CGRect = msg_send![screen, frame];
+                    let visible: CGRect = msg_send![screen, visibleFrame];
+                    // 窗口跨屏时该点可能不在当前 `screen` 上，此时位置由系统决定。
+                    if (frame.origin.y..=frame.origin.y + frame.size.height)
+                        .contains(&screen_point.y)
+                    {
+                        let size: CGSize = msg_send![&*menu, size];
+                        screen_point.y = menu_top(screen_point.y, size.height, visible);
+                    }
+                }
                 // `inView: nil` 不继承窗口外观：弹出期间临时同步 `NSApp` 外观为窗口外观，关闭后还原。
                 let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
                 let prev_app = (!ns_app.is_null())

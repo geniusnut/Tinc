@@ -30,6 +30,7 @@ impl TincApp {
                 invalid: false,
                 matches: Vec::new(),
                 current: None,
+                near: None,
                 matcher: None,
                 scan: None,
                 immutable_end: history.1,
@@ -100,7 +101,7 @@ impl TincApp {
     }
 
     /// 以指定关键字打开或更新查找条并立即刷新匹配结果。
-    fn apply_find_query(&mut self, query: &str, select_all: bool) {
+    fn apply_find_query(&mut self, query: &str, select_all: bool, near: Option<Point>) {
         if self.tabs_state.search_state.find.is_none() {
             self.open_find();
         }
@@ -112,6 +113,7 @@ impl TincApp {
                 find.field.set_caret(query.len(), false);
             }
             find.field.remember();
+            find.near = near;
         }
         self.record_search_history(query);
         self.ime.field_preedit.clear();
@@ -126,6 +128,7 @@ impl TincApp {
         let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
+        let near = tab.selection_range().map(|(from, _)| from);
         let Ok(Some(selected)) = self.selected_text_for(tab, false) else {
             return;
         };
@@ -133,7 +136,7 @@ impl TincApp {
         if query.is_empty() {
             return;
         }
-        self.apply_find_query(query, true);
+        self.apply_find_query(query, true, near);
     }
 
     /// 从搜索历史下拉菜单选择第 `index` 条历史词并立即执行查找。
@@ -141,7 +144,7 @@ impl TincApp {
         let Some(query) = self.tabs_state.search_state.shared_history.search_history.get(index).cloned() else {
             return;
         };
-        self.apply_find_query(&query, false);
+        self.apply_find_query(&query, false, None);
     }
 
     /// 清空全部终端搜索历史并同步到所有窗口与 `state.json`。
@@ -390,7 +393,11 @@ impl TincApp {
         }
         let should_reveal = find.current.is_none() && !find.matches.is_empty();
         if should_reveal {
-            find.current = Some(find.matches.len() - 1);
+            let near_pos = find.near.and_then(|near| {
+                let at = find.matches.partition_point(|m| m.0 < near);
+                (find.matches.get(at)?.0 == near).then_some(at)
+            });
+            find.current = near_pos.or(Some(find.matches.len() - 1));
         }
         let changed = find.matches.len() != prev_len || should_reveal;
         if should_reveal {

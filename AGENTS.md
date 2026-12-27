@@ -29,7 +29,7 @@
 
 ## 2. 上游 Winc 零侵入红线
 
-主仓（`main`）通过只读 Git Submodule 将上游 `DEEIX-AI/Winc`（`dev`）挂载于 `vendor/winc/`，必须始终保持 **`vendor/winc/` 零修改**，随时可干净执行 `git submodule update --remote vendor/winc`：
+主仓（`main`）通过只读 Git Submodule 将上游 `DEEIX-AI/Winc`（`main`）挂载于 `vendor/winc/`，必须始终保持 **`vendor/winc/` 零修改**，随时可干净执行 `git submodule update --remote vendor/winc`：
 
 1. **允许修改的目录**：`crates/tinc/`、`crates/tinc-app/`、`crates/tinc-pty/`、`crates/acp-tty/`、`shims/winc-*`、`xtask/`、`.github/workflows/` 及根目录文档/配置。
 2. **严禁修改 `vendor/winc/`**：不得改动子模块内任何文件。

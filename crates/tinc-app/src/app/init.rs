@@ -36,7 +36,7 @@ impl TincApp {
         let system_dark = crate::macos::system_is_dark();
         #[cfg(not(target_os = "macos"))]
         let system_dark = crate::linux_chrome::current_system_theme()
-            .map_or(true, |t| t == winit::window::Theme::Dark);
+            .is_none_or(|t| t == winit::window::Theme::Dark);
         let dark = match config.theme.unwrap_or(ThemeChoice::Auto) {
             ThemeChoice::Dark => true,
             ThemeChoice::Light => false,

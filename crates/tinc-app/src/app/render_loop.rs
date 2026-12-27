@@ -95,14 +95,14 @@ impl TincApp {
 
     /// 是否启用界面动画（同时尊重应用配置与 macOS 系统「减弱动态效果」）。
     pub(crate) fn animations_enabled(&self) -> bool {
-        if self.config.ui_animations == Some(false) {
-            return false;
-        }
         #[cfg(target_os = "macos")]
-        if crate::macos::reduce_motion() {
-            return false;
+        {
+            self.config.ui_animations != Some(false) && !crate::macos::reduce_motion()
         }
-        true
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.config.ui_animations != Some(false)
+        }
     }
 
     /// 是否存在可用的硬件 `VSync` 显示链接（采用懒初始化：首次启动动画或高刷合并时再创建）。
@@ -494,7 +494,9 @@ impl TincApp {
                     rect.h.max(1.0) * zoom,
                 )
             });
-            crate::x11::xim::sync(window, ime_allowed, area, switched)
+            let wake = Arc::clone(&self.window_host.wake);
+            let xim_proxy = crate::winc::WindowProxy::new(move |_| wake());
+            crate::x11::xim::sync(window, Some(&xim_proxy), ime_allowed, area, switched)
         } else {
             false
         };
@@ -516,7 +518,10 @@ impl TincApp {
                     window.set_ime_allowed(ime_allowed);
                 }
             }
-            if ime_allowed && self.ime.cursor != self.ime.last_cursor {
+            if self.window_host.flags.focused
+                && ime_allowed
+                && self.ime.cursor != self.ime.last_cursor
+            {
                 self.ime.last_cursor = self.ime.cursor;
                 if let (Some(window), Some(rect)) = (&self.window_host.window, self.ime.cursor) {
                     let zoom = f64::from(self.ui_zoom_factor());

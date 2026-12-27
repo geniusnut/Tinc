@@ -322,9 +322,11 @@ impl TincApp {
                 origin_x,
                 grab_offset,
                 mut active,
+                mut rename_on_release,
             } => {
                 if !active && (x - origin_x).abs() >= 6.0 {
                     active = true;
+                    rename_on_release = false;
                     self.dismiss_tooltip();
                     self.update_cursor_icon();
                 }
@@ -362,6 +364,7 @@ impl TincApp {
                     origin_x,
                     grab_offset,
                     active,
+                    rename_on_release,
                 };
                 if active {
                     self.request_redraw();

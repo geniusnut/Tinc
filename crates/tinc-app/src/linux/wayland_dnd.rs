@@ -259,9 +259,7 @@ pub(crate) fn read_fd_with_timeout<R: Read>(
     let mut chunk = [0u8; 16 * 1024];
 
     loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return None;
-        };
+        let remaining = deadline.checked_duration_since(Instant::now())?;
         let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
         let mut pfd = libc::pollfd {
             fd,

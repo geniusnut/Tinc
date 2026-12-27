@@ -324,6 +324,14 @@ impl TincApp {
                     self.report_mouse(btn, MouseAction::Release, cell);
                 }
             }
+            Drag::Tab {
+                index,
+                active: false,
+                rename_on_release: true,
+                ..
+            } => {
+                self.start_rename(index);
+            }
             Drag::Tab { active: true, .. } | Drag::AgentSidebar { .. } => {
                 self.request_redraw();
             }
@@ -474,18 +482,18 @@ impl TincApp {
                             self.click_field(x, y, count);
                         } else {
                             self.activate_tab(i);
-                            if count == 2 {
-                                self.start_rename(i);
-                            } else if self.tabs_state.tabs.len() > 1 {
+                            if count == 2 || self.tabs_state.tabs.len() > 1 {
                                 let grab_offset = self
                                     .tabs_state.header_state.tab_rects
                                     .get(i)
                                     .map_or(0.0, |r| (x - r.x).clamp(0.0, r.w));
+                                // 双击重命名延迟到鼠标松开触发，避免拖放标签时误进入重命名。
                                 self.pointer.drag = Drag::Tab {
                                     index: i,
                                     origin_x: x,
                                     grab_offset,
                                     active: false,
+                                    rename_on_release: count == 2,
                                 };
                             }
                         }

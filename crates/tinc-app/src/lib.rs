@@ -67,17 +67,20 @@ pub(crate) mod plugin_page {
     }
 }
 
-/// 供零拷贝挂载的 `winc-app/src/macos/text_input.rs` 引用的最小事件代理适配层。
-#[cfg(target_os = "macos")]
+/// 供零拷贝挂载的 `winc-app` 平台模块（macOS `text_input.rs` / Linux `x11/xim.rs`）引用的最小事件代理适配层。
+#[cfg(unix)]
 pub(crate) mod winc {
+    use std::sync::Arc;
+
     use crate::app::UserEvent;
 
-    /// 供 `text_input` 派发 `UserEvent::NativeText` 的轻量事件代理。
-    pub(crate) struct WindowProxy(Box<dyn Fn(UserEvent) + Send + Sync>);
+    /// 供 `text_input` / `xim` 派发事件的轻量可克隆事件代理。
+    #[derive(Clone)]
+    pub(crate) struct WindowProxy(Arc<dyn Fn(UserEvent) + Send + Sync>);
 
     impl WindowProxy {
         pub(crate) fn new(f: impl Fn(UserEvent) + Send + Sync + 'static) -> Self {
-            Self(Box::new(f))
+            Self(Arc::new(f))
         }
 
         pub(crate) fn send_event(&self, event: UserEvent) -> Result<(), ()> {

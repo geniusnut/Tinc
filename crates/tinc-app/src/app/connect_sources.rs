@@ -207,6 +207,7 @@ fn find_cli_binary(name: &str) -> Option<PathBuf> {
             ".docker/bin",
             ".orbstack/bin",
             ".rd/bin",
+            ".kiri/bin",
         ] {
             let p = home_path.join(rel);
             if !dirs.contains(&p) {
