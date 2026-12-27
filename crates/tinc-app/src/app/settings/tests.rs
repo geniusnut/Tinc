@@ -529,7 +529,7 @@ fn from_config_json_str_parses_tinc_section_and_legacy_keep_alive() {
 }
 
 #[test]
-fn settings_cursor_icon_keeps_default_on_row_and_text_on_inputs() {
+fn settings_cursor_icon_keeps_default_on_controls_and_text_on_inputs() {
     use crate::app::mouse::settings_cursor_icon;
     use winit::window::CursorIcon;
 
@@ -551,7 +551,15 @@ fn settings_cursor_icon_keeps_default_on_row_and_text_on_inputs() {
     );
     assert_eq!(
         settings_cursor_icon(Some(super::Hit::Close)),
-        CursorIcon::Pointer
+        CursorIcon::Default
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::UserGuide)),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::Page(Page::Agent))),
+        CursorIcon::Default
     );
 }
 

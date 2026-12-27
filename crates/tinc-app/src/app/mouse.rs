@@ -6,7 +6,7 @@ mod mouse_settings;
 mod scrollbar;
 mod tooltip;
 
-/// 根据设置页当前悬停命中项选择鼠标指针（只读行/卡片/遮罩保持默认箭头，文本输入框显示工字光标）。
+/// 根据设置页当前悬停命中项选择鼠标指针（文本输入框显示工字光标，其余控件保持默认箭头）。
 pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
     match hover {
         Some(
@@ -14,10 +14,7 @@ pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
             | settings::Hit::AgentExtraArgsInput
             | settings::Hit::CustomAgentRenameInput,
         ) => CursorIcon::Text,
-        Some(settings::Hit::Card | settings::Hit::Backdrop | settings::Hit::Row(_)) | None => {
-            CursorIcon::Default
-        }
-        Some(_) => CursorIcon::Pointer,
+        _ => CursorIcon::Default,
     }
 }
 
@@ -133,79 +130,75 @@ impl TincApp {
     }
 
     pub(super) fn update_cursor_icon(&self) {
-        let Some(window) = &self.window_host.window else {
-            return;
-        };
-        if self.window_host.popup_menu.is_some() {
-            window.set_cursor(CursorIcon::Default);
-            return;
+        if let Some(window) = &self.window_host.window {
+            window.set_cursor(self.resolve_cursor_icon());
         }
+    }
+
+    fn resolve_cursor_icon(&self) -> CursorIcon {
+        if self.window_host.popup_menu.is_some() {
+            return CursorIcon::Default;
+        }
+        let (mx, my) = self.pointer.input_state.mouse;
         #[cfg(not(target_os = "macos"))]
         if self.pointer.drag == Drag::None
-            && let Some(dir) = self.resize_edge_at(
-                self.pointer.input_state.mouse.0,
-                self.pointer.input_state.mouse.1,
-            )
+            && let Some(dir) = self.resize_edge_at(mx, my)
         {
-            window.set_cursor(crate::linux_chrome::resize_cursor(dir));
-            return;
+            return crate::linux_chrome::resize_cursor(dir);
         }
-        let icon = if matches!(self.pointer.drag, Drag::Scrollbar { .. })
+        if matches!(self.pointer.drag, Drag::Scrollbar { .. })
             || self.runtime_caches.render_cache.scrollbars.hovered.is_some()
         {
-            CursorIcon::Default
-        } else if let Some(confirm) = &self.window_host.confirm {
-            match confirm.hover {
-                Some(ConfirmHit::Search) => CursorIcon::Text,
-                Some(_) => CursorIcon::Pointer,
-                None => CursorIcon::Default,
-            }
-        } else if self.settings.open {
-            settings_cursor_icon(self.settings.hover)
-        } else if matches!(self.pointer.drag, Drag::AgentSidebar { .. }) {
-            CursorIcon::ColResize
-        } else if matches!(self.pointer.drag, Drag::Tab { active: true, .. }) {
-            CursorIcon::Grabbing
-        } else if let Some(hit) = self.tabs_state.agent_panel.hover {
-            match hit {
-                agent_panel::AgentPanelHit::Resize => CursorIcon::ColResize,
-                agent_panel::AgentPanelHit::Sidebar | agent_panel::AgentPanelHit::Popover(_) => {
-                    CursorIcon::Default
-                }
-                _ => CursorIcon::Pointer,
-            }
-        } else if let Some(idx) = self.active_split() {
-            match self.split_divider_axis(idx) {
+            return CursorIcon::Default;
+        }
+        if let Some(confirm) = &self.window_host.confirm {
+            return if confirm.hover == Some(ConfirmHit::Search) {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            };
+        }
+        if self.settings.open {
+            return settings_cursor_icon(self.settings.hover);
+        }
+        match self.pointer.drag {
+            Drag::AgentSidebar { .. } => return CursorIcon::ColResize,
+            Drag::Tab { active: true, .. } => return CursorIcon::Grabbing,
+            Drag::Field => return CursorIcon::Text,
+            _ => {}
+        }
+        if let Some(hit) = self.tabs_state.agent_panel.hover {
+            return if hit == agent_panel::AgentPanelHit::Resize {
+                CursorIcon::ColResize
+            } else {
+                CursorIcon::Default
+            };
+        }
+        if let Some(idx) = self.active_split() {
+            return match self.split_divider_axis(idx) {
                 Some(SplitAxis::Vertical) => CursorIcon::RowResize,
                 _ => CursorIcon::ColResize,
-            }
-        } else if self.pointer.drag == Drag::Field {
-            CursorIcon::Text
-        } else if matches!(
-            self.tabs_state.header_state.hover_state.hover,
-            Some(HeaderHit::Toast | HeaderHit::PaletteCard | HeaderHit::PaletteBackdrop)
-        ) {
-            CursorIcon::Default
-        } else if matches!(
-            self.tabs_state.header_state.hover_state.hover,
+            };
+        }
+        let hs = &self.tabs_state.header_state.hover_state;
+        if hs.hover_link.is_some() {
+            return CursorIcon::Pointer;
+        }
+        let in_field = matches!(
+            hs.hover,
             Some(HeaderHit::FindBar | HeaderHit::PaletteField | HeaderHit::InlineAgentField)
-        )
-            || matches!(self.tabs_state.header_state.hover_state.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
-        {
-            CursorIcon::Text
-        } else if self.tabs_state.agent_panel.session_history.hover.is_some()
-            || self.tabs_state.header_state.hover_state.hover.is_some()
-            || self.tabs_state.header_state.hover_state.hover_band.is_some()
-            || self.tabs_state.header_state.hover_state.hover_sticky
-            || self.tabs_state.header_state.hover_state.hover_link.is_some()
-        {
-            CursorIcon::Pointer
-        } else if self.pointer.input_state.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1) {
+        ) || matches!(hs.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i));
+        let in_terminal = my >= HEADER_HEIGHT
+            && !self.in_agent_sidebar(mx, my)
+            && self.tabs_state.agent_panel.session_history.hover.is_none()
+            && hs.hover.is_none()
+            && hs.hover_band.is_none()
+            && !hs.hover_sticky;
+        if in_field || in_terminal {
             CursorIcon::Text
         } else {
             CursorIcon::Default
-        };
-        window.set_cursor(icon);
+        }
     }
 
     /// 处理鼠标移动。
