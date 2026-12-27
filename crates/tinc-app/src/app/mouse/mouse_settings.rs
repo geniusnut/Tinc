@@ -130,8 +130,8 @@ impl TincApp {
                 self.spawn_settings_probe(true, force);
                 self.request_redraw();
             }
-            settings::HitEffect::RefreshAgents { force } => {
-                self.request_installed_agents_probe(force);
+            settings::HitEffect::RefreshAgents => {
+                self.ensure_installed_agents_probed();
                 self.request_redraw();
             }
             settings::HitEffect::PrefsChanged => {
@@ -172,9 +172,10 @@ impl TincApp {
                     .spawn_prune_pty_daemon(Arc::clone(&self.window_host.wake));
                 self.request_redraw();
             }
-            settings::HitEffect::InstallAgent(kind) => {
+            settings::HitEffect::ToggleAgentSkill => {
+                let install = !self.settings.agent_skill_installed;
                 self.settings
-                    .spawn_install_agent(kind, Arc::clone(&self.window_host.wake));
+                    .spawn_toggle_agent_skill(install, Arc::clone(&self.window_host.wake));
                 self.request_redraw();
             }
             settings::HitEffect::CopyMcpConfig => {

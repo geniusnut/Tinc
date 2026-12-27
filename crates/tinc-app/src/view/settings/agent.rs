@@ -1,7 +1,7 @@
-//! 设置页「Agent」页面：终端 `?` / `？` 快捷指令、上下文与通知、以及本机已安装的 AI Agent 列表。
+//! 设置页「Agent」页面：终端 `?` / `？` 快捷指令、上下文与通知、以及自定义 Agent 列表。
 
 use super::*;
-use crate::agent::{AgentKind, AgentStatus};
+use crate::agent::AgentKind;
 
 /// 「快捷指令」分组底部紧凑命令模板预览行高度（逻辑像素）。
 const PREVIEW_ROW_H: f32 = 34.0;
@@ -9,7 +9,7 @@ const PREVIEW_ROW_H: f32 = 34.0;
 /// 绘制独立「Agent」设置页：
 /// 1. 快捷指令（`?` / `？`）+ 命令模板预览；
 /// 2. 上下文与通知；
-/// 3. 已安装的 Agent（本机检测到的 CLI Agent 列表与一键配置）。
+/// 3. 自定义 Agent（自动发现一键添加的轻量开源/自研 CLI Agent）。
 pub(super) fn draw_agent_page(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -66,109 +66,8 @@ pub(super) fn draw_agent_page(
         context_notify_items,
     );
 
-    // 3. 已安装的 Agent（本机检测到的 CLI Agent 列表，支持刷新与一键配置）。
-    let y = y + SETTINGS_GROUP_GAP;
-    let (refresh_btn, y) = draw_heading_with_action(
-        app,
-        frame,
-        x,
-        y,
-        w,
-        tr("已安装的 Agent", "Installed Agents"),
-        clip,
-    );
-    let refreshing = app.runtime_caches.probes.agents_probe_started_at.is_some();
-    let refresh_hovered = !refreshing && app.settings.hover == Some(Hit::RefreshAgents);
-    draw_button(frame, p, refresh_btn, clip, refresh_hovered, false);
-    let refresh_color = if refresh_hovered { p.text } else { p.text_dim };
-    if refreshing {
-        icons::refresh_turned(
-            frame,
-            center(refresh_btn),
-            icons::spin_turn(),
-            refresh_color,
-            clip,
-        );
-    } else {
-        icons::refresh(frame, center(refresh_btn), refresh_color, clip);
-    }
-    if !refreshing {
-        push_clipped_hit(&mut app.settings.hits, refresh_btn, clip, Hit::RefreshAgents);
-    }
-
-    let installed = std::mem::take(&mut app.settings.installed_agents);
-    let total_rows = installed.len().max(1);
-    let ag = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
-    frame.rect_clipped(ag, RADIUS_CARD, p.group_bg, clip);
-    let mut ry = y;
-    if installed.is_empty() {
-        let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
-        let empty_text = if app.runtime_caches.probes.agents_probe_started_at.is_some() {
-            tr("正在检测 Agent…", "Detecting Agents…")
-        } else {
-            tr("未检测到 Agent", "No Agents detected")
-        };
-        ui_text(
-            frame,
-            app,
-            empty_row.x + SETTINGS_INSET,
-            empty_row,
-            empty_text,
-            p.text_muted,
-            clip,
-        );
-    } else {
-        for (idx, &(kind, status)) in installed.iter().enumerate() {
-            if idx > 0 {
-                draw_separator(frame, p, x, ry, w, clip);
-            }
-            let row = Rect::new(x, ry, w, SETTINGS_ROW);
-            draw_agent_integration_row(app, frame, row, kind, status, clip);
-            ry += SETTINGS_ROW;
-        }
-    }
-    app.settings.installed_agents = installed;
-    let y = ag.bottom() + SETTINGS_GROUP_GAP;
-
-    // 4. 自定义 Agent（自动发现一键添加的轻量开源/自研 CLI Agent，联动新建终端、边栏、`?` 与远端 SSH 探测）。
-    draw_custom_agents_section(app, frame, clip, x, w, y)
-}
-
-/// 绘制分组标题与右侧对齐的图标按钮矩形，返回 `(按钮矩形, 下一行 y)`。
-fn draw_heading_with_action(
-    app: &App,
-    frame: &mut Frame<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    title: &str,
-    clip: Rect,
-) -> (Rect, f32) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let heading_rect = Rect::new(
-        x + SETTINGS_INSET,
-        y,
-        w - SETTINGS_INSET * 2.0,
-        SETTINGS_TITLE,
-    );
-    ui_text_small(
-        frame,
-        app,
-        heading_rect.x,
-        heading_rect,
-        title,
-        p.text_dim,
-        clip,
-    );
-    let btn_size = (SETTINGS_TITLE - 2.0).min(BUTTON);
-    let btn = Rect::new(
-        (heading_rect.right() - btn_size).round(),
-        (heading_rect.y + (heading_rect.h - btn_size) / 2.0).round(),
-        btn_size,
-        btn_size,
-    );
-    (btn, heading_rect.bottom())
+    // 3. 自定义 Agent（自动发现一键添加的轻量开源/自研 CLI Agent，联动新建终端、边栏、`?` 与远端 SSH 探测）。
+    draw_custom_agents_section(app, frame, clip, x, w, y + SETTINGS_GROUP_GAP)
 }
 
 /// 绘制「自定义 Agent」分组卡片（列表 + 图标删除按钮，零逐帧堆分配）。
@@ -484,69 +383,4 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
         },
         clip,
     );
-}
-
-/// 绘制单个 AI Agent 集成行（含「一键配置 / 重新配置」按钮）。
-fn draw_agent_integration_row(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    kind: AgentKind,
-    status: AgentStatus,
-    clip: Rect,
-) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let icon_size = 15.0;
-    let icon_rect = Rect::new(
-        row.x + SETTINGS_INSET,
-        row.y + (row.h - icon_size) / 2.0,
-        icon_size,
-        icon_size,
-    );
-    agent_icons::draw(frame, kind, icon_rect, p.text, clip);
-    let title_end = ui_text(
-        frame,
-        app,
-        row.x + SETTINGS_INSET + 22.0,
-        row,
-        kind.display_name(),
-        p.text,
-        clip,
-    );
-    let (hint, hint_color): (String, Color) = if let Some((k, msg, is_err)) =
-        &app.settings.agent_notice
-        && *k == kind
-    {
-        (msg.clone(), if *is_err { p.error } else { p.accent })
-    } else {
-        (status.summary().to_owned(), p.text_dim)
-    };
-    let installing = app.settings.installing_agents.contains(&kind);
-    let complete = status.is_complete();
-    let install_label = if installing {
-        tr("安装中…", "Installing…")
-    } else if complete {
-        tr("更新 Skill", "Update Skill")
-    } else {
-        tr("安装 Skill", "Install Skill")
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        title_end,
-        ActionRowTail {
-            hint: &hint,
-            hint_color,
-            btn_label: install_label,
-            hit: Hit::InstallAgent(kind),
-            primary: !installing && !complete,
-            clickable: !installing,
-        },
-        clip,
-    );
-    if installing {
-        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
-    }
 }

@@ -40,13 +40,16 @@ pub(super) fn draw_integration_page(
     draw_pty_daemon_status_row(app, frame, r_daemon, clip);
     let y = keep_alive_group.bottom();
 
-    // 3. MCP 分组（内置 MCP Server）。
+    // 3. MCP 与 Skill 分组（内置 MCP Server 与跨工具统一标准 Agent Skill）。
     let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(app, frame, x, y, w, tr("MCP", "MCP"), clip);
-    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW);
+    let y = draw_heading(app, frame, x, y, w, tr("MCP 与 Skill", "MCP & Skill"), clip);
+    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
     frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
     let r_mcp = Rect::new(x, y, w, SETTINGS_ROW);
     draw_mcp_server_row(app, frame, r_mcp, clip);
+    draw_separator(frame, p, x, r_mcp.bottom(), w, clip);
+    let r_skill = Rect::new(x, r_mcp.bottom(), w, SETTINGS_ROW);
+    draw_agent_skill_row(app, frame, r_skill, clip);
     let y = mcp_group.bottom();
 
     // 4. macOS 系统分组（设为默认终端与 `/usr/local/bin/tinc` 命令行入口）。
@@ -426,5 +429,54 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
         },
         clip,
     );
+}
+
+/// 绘制统一标准 Agent Skill 行（`~/.agents/skills/tinc/SKILL.md` 安装/卸载）。
+fn draw_agent_skill_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("Agent Skill", "Agent Skill"),
+        p.text,
+        clip,
+    );
+    let busy = app.settings.agent_skill_busy;
+    let installed = app.settings.agent_skill_installed;
+    let notice = app.settings.agent_skill_notice.take();
+    let (hint, hint_color): (&str, Color) = if let Some((msg, is_err)) = &notice {
+        (msg.as_str(), if *is_err { p.error } else { p.accent })
+    } else {
+        ("~/.agents/skills/tinc/SKILL.md", p.text_dim)
+    };
+    let btn_label = if busy {
+        tr("处理中…", "Working…")
+    } else if installed {
+        tr("卸载", "Uninstall")
+    } else {
+        tr("安装", "Install")
+    };
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint,
+            hint_color,
+            btn_label,
+            hit: Hit::ToggleAgentSkill,
+            primary: !busy && !installed,
+            clickable: !busy,
+        },
+        clip,
+    );
+    app.settings.agent_skill_notice = notice;
+    if busy {
+        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
+    }
 }
 

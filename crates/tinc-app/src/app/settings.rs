@@ -611,10 +611,8 @@ pub(crate) enum Hit {
     /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
     #[cfg(target_os = "macos")]
     ToggleShellCommand,
-    /// 一键安装或更新指定 AI Agent 的 Skill。
-    InstallAgent(crate::agent::AgentKind),
-    /// 重新检测本机已安装的 AI Agent 及其集成状态。
-    RefreshAgents,
+    /// 安装或卸载统一标准位置的 Agent Skill（`~/.agents/skills/tinc/SKILL.md`）。
+    ToggleAgentSkill,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
     CopyMcpConfig,
     /// 复制「Agent」页无交互命令模板预览到剪贴板。
@@ -803,8 +801,8 @@ pub(crate) enum HitEffect {
     ToggleShellCommand,
     /// 点击了「清理后台会话」清理内置保活守护进程中未附加的会话。
     PrunePtyDaemon,
-    /// 点击了「一键配置 / 重新配置」安装指定 AI Agent 集成。
-    InstallAgent(crate::agent::AgentKind),
+    /// 点击了「安装 / 卸载」统一标准 Agent Skill。
+    ToggleAgentSkill,
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
     /// 点击了「Agent」页命令预览行右侧的「复制」按钮。
@@ -819,8 +817,8 @@ pub(crate) enum HitEffect {
     OpenUserGuide,
     /// 需要异步刷新「集成」页的 `herdr-core` 与系统集成状态。
     RefreshIntegration { force: bool },
-    /// 需要通过统一外壳通道异步检测本机已安装 AI Agent（`force = true` 强制重扫）。
-    RefreshAgents { force: bool },
+    /// 需要通过统一外壳通道异步检测本机已安装 AI Agent。
+    RefreshAgents,
     /// 点击某条快捷键的按键帽进入录制态。
     StartShortcutRecord(crate::app::shortcuts::ShortcutAction),
     /// 单项恢复某条快捷键为默认值。
@@ -842,33 +840,21 @@ pub(crate) struct SettingsProbeResult {
     pub default_terminal: bool,
     #[cfg(target_os = "macos")]
     pub shell_command_status: crate::shell_command::InstallStatus,
+    pub agent_skill_installed: bool,
     pub clear_notices: bool,
 }
 
-/// 设置页异步交互动作结果（避免安装 Agent Skill 或切换默认终端阻塞主线程）。
+/// 设置页异步交互动作结果（避免安装/卸载 Agent Skill 或切换默认终端阻塞主线程）。
 pub(crate) enum SettingsActionResult {
-    AgentInstalled {
-        kind: crate::agent::AgentKind,
+    AgentSkillToggled {
+        installed: bool,
         result: Result<(), String>,
-        installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     },
     PtyDaemonPruned {
         result: Result<Option<tinc_pty::client::DaemonProbeInfo>, String>,
     },
     #[cfg(target_os = "macos")]
     DefaultTerminalToggled(bool),
-}
-
-/// 一次 `poll_action()` 消费结果后的 UI 更新摘要。
-///
-/// `changed` 驱动通知/重绘；`agents_updated` 仅在 `AgentInstalled` 成功刷新
-/// `installed_agents` 时为 `true`，调用方据此决定是否标记 Agent 探测完成并广播。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct SettingsActionUpdate {
-    /// 是否有后台设置操作结果被处理（需要刷新提示与重绘）。
-    pub(crate) changed: bool,
-    /// 是否由成功的 Agent 安装刷新了 `installed_agents`。
-    pub(crate) agents_updated: bool,
 }
 
 /// 「关于」页图标首次入场时长（毫秒）。
@@ -948,22 +934,24 @@ pub(crate) struct SettingsUi {
     pub pty_daemon_pruning: bool,
     /// 最近一次清理内置保活后台会话的反馈提示（文案，是否错误）。
     pub pty_daemon_notice: Option<(String, bool)>,
-    /// 本机已检测到的 AI Coding Agent（Claude / Codex / Antigravity / OpenCode）及其本地集成状态。
-    pub installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
-    /// 最近一次点击安装某个 AI Agent 的简短反馈（目标 Agent，文案，是否错误）。
-    pub agent_notice: Option<(crate::agent::AgentKind, String, bool)>,
+    /// 本机已检测到的 AI Coding Agent 列表。
+    pub installed_agents: Vec<crate::agent::AgentKind>,
+    /// 统一标准 Agent Skill（`~/.agents/skills/tinc/SKILL.md`）是否已安装。
+    pub agent_skill_installed: bool,
+    /// 是否正在后台安装或卸载 Agent Skill。
+    pub agent_skill_busy: bool,
+    /// 最近一次安装/卸载 Agent Skill 的简短反馈（文案，是否错误）。
+    pub agent_skill_notice: Option<(String, bool)>,
     /// MCP Server JSON 配置刚被复制的反馈提示。
     pub mcp_copied: bool,
     /// 「Agent」页无交互命令预览刚被复制的反馈提示。
     pub command_preview_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
-    /// 后台设置操作（安装 Agent、切换默认终端）持久化结果发送端（避免并发点击互相覆盖）。
+    /// 后台设置操作（安装/卸载 Skill、切换默认终端）持久化结果发送端（避免并发点击互相覆盖）。
     action_tx: mpsc::Sender<SettingsActionResult>,
     /// 后台设置操作持久化结果接收端。
     action_rx: mpsc::Receiver<SettingsActionResult>,
-    /// 正在执行「一键配置」的 AI Agent 集合（防止重复并发触发）。
-    pub installing_agents: std::collections::HashSet<crate::agent::AgentKind>,
     /// 是否正在后台切换系统默认终端。
     #[cfg(target_os = "macos")]
     pub toggling_default_terminal: bool,
@@ -1007,14 +995,15 @@ impl Default for SettingsUi {
             pty_daemon_pruning: false,
             pty_daemon_notice: None,
             installed_agents: Vec::new(),
-            agent_notice: None,
+            agent_skill_installed: false,
+            agent_skill_busy: false,
+            agent_skill_notice: None,
             mcp_copied: false,
             command_preview_copied: false,
             probe_rx: None,
             update_state: crate::app::update::UpdateUiState::default(),
             action_tx,
             action_rx,
-            installing_agents: std::collections::HashSet::new(),
             #[cfg(target_os = "macos")]
             toggling_default_terminal: false,
             probe_in_flight: false,
@@ -1133,7 +1122,9 @@ impl SettingsUi {
         self.keyboard_hit = None;
         self.mcp_copied = false;
         self.command_preview_copied = false;
-        self.agent_notice = None;
+        if !self.agent_skill_busy {
+            self.agent_skill_notice = None;
+        }
         self.invalidate_backdrop();
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
     }
@@ -1165,6 +1156,7 @@ impl SettingsUi {
                 default_terminal: crate::macos::is_default_terminal(),
                 #[cfg(target_os = "macos")]
                 shell_command_status: crate::shell_command::current_status(),
+                agent_skill_installed: crate::agent::is_skill_installed(),
                 clear_notices,
             };
             let _ = tx.send(result);
@@ -1202,6 +1194,10 @@ impl SettingsUi {
                     self.shell_command_notice = None;
                 }
             }
+            self.agent_skill_installed = res.agent_skill_installed;
+            if res.clear_notices && !self.agent_skill_busy {
+                self.agent_skill_notice = None;
+            }
             self.probe_in_flight = false;
             self.probe_rx = None;
             self.probe_at = Some(Instant::now());
@@ -1214,33 +1210,34 @@ impl SettingsUi {
         false
     }
 
-    /// 在后台线程执行 AI Agent Skill 安装并刷新状态，完成后通过 `wake` 通知主线程。
-    pub(crate) fn spawn_install_agent(
+    /// 在后台线程安装或卸载统一标准 Agent Skill（`~/.agents/skills/tinc/SKILL.md`）。
+    pub(crate) fn spawn_toggle_agent_skill(
         &mut self,
-        kind: crate::agent::AgentKind,
+        install: bool,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
-        if !self.installing_agents.insert(kind) {
+        if self.agent_skill_busy {
             return;
         }
-        let tx = self.action_tx.clone();
-        self.agent_notice = Some((
-            kind,
-            tr("正在安装…", "Installing…").to_owned(),
+        self.agent_skill_busy = true;
+        self.agent_skill_notice = Some((
+            if install {
+                tr("正在安装…", "Installing…").to_owned()
+            } else {
+                tr("正在卸载…", "Uninstalling…").to_owned()
+            },
             false,
         ));
+        let tx = self.action_tx.clone();
         let _ = crate::worker::run_blocking(move || {
-            let result = crate::agent::install_skill(kind).map(|_| ());
-            let installed_agents = if result.is_ok() {
-                crate::agent::detect_installed_agents()
+            let result = if install {
+                crate::agent::install_skill()
             } else {
-                Vec::new()
-            };
-            let _ = tx.send(SettingsActionResult::AgentInstalled {
-                kind,
-                result,
-                installed_agents,
-            });
+                crate::agent::uninstall_skill()
+            }
+            .map(|_| ());
+            let installed = crate::agent::is_skill_installed();
+            let _ = tx.send(SettingsActionResult::AgentSkillToggled { installed, result });
             wake();
         });
     }
@@ -1281,46 +1278,29 @@ impl SettingsUi {
         });
     }
 
-    /// 非阻塞消费后台设置操作结果，返回本次的 UI 更新摘要。
-    pub(crate) fn poll_action(&mut self) -> SettingsActionUpdate {
+    /// 非阻塞消费后台设置操作结果，若有更新返回 `true`。
+    pub(crate) fn poll_action(&mut self) -> bool {
         let mut items = Vec::new();
         while let Ok(item) = self.action_rx.try_recv() {
             items.push(item);
         }
-        let mut update = SettingsActionUpdate {
-            changed: !items.is_empty(),
-            agents_updated: false,
-        };
+        let changed = !items.is_empty();
         for item in items {
             match item {
-                SettingsActionResult::AgentInstalled {
-                    kind,
-                    result,
-                    installed_agents,
-                } => {
-                    self.installing_agents.remove(&kind);
+                SettingsActionResult::AgentSkillToggled { installed, result } => {
+                    self.agent_skill_busy = false;
+                    self.agent_skill_installed = installed;
                     match result {
                         Ok(()) => {
-                            self.installed_agents = installed_agents;
-                            update.agents_updated = true;
-                            let status = self
-                                .installed_agents
-                                .iter()
-                                .find(|(k, _)| *k == kind)
-                                .map(|(_, s)| s.summary())
-                                .unwrap_or(tr("已配置", "Configured"));
-                            self.agent_notice = Some((
-                                kind,
-                                if crate::i18n::is_en() {
-                                    format!("Done ({status})")
-                                } else {
-                                    format!("已完成（{status}）")
-                                },
-                                false,
-                            ));
+                            let msg = if installed {
+                                tr("已安装 Skill", "Skill installed")
+                            } else {
+                                tr("已卸载 Skill", "Skill uninstalled")
+                            };
+                            self.agent_skill_notice = Some((msg.to_owned(), false));
                         }
                         Err(err) => {
-                            self.agent_notice = Some((kind, err, true));
+                            self.agent_skill_notice = Some((err, true));
                         }
                     }
                 }
@@ -1346,7 +1326,7 @@ impl SettingsUi {
                 }
             }
         }
-        update
+        changed
     }
 
     /// 关闭设置浮层。
@@ -1361,6 +1341,9 @@ impl SettingsUi {
         self.invalidate_backdrop();
         crate::view::clear_about_logo_caches();
         self.command_preview_copied = false;
+        if !self.agent_skill_busy {
+            self.agent_skill_notice = None;
+        }
     }
 
     /// 返回「关于」页图标循环变形动画已播放的毫秒数；未在关于页、正在搜索或未启动时返回 `None`。

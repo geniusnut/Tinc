@@ -267,7 +267,7 @@ impl TincApp {
         let shell_cmd_busy = self.settings.shell_command_busy;
         #[cfg(not(target_os = "macos"))]
         let shell_cmd_busy = false;
-        let integration_busy = shell_cmd_busy;
+        let integration_busy = shell_cmd_busy || self.settings.agent_skill_busy;
         let indeterminate_download = matches!(
             self.settings.update_state,
             update::UpdateUiState::Downloading {
@@ -299,14 +299,10 @@ impl TincApp {
                         .tabs_state.agent_panel.inline_agent
                         .active
                         .as_ref()
-                        .is_some_and(|p| p.target_agent.is_none())
-                    || (settings_visible && self.settings.page == settings::Page::Agent)))
+                        .is_some_and(|p| p.target_agent.is_none())))
             || (settings_visible
                 && integration_busy
                 && (self.settings.page == settings::Page::Integration || searching))
-            || (settings_visible
-                && !self.settings.installing_agents.is_empty()
-                && (self.settings.page == settings::Page::Agent || searching))
             || (settings_visible
                 && about_indeterminate
                 && (self.settings.page == settings::Page::About || searching))

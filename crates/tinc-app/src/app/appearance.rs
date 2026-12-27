@@ -389,10 +389,7 @@ impl TincApp {
     }
 
     /// 采用外壳后台按需探测到的本机已安装 AI Agent 列表。
-    pub(crate) fn adopt_installed_agents(
-        &mut self,
-        agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
-    ) {
+    pub(crate) fn adopt_installed_agents(&mut self, agents: Vec<crate::agent::AgentKind>) {
         let was_probing = self.runtime_caches.probes.agents_probe_started_at.take().is_some();
         self.runtime_caches.probes.agents_probed = true;
         self.runtime_caches.probes.installed_agents_mask = crate::agent::installed_agents_mask(&agents);

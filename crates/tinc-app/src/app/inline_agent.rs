@@ -904,7 +904,7 @@ impl TincApp {
     /// 判断指定 Agent 在本机是否已安装（合并位掩码缓存与设置页探测列表）。
     pub(crate) fn is_agent_locally_installed(&self, kind: AgentKind) -> bool {
         (self.runtime_caches.probes.installed_agents_mask & kind.bit()) != 0
-            || self.settings.installed_agents.iter().any(|(k, _)| *k == kind)
+            || self.settings.installed_agents.contains(&kind)
     }
 
     /// 返回当前已知的本机已安装 Agent 位掩码（兼顾设置页最新探测列表）。

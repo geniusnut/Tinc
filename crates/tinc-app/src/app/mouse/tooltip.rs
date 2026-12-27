@@ -220,7 +220,6 @@ impl TincApp {
     ) -> Option<(&'static str, Option<Cow<'static, str>>)> {
         Some(match hit {
             settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
-            settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
             settings::Hit::RenameCustomAgent(idx) => (
                 if self.settings.custom_agent_rename_idx == Some(idx) {
                     tr("保存", "Save")

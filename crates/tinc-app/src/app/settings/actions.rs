@@ -134,12 +134,14 @@ pub(crate) fn apply_hit(
                 ui.clear_custom_agent_rename();
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Agent {
-                    ui.agent_notice = None;
                     ui.command_preview_copied = false;
-                    return HitEffect::RefreshAgents { force: false };
+                    return HitEffect::RefreshAgents;
                 }
                 if page == Page::Integration {
                     ui.mcp_copied = false;
+                    if !ui.agent_skill_busy {
+                        ui.agent_skill_notice = None;
+                    }
                     return HitEffect::RefreshIntegration { force: false };
                 }
             }
@@ -580,11 +582,7 @@ pub(crate) fn apply_hit(
         Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
         #[cfg(target_os = "macos")]
         Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
-        Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
-        Hit::RefreshAgents => {
-            ui.agent_notice = None;
-            HitEffect::RefreshAgents { force: true }
-        }
+        Hit::ToggleAgentSkill => HitEffect::ToggleAgentSkill,
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;
             HitEffect::CopyMcpConfig
@@ -783,7 +781,7 @@ fn append_agent_menu_entries(
 
 /// 构造「默认 Agent」弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
 pub(crate) fn default_agent_menu_entries(
-    installed: &[(crate::agent::AgentKind, crate::agent::AgentStatus)],
+    installed: &[crate::agent::AgentKind],
     current: Option<crate::agent::AgentKind>,
 ) -> Vec<PopupEntry> {
     let mut menu = vec![PopupEntry::checked(
@@ -1170,11 +1168,7 @@ mod tests {
             ]
         );
 
-        let installed = vec![
-            (AgentKind::OpenCode, crate::agent::AgentStatus::default()),
-            (AgentKind::Dsh, crate::agent::AgentStatus::default()),
-            (AgentKind::Claude, crate::agent::AgentStatus::default()),
-        ];
+        let installed = vec![AgentKind::OpenCode, AgentKind::Dsh, AgentKind::Claude];
         let default_entries = default_agent_menu_entries(&installed, Some(AgentKind::Dsh));
         let titles: Vec<&str> = default_entries
             .iter()

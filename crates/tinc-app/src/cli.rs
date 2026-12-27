@@ -95,8 +95,8 @@ tinc preview [--close] <file...>
   调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
 tinc status [--pane <id>] [--json]
   查看窗格的 OSC 7501 程序状态
-tinc skill [--install-<agent> | --install-all]
-  输出或安装 Agent Skill 文档（支持 claude/codex/agy/opencode/copilot/dsh/qoder/pi/grok/kimi）
+tinc skill [--install | --uninstall]
+  输出、安装或卸载统一标准 Agent Skill（~/.agents/skills/tinc/SKILL.md）
 
 ## 环境变量（在 Tinc 终端内自动注入）
 TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE
@@ -142,8 +142,8 @@ tinc preview [--close] <file...>
   Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
 tinc status [--pane <id>] [--json]
   Inspect OSC 7501 program status of panes
-tinc skill [--install-<agent> | --install-all]
-  Print or install Agent Skill docs (claude/codex/agy/opencode/copilot/dsh/qoder/pi/grok/kimi)
+tinc skill [--install | --uninstall]
+  Print, install, or uninstall the unified Agent Skill (~/.agents/skills/tinc/SKILL.md)
 
 ## Environment variables (auto-injected inside Tinc terminals)
 TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE
@@ -1579,48 +1579,44 @@ fn cmd_mcp(args: &[String]) -> ExitCode {
 }
 
 fn cmd_skill(args: &[String]) -> ExitCode {
-    use crate::agent::{self, AgentKind};
+    use crate::agent;
 
-    let mut install_targets: Vec<AgentKind> = Vec::new();
-    for arg in args {
-        if arg == "--install-all" {
-            for k in AgentKind::ALL {
-                if !install_targets.contains(&k) {
-                    install_targets.push(k);
-                }
-            }
-        } else if let Some(name) = arg.strip_prefix("--install-")
-            && let Some(kind) = AgentKind::from_cli_flag(name)
-        {
-            if !install_targets.contains(&kind) {
-                install_targets.push(kind);
-            }
-        } else {
-            eprintln!("{}", crate::i18n::tr_fmt!("tinc skill: 未知参数 `{arg}`（支持 --install-<agent> 或 --install-all）", "tinc skill: unknown argument `{arg}` (supported: --install-<agent> or --install-all)"));
-            return ExitCode::FAILURE;
-        }
+    if args.is_empty() {
+        print!("{}", agent::SKILL_MD);
+        return ExitCode::SUCCESS;
     }
-
-    if !install_targets.is_empty() {
-        let mut all_ok = true;
-        for kind in install_targets {
-            match agent::install_skill(kind) {
-                Ok(msg) => println!("[{}] {msg}", kind.display_name()),
-                Err(err) => {
-                    eprintln!("{}", crate::i18n::tr_fmt!("[{}] 安装失败：{err}", "[{}] Installation failed: {err}"; kind.display_name()));
-                    all_ok = false;
-                }
+    match args {
+        [flag] if flag == "--install" => match agent::install_skill() {
+            Ok(msg) => {
+                println!("{msg}");
+                ExitCode::SUCCESS
             }
-        }
-        return if all_ok {
-            ExitCode::SUCCESS
-        } else {
+            Err(err) => {
+                eprintln!("tinc skill: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        [flag] if flag == "--uninstall" => match agent::uninstall_skill() {
+            Ok(msg) => {
+                println!("{msg}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("tinc skill: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            eprintln!(
+                "{}",
+                crate::i18n::tr(
+                    "tinc skill: 参数无效（支持无参数输出、--install 或 --uninstall）",
+                    "tinc skill: invalid arguments (supported: no args, --install, or --uninstall)"
+                )
+            );
             ExitCode::FAILURE
-        };
+        }
     }
-
-    print!("{}", agent::SKILL_MD);
-    ExitCode::SUCCESS
 }
 
 fn exit_from_json(resp: &str) -> ExitCode {

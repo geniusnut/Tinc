@@ -237,7 +237,7 @@ pub(crate) enum TincEvent {
     /// 按需请求后台异步探测完整本地 Shell 列表（例如命令面板进入「选择 Shell」子选择器）。
     ProbeShells,
     /// 后台异步探测完成后的本机已安装 AI Agent 及其集成状态列表。
-    InstalledAgentsDetected(Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>),
+    InstalledAgentsDetected(Vec<crate::agent::AgentKind>),
     /// 窗口首次使用 Agent 相关入口或设置页点击刷新时，按需请求后台异步探测本机已安装 AI Agent（`force = true` 强制重扫）。
     ProbeInstalledAgents(bool),
     /// 窗口首次点击顶栏「连接到…」按钮时按需请求后台探测 `~/.ssh/config`。
@@ -309,7 +309,7 @@ pub struct TincShell {
     connect_probing: bool,
     shells: Option<Vec<crate::app::terminal::ShellChoice>>,
     shells_probing: bool,
-    installed_agents: Option<Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>>,
+    installed_agents: Option<Vec<crate::agent::AgentKind>>,
     agents_probing: bool,
     fonts_warmed: bool,
     custom_themes_loaded: bool,
@@ -805,10 +805,8 @@ fn spawn_pty_prewarm(
 /// 版本升级后首次启动时在后台同步已安装的 Agent Skill，并检测 `/usr/local/bin/tinc` 是否需要更新。
 fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
     let _ = crate::worker::run_blocking(move || {
-        for (kind, status) in crate::agent::detect_installed_agents() {
-            if status.skill_installed {
-                let _ = crate::agent::install_skill(kind);
-            }
+        if crate::agent::is_skill_installed() {
+            let _ = crate::agent::install_skill();
         }
         #[cfg(target_os = "macos")]
         {

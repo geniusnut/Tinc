@@ -19,7 +19,8 @@ pub(crate) use command::{
     resolve_agent_tui_shell, resolve_custom_agent_tui_shell, resolve_headless_command,
 };
 pub(crate) use setup::{
-    SKILL_MD, detect_installed_agents, install_skill, mcp_full_config_doc, mcp_json_snippet,
+    SKILL_MD, detect_installed_agents, install_skill, is_skill_installed, mcp_full_config_doc,
+    mcp_json_snippet, uninstall_skill,
 };
 
 /// 支持自动集成的核心内置 AI Coding Agent 类型（其余长尾 CLI / ACP Agent 通过自定义 Agent 添加）。
@@ -55,8 +56,6 @@ pub(crate) struct AgentSpec {
     pub binary_names: &'static [&'static str],
     pub headless_continue_flag: Option<&'static str>,
     pub shared_write_permission_flag: Option<&'static str>,
-    /// 相对 `$HOME` 的 `skills` 目录路径段（调用方统一追加 `tinc/SKILL.md`）。
-    pub skill_dir_parts: &'static [&'static str],
 }
 
 const SPECS: [AgentSpec; 10] = [
@@ -67,7 +66,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["claude"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
-        skill_dir_parts: &[".claude", "skills"],
     },
     // Codex
     AgentSpec {
@@ -76,7 +74,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["codex"],
         headless_continue_flag: None,
         shared_write_permission_flag: None,
-        skill_dir_parts: &[".codex", "skills"],
     },
     // Agy
     AgentSpec {
@@ -85,7 +82,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["agy", "gemini"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--dangerously-skip-permissions"),
-        skill_dir_parts: &[".gemini", "skills"],
     },
     // OpenCode
     AgentSpec {
@@ -94,7 +90,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["opencode"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--auto"),
-        skill_dir_parts: &[".config", "opencode", "skills"],
     },
     // Copilot
     AgentSpec {
@@ -103,7 +98,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["copilot"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
-        skill_dir_parts: &[".copilot", "skills"],
     },
     // Dsh
     AgentSpec {
@@ -112,7 +106,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["dsh"],
         headless_continue_flag: None,
         shared_write_permission_flag: Some("--permission-mode workspace-write"),
-        skill_dir_parts: &[".dsh", "skills"],
     },
     // Qoder
     AgentSpec {
@@ -121,7 +114,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["qodercli", "qoder"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--yolo"),
-        skill_dir_parts: &[".qoder", "skills"],
     },
     // Pi (with `pig` alias)
     AgentSpec {
@@ -130,7 +122,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["pi", "pig"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
-        skill_dir_parts: &[".pi", "agent", "skills"],
     },
     // GrokBuild
     AgentSpec {
@@ -139,7 +130,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["grok", "cursor-agent"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--always-approve"),
-        skill_dir_parts: &[".grok", "skills"],
     },
     // Kimi
     AgentSpec {
@@ -148,7 +138,6 @@ const SPECS: [AgentSpec; 10] = [
         binary_names: &["kimi"],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--yolo"),
-        skill_dir_parts: &[".kimi", "skills"],
     },
 ];
 
@@ -234,29 +223,6 @@ impl AgentKind {
     /// 在 [`AgentKind::ALL`] 中的稳定位掩码（用于 `TincApp` 零堆分配紧凑缓存）。
     pub(crate) const fn bit(self) -> u32 {
         1u32 << (self as u32)
-    }
-}
-
-/// 单个 Agent 在当前用户主目录中的集成状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AgentStatus {
-    /// Skill 文档是否已写入。
-    pub skill_installed: bool,
-}
-
-impl AgentStatus {
-    /// 是否已完成该 Agent 支持的全部集成项。
-    pub fn is_complete(self) -> bool {
-        self.skill_installed
-    }
-
-    /// 返回面向设置页展示的简短状态文案。
-    pub fn summary(self) -> &'static str {
-        if self.skill_installed {
-            tr("已安装 Skill", "Skill installed")
-        } else {
-            tr("未安装 Skill", "Skill not installed")
-        }
     }
 }
 
@@ -363,8 +329,8 @@ pub(crate) fn resolve_agent_binary_path(kind: AgentKind) -> Option<PathBuf> {
 }
 
 /// 将已安装 Agent 列表编码为紧凑位掩码。
-pub(crate) fn installed_agents_mask(agents: &[(AgentKind, AgentStatus)]) -> u32 {
-    agents.iter().fold(0u32, |mask, (kind, _)| mask | kind.bit())
+pub(crate) fn installed_agents_mask(agents: &[AgentKind]) -> u32 {
+    agents.iter().fold(0u32, |mask, kind| mask | kind.bit())
 }
 
 /// 按 [`AgentKind::ALL`] 顺序返回位掩码中首个已安装的 Agent。
@@ -393,7 +359,6 @@ mod tests {
             assert!(!kind.display_name().is_empty());
             assert!(!kind.cli_flag().is_empty());
             assert!(!kind.binary_names().is_empty());
-            assert!(!kind.spec().skill_dir_parts.is_empty());
         }
     }
 

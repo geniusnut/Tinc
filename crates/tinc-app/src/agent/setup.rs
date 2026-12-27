@@ -1,65 +1,81 @@
-//! 多 AI Coding Agent 的 Skill 与 MCP 配置探测及一键安装。
+//! 多 AI Coding Agent 的统一标准 Skill（`~/.agents/skills/tinc/SKILL.md`）与 MCP 配置探测及安装。
 
 use std::path::{Path, PathBuf};
 
 use crate::i18n::is_en;
 
-use super::{AgentKind, AgentStatus, home_dir, is_agent_installed_in, search_path_dirs};
+use super::{AgentKind, home_dir, is_agent_installed_in, search_path_dirs};
 
-/// 返回指定 Agent 对应的 `SKILL.md` 安装路径。
-pub fn skill_path(home: &Path, kind: AgentKind) -> PathBuf {
-    let mut path = home.to_path_buf();
-    for part in kind.spec().skill_dir_parts {
-        path.push(part);
-    }
-    path.push("tinc");
-    path.push("SKILL.md");
-    path
+/// 返回跨工具统一的 Tinc `SKILL.md` 安装路径（`~/.agents/skills/tinc/SKILL.md`）。
+pub fn skill_path(home: &Path) -> PathBuf {
+    home.join(".agents")
+        .join("skills")
+        .join("tinc")
+        .join("SKILL.md")
 }
 
-/// 探测单个 Agent 的集成状态（复用已解析的 `home` 目录）。
-fn detect_status_in(kind: AgentKind, home: Option<&Path>) -> AgentStatus {
-    let skill_installed = home.is_some_and(|home| skill_path(home, kind).is_file());
-    AgentStatus { skill_installed }
+/// 检查 `~/.agents/skills/tinc/SKILL.md` 是否已安装。
+pub fn is_skill_installed() -> bool {
+    home_dir().ok().is_some_and(|home| skill_path(&home).is_file())
 }
 
-/// 仅探测并返回本机已安装的 AI Agent 及其集成状态（整批复用一次 `search_path_dirs`）。
-pub fn detect_installed_agents() -> Vec<(AgentKind, AgentStatus)> {
+/// 仅探测并返回本机已安装的 AI Agent 列表（整批复用一次 `search_path_dirs`）。
+pub fn detect_installed_agents() -> Vec<AgentKind> {
     let home = home_dir().ok();
     let dirs = search_path_dirs(home.as_deref());
     AgentKind::ALL
         .into_iter()
         .filter(|&kind| is_agent_installed_in(kind, &dirs))
-        .map(|kind| (kind, detect_status_in(kind, home.as_deref())))
         .collect()
 }
 
-/// 安装或更新指定 Agent 的 `SKILL.md`。
+/// 安装或更新统一标准位置的 `SKILL.md`（`~/.agents/skills/tinc/SKILL.md`）。
 ///
 /// # Errors
 ///
 /// 当 `$HOME` 缺失、目录创建失败或文件写入失败时返回错误描述。
-pub fn install_skill(kind: AgentKind) -> Result<String, String> {
+pub fn install_skill() -> Result<String, String> {
     let home = home_dir()?;
-    let target = skill_path(&home, kind);
+    let target = skill_path(&home);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            crate::i18n::tr_fmt!(
-                "创建目录失败：{e}",
-                "Failed to create directory: {e}"
-            )
+            crate::i18n::tr_fmt!("创建目录失败：{e}", "Failed to create directory: {e}")
         })?;
     }
     crate::paths::write_atomic(&target, SKILL_MD, false).map_err(|e| {
-        crate::i18n::tr_fmt!(
-            "写入 Skill 失败：{e}",
-            "Failed to write Skill: {e}"
-        )
+        crate::i18n::tr_fmt!("写入 Skill 失败：{e}", "Failed to write Skill: {e}")
     })?;
     Ok(crate::i18n::tr_fmt!(
-        "已安装 {} Skill：{}",
-        "Installed {} Skill: {}";
-        kind.display_name(),
+        "已安装 Skill：{}",
+        "Installed Skill: {}";
+        target.display()
+    ))
+}
+
+/// 卸载 `~/.agents/skills/tinc/SKILL.md`，若 `tinc/` 目录已空则顺带清理。
+///
+/// # Errors
+///
+/// 当 `$HOME` 缺失或删除文件失败（非 `NotFound`）时返回错误描述。
+pub fn uninstall_skill() -> Result<String, String> {
+    let home = home_dir()?;
+    let target = skill_path(&home);
+    match std::fs::remove_file(&target) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(crate::i18n::tr_fmt!(
+                "卸载 Skill 失败：{e}",
+                "Failed to uninstall Skill: {e}"
+            ));
+        }
+    }
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(crate::i18n::tr_fmt!(
+        "已卸载 Skill：{}",
+        "Uninstalled Skill: {}";
         target.display()
     ))
 }
@@ -117,7 +133,7 @@ args = [\"mcp\"]",
     }
 }
 
-/// 内嵌的 Tinc Agent Skill 文档（供 `tinc skill` 输出及一键安装到各 Agent）。
+/// 内嵌的 Tinc Agent Skill 文档（供 `tinc skill` 输出及安装到 `~/.agents/skills/tinc/SKILL.md`）。
 pub const SKILL_MD: &str = r#"---
 name: tinc
 description: Control panes, run parallel tasks, wait for agent states, capture structured command output, and report OSC 7501 status inside the Tinc terminal.
@@ -142,7 +158,7 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc zoom [--pane <id> | --tag <t>]` — Toggle split zoom for a pane.
 - `tinc preview [--close] <file...>` — Preview one or more local files (images, PDFs, media, documents) via macOS Quick Look (`QLPreviewPanel`, supports `-` from stdin and `--close`).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.
-- `tinc skill [--install-claude | --install-codex | --install-agy | --install-opencode | --install-all]` — Install this Skill into supported agents.
+- `tinc skill [--install | --uninstall]` — Print, install, or uninstall this Skill at `~/.agents/skills/tinc/SKILL.md`.
 
 ## Reporting Program Status (OSC 7501)
 Tinc natively renders OSC 7501 status indicators, progress bars, and macOS notifications:
@@ -152,3 +168,20 @@ Tinc natively renders OSC 7501 status indicators, progress bars, and macOS notif
 - Error: `printf '\e]7501;state=error\e\\'`
 - Clear: `printf '\e]7501;state=clear\e\\'`
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_path_uses_unified_agents_dir() {
+        let home = Path::new("/tmp/tinc-test-home");
+        assert_eq!(
+            skill_path(home),
+            home.join(".agents")
+                .join("skills")
+                .join("tinc")
+                .join("SKILL.md")
+        );
+    }
+}

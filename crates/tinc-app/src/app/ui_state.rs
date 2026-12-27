@@ -555,7 +555,7 @@ pub(crate) struct SettingsChange {
     /// 当前偏好改动前的基准偏好。
     pub(crate) base_prefs: crate::app::settings::TincPrefs,
     /// 发起窗口的已安装 Agent 列表。
-    pub(crate) installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
+    pub(crate) installed_agents: Vec<crate::agent::AgentKind>,
     /// 发起窗口的 Agent 探测是否完成且仍在进行中状态为否。
     pub(crate) agents_ready: bool,
     /// 当前搜索历史与最近远程主机。
