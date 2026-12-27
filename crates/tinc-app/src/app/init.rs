@@ -28,6 +28,8 @@ impl TincApp {
             search_history,
             recent_remotes,
             recent_ssh_targets,
+            last_update_check_secs,
+            agent_setup_prompted,
         } = shared_state;
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
@@ -97,6 +99,8 @@ impl TincApp {
             search_history: search_history.clone(),
             recent_remotes: recent_remotes.clone(),
             recent_ssh_targets: recent_ssh_targets.clone(),
+            last_update_check_secs,
+            agent_setup_prompted,
         };
         Self {
             window_host: Box::new(WindowHost {
@@ -231,6 +235,8 @@ impl TincApp {
                         search_history,
                         recent_remotes,
                         recent_ssh_targets,
+                        last_update_check_secs,
+                        agent_setup_prompted,
                     }),
                 }),
                 agent_panel,

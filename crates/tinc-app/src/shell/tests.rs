@@ -39,8 +39,7 @@ fn build_state_for_save_skips_when_both_normal_and_quick_are_empty() {
         None,
         SharedUiState {
             search_history: vec!["foo".to_owned()],
-            recent_remotes: Vec::new(),
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         },
         None,
         "0.4.0",
@@ -60,9 +59,7 @@ fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_o
         windows: vec![existing_normal],
         search_history: vec!["old".to_owned()],
         recent_remotes: vec!["old-host".to_owned()],
-        recent_ssh_targets: Vec::new(),
-        settings_view: None,
-        quick_terminal: None,
+        ..TincState::default()
     };
     let out = build_state_for_save(
         Vec::new(),
@@ -71,7 +68,7 @@ fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_o
         SharedUiState {
             search_history: vec!["new".to_owned()],
             recent_remotes: vec!["new-host".to_owned()],
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         },
         None,
         "0.4.0",

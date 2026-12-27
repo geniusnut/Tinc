@@ -626,6 +626,12 @@ impl TincApp {
         let action = self.tabs_state.header_state.toast.action.take();
         self.tabs_state.header_state.toast.until = None;
         self.tabs_state.header_state.toast.entered = None;
+        if matches!(
+            self.tabs_state.header_state.hover_state.hover,
+            Some(HeaderHit::Toast | HeaderHit::DismissError | HeaderHit::ErrorAction)
+        ) {
+            self.tabs_state.header_state.hover_state.hover = None;
+        }
         if let Some(msg) = msg
             && self.animations_enabled()
         {

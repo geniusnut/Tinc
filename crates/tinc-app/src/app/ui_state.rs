@@ -473,6 +473,10 @@ pub(crate) struct SharedHistory {
     pub(crate) recent_remotes: Vec<String>,
     /// 跨窗口共享的最近连接交互式 SSH 目标列表（最新的在前）。
     pub(crate) recent_ssh_targets: Vec<String>,
+    /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
+    pub(crate) last_update_check_secs: u64,
+    /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
+    pub(crate) agent_setup_prompted: bool,
 }
 
 

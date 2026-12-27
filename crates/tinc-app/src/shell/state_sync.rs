@@ -127,18 +127,15 @@ impl TincShell {
             &self.shared_state,
             &change,
         );
-        let mut prefs = merged_prefs;
-        let merged_check_secs = self
-            .prefs
-            .last_update_check_secs
-            .max(prefs.last_update_check_secs);
-        prefs.last_update_check_secs = merged_check_secs;
+        let prefs = merged_prefs;
         let sync_agents = change.agents_ready
             && self.installed_agents.as_ref() != Some(&change.installed_agents);
         if sync_agents {
             self.installed_agents = Some(change.installed_agents.clone());
         }
         let config_widened = merged_config != *change.config;
+        let config_changed = self.config != merged_config;
+        let prefs_changed = self.prefs != prefs;
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
         let shortcuts_changed = self.prefs.shortcuts != prefs.shortcuts || hotkey_changed;
         let old_quick_chord = self
@@ -166,9 +163,11 @@ impl TincShell {
         let new_rev = self.settings_rev.saturating_add(1);
         self.settings_rev = new_rev;
         self.settings_change_seq.insert(from_key, change.change_seq);
-        // 外壳是唯一持久化权威：同一修订的 config+prefs 作为一份快照投递到单写者线程，
-        // 最新快照覆盖待写旧快照（按修订号合并），窗口本地整节写入已停用。
-        if let Some(path) = crate::paths::config_path() {
+        // 外壳是唯一持久化权威：仅当 config 或 prefs 有实际变化时才落盘 `config.json`，
+        // 纯运行态更新（如 `lastUpdateCheck`、`agentSetupPrompted`、搜索历史）只写入 `state.json`。
+        if (config_changed || prefs_changed)
+            && let Some(path) = crate::paths::config_path()
+        {
             crate::app::settings::prefs::schedule_canonical_save(
                 path,
                 self.config.clone(),
@@ -226,6 +225,8 @@ impl TincShell {
             }
             slot.app.tabs_state.search_state.shared_history.recent_remotes = merged_shared.recent_remotes.clone();
             slot.app.tabs_state.search_state.shared_history.recent_ssh_targets = merged_shared.recent_ssh_targets.clone();
+            slot.app.tabs_state.search_state.shared_history.last_update_check_secs = merged_shared.last_update_check_secs;
+            slot.app.tabs_state.search_state.shared_history.agent_setup_prompted = merged_shared.agent_setup_prompted;
             slot.app.record_settings_synced(
                 new_rev,
                 &merged_config,
@@ -382,6 +383,8 @@ pub(super) fn build_state_for_save(
         existing.search_history = shared_state.search_history;
         existing.recent_remotes = shared_state.recent_remotes;
         existing.recent_ssh_targets = shared_state.recent_ssh_targets;
+        existing.last_update_check_secs = shared_state.last_update_check_secs;
+        existing.agent_setup_prompted = shared_state.agent_setup_prompted;
         if settings_view.is_some() {
             existing.settings_view = settings_view;
         }
@@ -394,6 +397,8 @@ pub(super) fn build_state_for_save(
         search_history: shared_state.search_history,
         recent_remotes: shared_state.recent_remotes,
         recent_ssh_targets: shared_state.recent_ssh_targets,
+        last_update_check_secs: shared_state.last_update_check_secs,
+        agent_setup_prompted: shared_state.agent_setup_prompted,
         settings_view,
         quick_terminal: quick,
     })

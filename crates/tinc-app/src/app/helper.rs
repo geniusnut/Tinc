@@ -1018,6 +1018,9 @@ impl TincApp {
         if self.poll_discovered_agent_probe() {
             changed = true;
         }
+        if self.poll_agent_setup_probe() {
+            changed = true;
+        }
         if changed {
             self.schedule_pty_redraw();
         }

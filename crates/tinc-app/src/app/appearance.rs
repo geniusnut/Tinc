@@ -623,6 +623,8 @@ impl TincApp {
                 search_history: self.tabs_state.search_state.shared_history.search_history.clone(),
                 recent_remotes: self.tabs_state.search_state.shared_history.recent_remotes.clone(),
                 recent_ssh_targets: self.tabs_state.search_state.shared_history.recent_ssh_targets.clone(),
+                last_update_check_secs: self.tabs_state.search_state.shared_history.last_update_check_secs,
+                agent_setup_prompted: self.tabs_state.search_state.shared_history.agent_setup_prompted,
             },
             base_shared_history: self.prefs_state.settings_sync.base_shared_history.clone(),
             installed_agents: self.settings.installed_agents.clone(),
@@ -650,6 +652,9 @@ impl TincApp {
                 || self.prefs_state.prefs != sync.base_prefs
                 || shared.search_history != sync.base_shared_history.search_history
                 || shared.recent_remotes != sync.base_shared_history.recent_remotes
+                || shared.recent_ssh_targets != sync.base_shared_history.recent_ssh_targets
+                || shared.last_update_check_secs != sync.base_shared_history.last_update_check_secs
+                || shared.agent_setup_prompted != sync.base_shared_history.agent_setup_prompted
         };
         dirty.then(|| Box::new(self.build_settings_change()))
     }

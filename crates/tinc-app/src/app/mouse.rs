@@ -672,6 +672,12 @@ impl TincApp {
                         ToastActionKind::AddDiscoveredAgent(config) => {
                             self.add_discovered_agent(config);
                         }
+                        ToastActionKind::InstallAgentSetup {
+                            install_cli,
+                            install_skill,
+                        } => {
+                            self.run_agent_setup_install(install_cli, install_skill);
+                        }
                     }
                 }
             }

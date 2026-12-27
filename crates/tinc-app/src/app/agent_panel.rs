@@ -270,6 +270,38 @@ pub(crate) struct TabHeaderMeta {
     pub visual_state: Option<AgentVisualState>,
 }
 
+/// 首次检测到本地运行中 Agent 时，需要提示用户安装的本机组件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AgentSetupNeeded {
+    pub install_cli: bool,
+    pub install_skill: bool,
+}
+
+impl AgentSetupNeeded {
+    pub(crate) const fn any(self) -> bool {
+        self.install_cli || self.install_skill
+    }
+}
+
+/// 根据缺失组件组合生成简洁的双语 Toast 引导文案。
+pub(crate) fn agent_setup_prompt_text(needed: AgentSetupNeeded) -> &'static str {
+    match (needed.install_cli, needed.install_skill) {
+        (true, true) => tr(
+            "安装 tinc 命令与 Agent Skill，让 Agent 可直接控制终端",
+            "Install the tinc CLI and Agent Skill so Agents can control Tinc",
+        ),
+        (true, false) => tr(
+            "安装 tinc 命令，让 Agent 可直接控制终端",
+            "Install the tinc CLI so Agents can control Tinc",
+        ),
+        (false, true) => tr(
+            "安装 Agent Skill，让 Agent 可直接控制终端",
+            "Install the Agent Skill so Agents can control Tinc",
+        ),
+        (false, false) => "",
+    }
+}
+
 /// Agent 状态总览左侧边栏状态。
 pub(crate) struct AgentPanelUi {
     /// 终端行内 `?` 快捷指令状态、跨窗格草稿与历史。
@@ -328,6 +360,10 @@ pub(crate) struct AgentPanelUi {
     probed_unknown_cmds: std::collections::HashSet<String>,
     /// 后台静默 `--help` 提取自定义 Agent 参数的结果通道。
     discovery_probe_rx: Option<std::sync::mpsc::Receiver<settings::prefs::CustomAgentConfig>>,
+    /// 本次运行是否已触发过一次性 `tinc` 命令 / Agent Skill 缺失探测。
+    agent_setup_probe_started: bool,
+    /// 后台检查 `tinc` 命令 / Agent Skill 是否缺失的结果通道。
+    agent_setup_probe_rx: Option<std::sync::mpsc::Receiver<AgentSetupNeeded>>,
     /// Agent 终端右侧会话历史大纲与悬停目录浮窗状态（装箱存储，不增加 `TincApp` 体积）。
     pub(crate) session_history: Box<super::session_history::SessionHistoryUi>,
 }
@@ -363,6 +399,8 @@ impl Default for AgentPanelUi {
             anim_epoch: Instant::now(),
             probed_unknown_cmds: std::collections::HashSet::new(),
             discovery_probe_rx: None,
+            agent_setup_probe_started: false,
+            agent_setup_probe_rx: None,
             session_history: Box::default(),
         }
     }
@@ -529,6 +567,7 @@ impl TincApp {
         let mut panel_changed = false;
         let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
         let mut probe_candidate: Option<(String, String)> = None;
+        let mut saw_local_agent = false;
         let can_probe_unknown = !self.window_host.flags.is_settings_window
             && self.tabs_state.agent_panel.discovery_probe_rx.is_none()
             && self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS;
@@ -565,6 +604,13 @@ impl TincApp {
                         Some((kind, name)) => (kind, Some(name.to_owned())),
                         None => (None, None),
                     };
+                if agent_name.is_some()
+                    && pane.remote_target.is_none()
+                    && !self.pane_has_ssh_control(pane.id)
+                    && !ipc_ops::is_remote_or_container_pane(pane)
+                {
+                    saw_local_agent = true;
+                }
                 // 仅对主动发出 OSC 7501 `app` 的未配置 Agent 触发后台 `--help` 参数提取与 Toast 提示。
                 if probe_candidate.is_none()
                     && can_probe_unknown
@@ -655,6 +701,13 @@ impl TincApp {
             self.notify_background_done(agent_name.as_deref(), &tab_label);
         }
         self.maybe_start_discovered_agent_probe(probe_candidate);
+        if saw_local_agent
+            && !self.window_host.flags.is_settings_window
+            && !self.tabs_state.search_state.shared_history.agent_setup_prompted
+            && !self.tabs_state.agent_panel.agent_setup_probe_started
+        {
+            self.start_agent_setup_probe();
+        }
 
         SnapshotSyncOutcome {
             panel_changed,
@@ -683,6 +736,38 @@ impl TincApp {
         }
     }
 
+    /// 判断当前是否已有需要保留的高优先级 Toast（避免 Agent 发现 / 首次安装提示覆盖重要提示）。
+    fn has_blocking_agent_toast(&self, defer_for_discovered: bool) -> bool {
+        if self.tabs_state.header_state.toast.error.is_none() {
+            return false;
+        }
+        if self.tabs_state.header_state.toast.tag != NoticeTag::Default {
+            return true;
+        }
+        matches!(
+            self.tabs_state
+                .header_state
+                .toast
+                .action
+                .as_ref()
+                .map(|a| &a.kind),
+            Some(
+                ToastActionKind::ShowUpdateNotes { .. }
+                    | ToastActionKind::RelaunchApp(_)
+                    | ToastActionKind::WriteClipboard(_)
+            )
+        ) || (defer_for_discovered
+            && matches!(
+                self.tabs_state
+                    .header_state
+                    .toast
+                    .action
+                    .as_ref()
+                    .map(|a| &a.kind),
+                Some(ToastActionKind::AddDiscoveredAgent(_))
+            ))
+    }
+
     /// 轮询后台静默 `--help` 参数提取结果并弹出「一键添加」Toast。
     pub(crate) fn poll_discovered_agent_probe(&mut self) -> bool {
         let Some(rx) = self.tabs_state.agent_panel.discovery_probe_rx.as_ref() else {
@@ -691,21 +776,7 @@ impl TincApp {
         match rx.try_recv() {
             Ok(config) => {
                 self.tabs_state.agent_panel.discovery_probe_rx = None;
-                let blocking_toast = self.tabs_state.header_state.toast.error.is_some()
-                    && (self.tabs_state.header_state.toast.tag != NoticeTag::Default
-                        || matches!(
-                            self.tabs_state
-                                .header_state
-                                .toast
-                                .action
-                                .as_ref()
-                                .map(|a| &a.kind),
-                            Some(
-                                ToastActionKind::ShowUpdateNotes { .. }
-                                    | ToastActionKind::RelaunchApp(_)
-                                    | ToastActionKind::WriteClipboard(_)
-                            )
-                        ));
+                let blocking_toast = self.has_blocking_agent_toast(false);
                 if !self.window_host.flags.is_settings_window
                     && !blocking_toast
                     && self.prefs_state.prefs.custom_agents.len()
@@ -739,6 +810,149 @@ impl TincApp {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => false,
         }
+    }
+
+    /// 首次在本地窗格检测到运行中 Agent 时，在后台一次性检查缺失的 `tinc` 命令（macOS）与 Agent Skill。
+    fn start_agent_setup_probe(&mut self) {
+        self.tabs_state.agent_panel.agent_setup_probe_started = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = Arc::clone(&self.window_host.wake);
+        if crate::worker::run_blocking(move || {
+            let install_skill = !crate::agent::is_skill_installed();
+            #[cfg(target_os = "macos")]
+            let install_cli = crate::shell_command::placement().is_some()
+                && matches!(
+                    crate::shell_command::current_status(),
+                    crate::shell_command::InstallStatus::NotInstalled
+                        | crate::shell_command::InstallStatus::Outdated
+                );
+            #[cfg(not(target_os = "macos"))]
+            let install_cli = false;
+            let _ = tx.send(AgentSetupNeeded {
+                install_cli,
+                install_skill,
+            });
+            wake();
+        }) {
+            self.tabs_state.agent_panel.agent_setup_probe_rx = Some(rx);
+        }
+    }
+
+    /// 轮询后台一次性 `tinc` 命令 / Agent Skill 探测结果，缺失时弹出非阻塞 Toast 并记住已提示。
+    pub(crate) fn poll_agent_setup_probe(&mut self) -> bool {
+        if self.tabs_state.agent_panel.agent_setup_probe_rx.is_none()
+            || self.has_blocking_agent_toast(true)
+        {
+            return false;
+        }
+        let Some(rx) = self.tabs_state.agent_panel.agent_setup_probe_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(needed) => {
+                self.tabs_state.agent_panel.agent_setup_probe_rx = None;
+                if needed.any()
+                    && !self.window_host.flags.is_settings_window
+                    && !self.tabs_state.search_state.shared_history.agent_setup_prompted
+                {
+                    self.tabs_state.search_state.shared_history.agent_setup_prompted = true;
+                    self.notify_settings_changed();
+                    self.show_notice_with_action(
+                        NoticeLevel::Info,
+                        agent_setup_prompt_text(needed).to_owned(),
+                        ToastAction {
+                            label: tr("一键安装", "Install").to_owned(),
+                            kind: ToastActionKind::InstallAgentSetup {
+                                install_cli: needed.install_cli,
+                                install_skill: needed.install_skill,
+                            },
+                        },
+                        Duration::from_secs(12),
+                    );
+                    return true;
+                }
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.tabs_state.agent_panel.agent_setup_probe_rx = None;
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        }
+    }
+
+    /// 响应首次运行 Agent 的 Toast「一键安装」：复用现有 Skill 与 macOS `tinc` 命令安装链路。
+    pub(in crate::app) fn run_agent_setup_install(
+        &mut self,
+        install_cli: bool,
+        install_skill: bool,
+    ) {
+        if install_skill {
+            self.settings
+                .spawn_toggle_agent_skill(true, Arc::clone(&self.window_host.wake));
+        }
+        #[cfg(target_os = "macos")]
+        let (cli_needs_auth, cli_err) = if install_cli {
+            use crate::shell_command::InstallStatus;
+            if self.settings.shell_command_status == InstallStatus::Installed {
+                self.settings.shell_command_status = InstallStatus::NotInstalled;
+            }
+            self.toggle_shell_command();
+            if self.settings.shell_command_busy {
+                (true, None)
+            } else if self.settings.shell_command_status != InstallStatus::Installed {
+                let err = self
+                    .settings
+                    .shell_command_notice
+                    .as_ref()
+                    .map(|(msg, _)| msg.clone())
+                    .unwrap_or_else(|| {
+                        tr("安装 tinc 命令失败", "Failed to install tinc command").to_owned()
+                    });
+                (false, Some(err))
+            } else {
+                (false, None)
+            }
+        } else {
+            (false, None)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (cli_needs_auth, cli_err): (bool, Option<String>) = {
+            let _ = install_cli;
+            (false, None)
+        };
+        if let Some(err) = cli_err {
+            self.show_notice_level(NoticeLevel::Warning, err);
+            return;
+        }
+        let (level, msg) = if cli_needs_auth {
+            (
+                NoticeLevel::Info,
+                tr(
+                    "请在系统授权框中确认安装 tinc 命令",
+                    "Confirm the macOS prompt to install the tinc command",
+                ),
+            )
+        } else if install_cli && install_skill {
+            (
+                NoticeLevel::Info,
+                tr(
+                    "正在安装 tinc 命令与 Agent Skill",
+                    "Installing tinc command and Agent Skill",
+                ),
+            )
+        } else if install_cli {
+            (
+                NoticeLevel::Success,
+                tr("已安装 tinc 命令", "Installed tinc command"),
+            )
+        } else {
+            (
+                NoticeLevel::Info,
+                tr("正在安装 Agent Skill", "Installing Agent Skill"),
+            )
+        };
+        self.show_notice_level(level, msg.to_owned());
     }
 
     /// 响应 Toast「一键添加」：直接写入后台已验证通过的自定义 Agent 配置（零延迟）。

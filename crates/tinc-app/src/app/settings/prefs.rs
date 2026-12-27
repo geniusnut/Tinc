@@ -416,8 +416,6 @@ pub(crate) struct TincPrefs {
     pub terminal_padding: u8,
     /// 是否每日自动检查一次新版本（默认开启）。
     pub auto_check_updates: bool,
-    /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
-    pub last_update_check_secs: u64,
     /// 本地终端内置后台保活策略（`tinc-pty --daemon`，默认 `BusyOnly`）。
     pub local_keep_alive: LocalKeepAlive,
     /// 是否启用终端行首 `?` / `？` 无交互 Agent 快捷指令（默认 `true`）。
@@ -464,7 +462,6 @@ impl Default for TincPrefs {
             terminal_line_height: 100,
             terminal_padding: 8,
             auto_check_updates: true,
-            last_update_check_secs: 0,
             local_keep_alive: LocalKeepAlive::BusyOnly,
             inline_agent_enabled: true,
             default_agent: None,
@@ -604,10 +601,6 @@ impl TincPrefs {
             .get("autoCheckUpdates")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
-        let last_update_check_secs = obj
-            .get("lastUpdateCheck")
-            .and_then(winc_config::Json::as_number)
-            .map_or(0, |v| v.max(0.0).round() as u64);
         let local_keep_alive = obj
             .get("localKeepAlive")
             .and_then(winc_config::Json::as_str)
@@ -759,7 +752,6 @@ impl TincPrefs {
             terminal_line_height,
             terminal_padding,
             auto_check_updates,
-            last_update_check_secs,
             local_keep_alive,
             inline_agent_enabled,
             default_agent,
@@ -849,9 +841,6 @@ impl TincPrefs {
             }
             if self.auto_check_updates != def.auto_check_updates {
                 w.field_bool("autoCheckUpdates", self.auto_check_updates);
-            }
-            if self.last_update_check_secs != def.last_update_check_secs {
-                w.field_display("lastUpdateCheck", self.last_update_check_secs);
             }
             if self.local_keep_alive != def.local_keep_alive {
                 w.field_str("localKeepAlive", self.local_keep_alive.as_str());

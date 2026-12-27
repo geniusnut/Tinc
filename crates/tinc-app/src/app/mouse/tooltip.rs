@@ -150,6 +150,9 @@ impl TincApp {
                         "一键添加为自定义 Agent",
                         "Add as a custom Agent",
                     ),
+                    Some(ToastActionKind::InstallAgentSetup { .. }) => {
+                        tr("一键安装", "Install")
+                    }
                     Some(ToastActionKind::OpenUrl(_)) | None => {
                         tr("在浏览器中打开", "Open in Browser")
                     }

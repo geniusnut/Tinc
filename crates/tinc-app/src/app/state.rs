@@ -103,6 +103,10 @@ pub(crate) struct SharedUiState {
     pub recent_remotes: Vec<String>,
     /// 最近连接过的交互式 SSH 目标（含未写入 `~/.ssh/config` 的手动主机与 `ssh://` URL，最新的在前）。
     pub recent_ssh_targets: Vec<String>,
+    /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
+    pub last_update_check_secs: u64,
+    /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
+    pub agent_setup_prompted: bool,
 }
 
 /// Tinc 独立多窗口会话状态。
@@ -116,6 +120,10 @@ pub(crate) struct TincState {
     pub recent_remotes: Vec<String>,
     /// 最近连接过的交互式 SSH 目标（含未写入 `~/.ssh/config` 的手动主机与 `ssh://` URL，最新的在前）。
     pub recent_ssh_targets: Vec<String>,
+    /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
+    pub last_update_check_secs: u64,
+    /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
+    pub agent_setup_prompted: bool,
     /// 上次关闭设置窗口时停留的分类页与滚动位置。
     pub settings_view: Option<SettingsView>,
     /// 最后聚焦的窗口在 `windows` 中的下标。
@@ -221,6 +229,10 @@ pub(crate) fn merge_shared_ui_state(
             &target.recent_ssh_targets,
             MAX_RECENT_REMOTES,
         ),
+        last_update_check_secs: current
+            .last_update_check_secs
+            .max(target.last_update_check_secs),
+        agent_setup_prompted: current.agent_setup_prompted || target.agent_setup_prompted,
     }
 }
 
@@ -314,6 +326,14 @@ impl TincState {
         let search_history = parse_string_list(obj, "searchHistory", MAX_SEARCH_HISTORY);
         let recent_remotes = parse_string_list(obj, "recentRemotes", MAX_RECENT_REMOTES);
         let recent_ssh_targets = parse_string_list(obj, "recentSshTargets", MAX_RECENT_REMOTES);
+        let last_update_check_secs = obj
+            .get("lastUpdateCheck")
+            .and_then(Json::as_number)
+            .map_or(0, |v| v.max(0.0).round() as u64);
+        let agent_setup_prompted = obj
+            .get("agentSetupPrompted")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         let settings_view = obj
             .get("settingsView")
             .and_then(Json::as_object)
@@ -343,6 +363,8 @@ impl TincState {
                 search_history,
                 recent_remotes,
                 recent_ssh_targets,
+                last_update_check_secs,
+                agent_setup_prompted,
                 settings_view,
                 focused,
                 windows,
@@ -361,6 +383,8 @@ impl TincState {
             search_history,
             recent_remotes,
             recent_ssh_targets,
+            last_update_check_secs,
+            agent_setup_prompted,
             settings_view,
             focused: 0,
             windows,
@@ -397,6 +421,15 @@ impl TincState {
         let mut out = String::from("{\n");
         if let Some(ver) = self.last_version.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  \"lastVersion\": {},\n", json_string(ver)));
+        }
+        if self.last_update_check_secs > 0 {
+            out.push_str(&format!(
+                "  \"lastUpdateCheck\": {},\n",
+                self.last_update_check_secs
+            ));
+        }
+        if self.agent_setup_prompted {
+            out.push_str("  \"agentSetupPrompted\": true,\n");
         }
         write_string_list_json(&mut out, "searchHistory", &self.search_history, MAX_SEARCH_HISTORY);
         write_string_list_json(&mut out, "recentRemotes", &self.recent_remotes, MAX_RECENT_REMOTES);
@@ -905,6 +938,8 @@ mod tests {
             search_history: vec!["error".to_owned(), "panic".to_owned()],
             recent_remotes: vec!["prod-api".to_owned(), "staging".to_owned()],
             recent_ssh_targets: vec!["deploy@10.0.0.8".to_owned()],
+            last_update_check_secs: 1_798_363_809,
+            agent_setup_prompted: true,
             settings_view: Some(SettingsView {
                 page: "agent".to_owned(),
                 scroll: 142.5,
@@ -992,6 +1027,8 @@ mod tests {
         assert_eq!(parsed.search_history, vec!["error", "panic"]);
         assert_eq!(parsed.recent_remotes, vec!["prod-api", "staging"]);
         assert_eq!(parsed.recent_ssh_targets, vec!["deploy@10.0.0.8"]);
+        assert_eq!(parsed.last_update_check_secs, 1_798_363_809);
+        assert!(parsed.agent_setup_prompted);
         assert_eq!(parsed.settings_view, state.settings_view);
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
@@ -1150,6 +1187,8 @@ mod tests {
             search_history: Vec::new(),
             recent_remotes: Vec::new(),
             recent_ssh_targets: Vec::new(),
+            last_update_check_secs: 0,
+            agent_setup_prompted: false,
             settings_view: None,
             focused: 0,
             windows: vec![SavedWindow {
@@ -1249,11 +1288,15 @@ mod tests {
             search_history: vec!["source-query".to_owned()],
             recent_remotes: vec!["source-host".to_owned()],
             recent_ssh_targets: vec!["deploy@source".to_owned()],
+            last_update_check_secs: 100,
+            agent_setup_prompted: true,
         };
         let target = SharedUiState {
             search_history: vec!["target-query".to_owned()],
             recent_remotes: vec!["target-host".to_owned()],
             recent_ssh_targets: vec!["deploy@target".to_owned()],
+            last_update_check_secs: 250,
+            agent_setup_prompted: false,
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["source-query", "target-query"]);
@@ -1262,20 +1305,20 @@ mod tests {
             merged.recent_ssh_targets,
             vec!["deploy@source", "deploy@target"]
         );
+        assert_eq!(merged.last_update_check_secs, 250);
+        assert!(merged.agent_setup_prompted);
     }
 
     #[test]
     fn merge_shared_ui_state_propagates_clear_without_dropping_target_additions() {
         let base = SharedUiState {
             search_history: vec!["old-a".to_owned(), "old-b".to_owned()],
-            recent_remotes: Vec::new(),
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         };
         let source = SharedUiState::default();
         let target = SharedUiState {
             search_history: vec!["new-target".to_owned(), "old-a".to_owned(), "old-b".to_owned()],
-            recent_remotes: Vec::new(),
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["new-target"]);
@@ -1285,18 +1328,15 @@ mod tests {
     fn merge_shared_ui_state_brings_moved_source_entry_to_front() {
         let base = SharedUiState {
             search_history: vec!["a".to_owned(), "b".to_owned()],
-            recent_remotes: Vec::new(),
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         };
         let source = SharedUiState {
             search_history: vec!["b".to_owned(), "a".to_owned()],
-            recent_remotes: Vec::new(),
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         };
         let target = SharedUiState {
             search_history: vec!["c".to_owned(), "a".to_owned(), "b".to_owned()],
-            recent_remotes: Vec::new(),
-            recent_ssh_targets: Vec::new(),
+            ..SharedUiState::default()
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["b", "c", "a"]);

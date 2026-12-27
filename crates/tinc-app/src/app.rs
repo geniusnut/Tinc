@@ -680,6 +680,11 @@ pub(crate) enum ToastActionKind {
     WriteClipboard(String),
     /// 一键将后台 `--help` 已验证通过的新 Agent 添加为自定义 Agent（零延迟写入）。
     AddDiscoveredAgent(settings::prefs::CustomAgentConfig),
+    /// 首次运行本地 Agent 时，一键安装缺失的 `tinc` 命令（macOS）和/或统一 Agent Skill。
+    InstallAgentSetup {
+        install_cli: bool,
+        install_skill: bool,
+    },
 }
 
 /// 右上角 Toast 附带的可选操作按钮。

@@ -465,6 +465,8 @@ impl TincShell {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
             recent_ssh_targets: state.recent_ssh_targets,
+            last_update_check_secs: state.last_update_check_secs,
+            agent_setup_prompted: state.agent_setup_prompted,
         };
         // 暂存后台启动清理与孤儿会话对账参数，延后到首窗显示完成后再触发，
         // 避免冷启动瞬间与 `spawn_pty_prewarm` 争抢 `SpawnLockGuard` 及磁盘 I/O。
@@ -587,7 +589,10 @@ impl TincShell {
             return Some(self.auto_update_not_before);
         }
         let now_secs = crate::app::update::now_unix_secs();
-        if crate::app::update::should_auto_check_now(self.prefs.last_update_check_secs, now_secs) {
+        if crate::app::update::should_auto_check_now(
+            self.shared_state.last_update_check_secs,
+            now_secs,
+        ) {
             if let Some(app) = self.terminal_window_mut() {
                 app.start_update_check(false);
                 self.auto_update_not_before = now_inst
@@ -596,7 +601,7 @@ impl TincShell {
             }
             return None;
         }
-        let elapsed = now_secs.saturating_sub(self.prefs.last_update_check_secs);
+        let elapsed = now_secs.saturating_sub(self.shared_state.last_update_check_secs);
         let rem = crate::app::update::AUTO_UPDATE_INTERVAL_SECS
             .saturating_sub(elapsed)
             .max(1);

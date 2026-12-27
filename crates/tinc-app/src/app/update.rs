@@ -506,8 +506,7 @@ impl TincApp {
     ) {
         match outcome {
             UpdateCheckOutcome::Available { latest, url, notes } => {
-                self.prefs_state.prefs.last_update_check_secs = now_unix_secs();
-                self.schedule_prefs_save();
+                self.tabs_state.search_state.shared_history.last_update_check_secs = now_unix_secs();
                 self.notify_settings_changed();
                 self.emit_update_state(UpdateUiState::Available {
                     latest: latest.clone(),
@@ -533,8 +532,7 @@ impl TincApp {
                 }
             }
             UpdateCheckOutcome::UpToDate { current } => {
-                self.prefs_state.prefs.last_update_check_secs = now_unix_secs();
-                self.schedule_prefs_save();
+                self.tabs_state.search_state.shared_history.last_update_check_secs = now_unix_secs();
                 self.notify_settings_changed();
                 self.emit_update_state(UpdateUiState::UpToDate {
                     current: current.clone(),

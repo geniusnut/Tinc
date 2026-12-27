@@ -324,6 +324,35 @@ fn header_animation_gate_uses_only_visible_badges() {
 }
 
 #[test]
+fn agent_setup_prompt_text_covers_missing_combinations() {
+    use super::{AgentSetupNeeded, agent_setup_prompt_text};
+
+    let both = AgentSetupNeeded {
+        install_cli: true,
+        install_skill: true,
+    };
+    let cli = AgentSetupNeeded {
+        install_cli: true,
+        install_skill: false,
+    };
+    let skill = AgentSetupNeeded {
+        install_cli: false,
+        install_skill: true,
+    };
+    let none = AgentSetupNeeded {
+        install_cli: false,
+        install_skill: false,
+    };
+    assert!(both.any() && cli.any() && skill.any() && !none.any());
+    assert!(!agent_setup_prompt_text(both).is_empty());
+    assert!(!agent_setup_prompt_text(cli).is_empty());
+    assert!(!agent_setup_prompt_text(skill).is_empty());
+    assert!(agent_setup_prompt_text(none).is_empty());
+    assert_ne!(agent_setup_prompt_text(both), agent_setup_prompt_text(cli));
+    assert_ne!(agent_setup_prompt_text(cli), agent_setup_prompt_text(skill));
+}
+
+#[test]
 fn custom_agent_produces_tab_header_badge() {
     let mut map = HashMap::new();
     let mut custom = snapshot(7, None, AgentVisualState::Working, Some(30));
