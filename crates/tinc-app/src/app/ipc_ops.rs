@@ -142,7 +142,9 @@ impl TincApp {
                         "agent",
                         pane_agent_name_with_custom(pane, &self.prefs_state.prefs.custom_agents),
                     );
-                    if let Some((status, inferred)) = effective_status(pane) {
+                    if let Some((status, inferred)) =
+                        effective_status_with_custom(pane, &self.prefs_state.prefs.custom_agents)
+                    {
                         w.field_object("status", |w| write_status_json(w, &status, inferred));
                     }
                 });
@@ -464,7 +466,9 @@ impl TincApp {
             let _ = reply.send(crate::ipc::json_error(&pane_not_found_err(target_id)));
             return;
         };
-        if effective_status(target).is_some_and(|(s, _)| s.state == StatusState::Blocked) {
+        if effective_status_with_custom(target, &self.prefs_state.prefs.custom_agents)
+            .is_some_and(|(s, _)| s.state == StatusState::Blocked)
+        {
             let _ = reply.send(crate::ipc::json_error(
                 tr("agent_blocked: 目标窗格当前处于等待处理状态，已取消发送", "agent_blocked: target pane is currently blocked; send cancelled"),
             ));
@@ -1291,9 +1295,12 @@ pub(crate) fn has_custom_agent(
     })
 }
 
-/// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
+/// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent（含自定义 Agent）做轻量屏幕启发式回退。
 /// 若窗格已回到空闲 Shell 提示符，则过滤残留的 `Working`/`Blocked` 状态。
-pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
+pub(crate) fn effective_status_with_custom(
+    tab: &TermTab,
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+) -> Option<(ProgramStatus, bool)> {
     if let Some(status) = &tab.status {
         if is_idle_shell_prompt(tab)
             && matches!(status.state, StatusState::Working | StatusState::Blocked)
@@ -1302,7 +1309,7 @@ pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
         }
         return Some((status.clone(), false));
     }
-    let agent = detect_agent_name(tab)?;
+    let agent = pane_agent_name_with_custom(tab, custom_agents)?;
     let mut is_blocked = false;
     let mut is_working = false;
     for line in tab
@@ -1311,7 +1318,7 @@ pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
         .rev()
         .map(|row| logical_text(row).trim())
         .filter(|s| !s.is_empty())
-        .take(8)
+        .take(12)
     {
         if [
             "[y/n]",
@@ -1336,9 +1343,14 @@ pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
                 matches!(
                     c,
                     '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏'
+                        | '⣾' | '⣽' | '⣻' | '⢿' | '⡿' | '⣟' | '⣯' | '⣷'
+                        | '◐' | '◓' | '◑' | '◒' | '◴' | '◷' | '◶' | '◵'
+                        | '✢' | '✳' | '✶' | '✻' | '✽'
                 )
             }) || [
                 "esc to interrupt",
+                "esc to cancel",
+                "ctrl+c to",
                 "thinking",
                 "working",
                 "running",
@@ -1347,6 +1359,19 @@ pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
                 "writing",
                 "editing",
                 "generating",
+                "executing",
+                "responding",
+                "analyzing",
+                "planning",
+                "streaming",
+                "思考中",
+                "运行中",
+                "执行中",
+                "生成中",
+                "搜索中",
+                "读取中",
+                "处理中",
+                "按 esc",
             ]
             .iter()
             .any(|pat| contains_ci(line, pat)))
@@ -1374,9 +1399,17 @@ pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
     ))
 }
 
+/// 仅匹配内置 Agent 的 [`effective_status_with_custom`] 便捷包装（供不持有自定义配置的调用方使用）。
+pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
+    effective_status_with_custom(tab, &[])
+}
+
 /// 当启发式状态为 `Blocked` 时，判断是否仅命中 `"press enter"` 而未出现 `[y/n]` 等字符选项。
-pub(super) fn heuristic_press_enter_only(tab: &TermTab) -> bool {
-    if tab.status.is_some() || detect_agent_name(tab).is_none() {
+pub(super) fn heuristic_press_enter_only_with_custom(
+    tab: &TermTab,
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+) -> bool {
+    if tab.status.is_some() || pane_agent_name_with_custom(tab, custom_agents).is_none() {
         return false;
     }
     let mut saw_press_enter = false;
@@ -1386,7 +1419,7 @@ pub(super) fn heuristic_press_enter_only(tab: &TermTab) -> bool {
         .rev()
         .map(|row| logical_text(row).trim())
         .filter(|s| !s.is_empty())
-        .take(8)
+        .take(12)
     {
         if [
             "[y/n]",
@@ -1572,8 +1605,13 @@ impl TincApp {
             w.field_opt_str("tag", tag);
             w.field_opt_display("exit", exit_code);
             w.field_bool("ended", tab.ended.is_some());
-            w.field_opt_str("agent", pane_agent_name(tab));
-            if let Some((status, inferred)) = effective_status(tab) {
+            w.field_opt_str(
+                "agent",
+                pane_agent_name_with_custom(tab, &self.prefs_state.prefs.custom_agents),
+            );
+            if let Some((status, inferred)) =
+                effective_status_with_custom(tab, &self.prefs_state.prefs.custom_agents)
+            {
                 w.field_object("status", |w| write_status_json(w, &status, inferred));
             }
         });
@@ -1949,5 +1987,45 @@ mod tests {
             assert_eq!(super::pane_effective_busy(&tab), Some(proc_name));
             assert_eq!(super::pane_effective_mark(&tab), Some(TabMark::Busy));
         }
+    }
+
+    #[test]
+    fn custom_agent_heuristic_status_detects_working_and_idle() {
+        use crate::app::settings::prefs::CustomAgentConfig;
+        use crate::app::terminal::TermTab;
+        use winc_pty::protocol::{Line, Marks, Size, StatusState};
+
+        let custom = vec![CustomAgentConfig {
+            name: "Killi".to_owned(),
+            command: "killi".to_owned(),
+            inline_args: String::new(),
+            continue_args: String::new(),
+        }];
+        let mut tab = TermTab::new(
+            1,
+            Size {
+                cols: 80,
+                rows: 24,
+                width: 0,
+                height: 0,
+            },
+        );
+        tab.process = "killi".to_owned();
+        tab.rows.push(Line {
+            text: "⠋ 思考中… (esc to cancel)".to_owned(),
+            runs: Vec::new(),
+            wrapped: false,
+            marks: Marks::default(),
+        });
+        let (st, inferred) = super::effective_status_with_custom(&tab, &custom)
+            .expect("custom agent should produce heuristic status");
+        assert!(inferred);
+        assert_eq!(st.state, StatusState::Working);
+        assert_eq!(st.app.as_deref(), Some("Killi"));
+
+        tab.rows.last_mut().unwrap().text = "> ".to_owned();
+        let (idle_st, _) = super::effective_status_with_custom(&tab, &custom)
+            .expect("idle custom agent should produce idle status");
+        assert_eq!(idle_st.state, StatusState::Idle);
     }
 }

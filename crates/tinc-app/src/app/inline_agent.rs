@@ -92,6 +92,14 @@ pub(crate) struct PromptIdleCol {
     pub user_typed: bool,
 }
 
+/// 记录通过 `?` 快捷指令提交、尚未返回提示符的窗格运行态（无 Hooks / 无 spinner 时也驱动蓝色忙碌状态点）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InlineRunningPane {
+    pub pane_id: u16,
+    pub started_at: std::time::Instant,
+    pub seen_busy: bool,
+}
+
 /// 窗口级行内 `?` Agent 状态容器（整体装箱挂载于 `TincApp`，仅占 8 字节）。
 #[derive(Default)]
 pub(crate) struct InlineAgentState {
@@ -114,6 +122,8 @@ pub(crate) struct InlineAgentState {
     pub last_window_focus_at: Option<std::time::Instant>,
     /// 最近一次由键盘事件直接处理 `?` / `？` 的时刻（唤起或 `??` 逃逸），用于抑制同一次物理按键随后产生的重复 `Ime::Commit`。
     pub last_question_key_at: Option<std::time::Instant>,
+    /// 正在执行单次 `?` 快捷指令的窗格集合（无 Hooks / 无 spinner 时兜底显示忙碌状态）。
+    pub running_panes: Vec<InlineRunningPane>,
 }
 
 /// 终端按键对 Shell Vi 模式 `Esc` 抑制态的状态转移动作。
@@ -153,6 +163,55 @@ impl InlineAgentState {
     #[inline]
     pub(crate) fn clear_vi_esc(&mut self, pane_id: u16) {
         self.vi_esc_panes.retain(|&id| id != pane_id);
+    }
+
+    /// 标记指定窗格刚提交了单次 `?` 快捷指令。
+    pub(crate) fn mark_running(&mut self, pane_id: u16, now: std::time::Instant) {
+        if let Some(entry) = self.running_panes.iter_mut().find(|e| e.pane_id == pane_id) {
+            entry.started_at = now;
+            entry.seen_busy = false;
+        } else {
+            self.running_panes.push(InlineRunningPane {
+                pane_id,
+                started_at: now,
+                seen_busy: false,
+            });
+        }
+    }
+
+    /// 清除指定窗格的单次 `?` 快捷指令运行态。
+    pub(crate) fn clear_running(&mut self, pane_id: u16) {
+        self.running_panes.retain(|e| e.pane_id != pane_id);
+    }
+
+    /// 同步单个窗格的快捷指令运行态；返回 `true` 表示应兜底显示忙碌状态。
+    pub(crate) fn sync_running_pane(
+        &mut self,
+        pane_id: u16,
+        ended: bool,
+        idle_prompt: bool,
+        now: std::time::Instant,
+    ) -> bool {
+        let Some(pos) = self.running_panes.iter().position(|e| e.pane_id == pane_id) else {
+            return false;
+        };
+        if ended {
+            self.running_panes.swap_remove(pos);
+            return false;
+        }
+        if !idle_prompt {
+            self.running_panes[pos].seen_busy = true;
+            return true;
+        }
+        let expired = self.running_panes[pos].seen_busy
+            || now.saturating_duration_since(self.running_panes[pos].started_at)
+                >= std::time::Duration::from_secs(2);
+        if expired {
+            self.running_panes.swap_remove(pos);
+            false
+        } else {
+            true
+        }
     }
 
     /// 返回指定窗格上一次选择过的目标 Agent（若有）。
@@ -1365,6 +1424,7 @@ impl TincApp {
         self.tabs_state.agent_panel.inline_agent.clear_pane_agent(pane_id);
         self.tabs_state.agent_panel.inline_agent.clear_pane_session(pane_id);
         self.tabs_state.agent_panel.inline_agent.clear_prompt_idle_col(pane_id);
+        self.tabs_state.agent_panel.inline_agent.clear_running(pane_id);
         self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
             .tabs_state.agent_panel.inline_agent
@@ -1387,6 +1447,7 @@ impl TincApp {
         self.tabs_state.agent_panel.inline_agent.pane_agents.clear();
         self.tabs_state.agent_panel.inline_agent.pane_sessions.clear();
         self.tabs_state.agent_panel.inline_agent.prompt_idle_cols.clear();
+        self.tabs_state.agent_panel.inline_agent.running_panes.clear();
         self.tabs_state.agent_panel.inline_agent.clear_question_key_guard();
         self.tabs_state.agent_panel.inline_agent.stashed.clear();
         if self.tabs_state.agent_panel.inline_agent.active.take().is_some() {
@@ -1635,6 +1696,11 @@ impl TincApp {
                     .inline_agent
                     .record_pane_session(pane_id, resolved_target, cwd);
             }
+            self.tabs_state
+                .agent_panel
+                .inline_agent
+                .mark_running(pane_id, std::time::Instant::now());
+            self.invalidate_agent_panel_cache();
             self.send_bytes_to_pane(pane_id, bytes);
         }
     }
@@ -1690,5 +1756,32 @@ mod draft_stash_tests {
         assert_eq!(taken.pane_id, 9);
         assert_eq!(taken.field.text(), "mine");
         assert!(state.stashed.iter().all(|p| p.pane_id != 9));
+    }
+
+    #[test]
+    fn sync_running_pane_tracks_grace_window_busy_and_prompt_return() {
+        let mut state = InlineAgentState::default();
+        let t0 = std::time::Instant::now();
+        state.mark_running(3, t0);
+
+        // 启动宽限期内尚未切到前台子进程时仍视为运行中。
+        assert!(state.sync_running_pane(3, false, true, t0 + std::time::Duration::from_millis(200)));
+        // 变为忙碌后记录 seen_busy。
+        assert!(state.sync_running_pane(3, false, false, t0 + std::time::Duration::from_millis(300)));
+        assert!(state.running_panes[0].seen_busy);
+        // 回到空闲提示符后立即清除。
+        assert!(!state.sync_running_pane(3, false, true, t0 + std::time::Duration::from_millis(400)));
+        assert!(state.running_panes.is_empty());
+
+        // 若始终未进入忙碌态，超过 2s 宽限期自动过期清除。
+        state.mark_running(4, t0);
+        assert!(state.sync_running_pane(4, false, true, t0 + std::time::Duration::from_millis(1900)));
+        assert!(!state.sync_running_pane(4, false, true, t0 + std::time::Duration::from_secs(2)));
+        assert!(state.running_panes.is_empty());
+
+        // 已退出立即清除。
+        state.mark_running(5, t0);
+        assert!(!state.sync_running_pane(5, true, false, t0 + std::time::Duration::from_millis(10)));
+        assert!(state.running_panes.is_empty());
     }
 }

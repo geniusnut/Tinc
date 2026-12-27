@@ -392,9 +392,12 @@ impl TincApp {
                 self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
             }
             Some(agent_panel::AgentPanelHit::PaneCellApprove(pane_id)) => {
-                let enter_only = self
-                    .pane_by_id(pane_id)
-                    .is_some_and(ipc_ops::heuristic_press_enter_only);
+                let enter_only = self.pane_by_id(pane_id).is_some_and(|p| {
+                    ipc_ops::heuristic_press_enter_only_with_custom(
+                        p,
+                        &self.prefs_state.prefs.custom_agents,
+                    )
+                });
                 self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
             }
             Some(agent_panel::AgentPanelHit::PaneCell(pane_id)) => {

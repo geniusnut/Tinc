@@ -1405,6 +1405,7 @@ impl TincApp {
                 let mut notify_attention = false;
                 let mut unseen_changed = false;
                 let mut was_busy = false;
+                let mut check_clear_status = false;
                 let mut started_ssh_target: Option<String> = None;
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     was_busy = !ipc_ops::is_idle_shell_prompt(tab);
@@ -1431,10 +1432,8 @@ impl TincApp {
                         && tab.status.as_ref().is_some_and(|s| {
                             matches!(s.state, StatusState::Error | StatusState::Done)
                         })
-                        && ipc_ops::detect_agent_name(tab).is_none()
                     {
-                        tab.status = None;
-                        unseen_changed = true;
+                        check_clear_status = true;
                     }
                     if let Some(failed) = new_done {
                         if !is_viewed {
@@ -1445,6 +1444,19 @@ impl TincApp {
                             notify_attention = true;
                         }
                     }
+                }
+                if check_clear_status
+                    && self.pane_by_id(id).is_some_and(|tab| {
+                        ipc_ops::pane_agent_name_with_custom(
+                            tab,
+                            &self.prefs_state.prefs.custom_agents,
+                        )
+                        .is_none()
+                    })
+                    && let Some(tab) = self.pane_by_id_mut(id)
+                {
+                    tab.status = None;
+                    unseen_changed = true;
                 }
                 let folded = self.auto_fold_dsh_tool_blocks(id);
                 if folded && is_active {

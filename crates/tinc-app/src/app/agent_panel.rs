@@ -592,8 +592,23 @@ impl TincApp {
             for pane in tab.split_order() {
                 live_ids.push(pane.id);
                 let is_viewed = self.is_pane_viewed(pane.id);
-                let eff = effective_status(pane);
-                let raw_tuple = eff.as_ref().map(|(s, inferred)| (s.state, *inferred));
+                let inline_running = self.tabs_state.agent_panel.inline_agent.sync_running_pane(
+                    pane.id,
+                    pane.ended.is_some(),
+                    ipc_ops::is_idle_shell_prompt(pane),
+                    now,
+                );
+                let eff = ipc_ops::effective_status_with_custom(
+                    pane,
+                    &self.prefs_state.prefs.custom_agents,
+                );
+                let raw_tuple = match eff.as_ref().map(|(s, inferred)| (s.state, *inferred)) {
+                    None if inline_running => Some((StatusState::Working, true)),
+                    Some((StatusState::Idle, _)) if inline_running => {
+                        Some((StatusState::Working, true))
+                    }
+                    other => other,
+                };
                 let tracker = self
                     .tabs_state.agent_panel
                     .heuristic_states
@@ -647,10 +662,13 @@ impl TincApp {
                 } else {
                     None
                 };
-                let inferred = eff.as_ref().is_some_and(|(_, inf)| *inf);
+                let inferred = raw_tuple.is_some_and(|(_, inf)| inf);
                 let approve_enter_only = transition.visual_state == AgentVisualState::Blocked
                     && matches!(status_kind, None | Some(StatusKind::Permission))
-                    && ipc_ops::heuristic_press_enter_only(pane);
+                    && ipc_ops::heuristic_press_enter_only_with_custom(
+                        pane,
+                        &self.prefs_state.prefs.custom_agents,
+                    );
                 // 懒计算 `summary`：仅在面板或浮窗可见时拼接原生 OSC 7501 `title`/`msg`，平时零分配。
                 let summary = extract_pane_summary(status_ref, need_summary);
 
@@ -678,6 +696,10 @@ impl TincApp {
         self.tabs_state.agent_panel
             .heuristic_states
             .retain(|id, _| live_ids.contains(id));
+        self.tabs_state.agent_panel
+            .inline_agent
+            .running_panes
+            .retain(|e| live_ids.contains(&e.pane_id));
         self.tabs_state.agent_panel.scratch_live_ids = live_ids;
         self.sync_session_history_live_panes();
 
