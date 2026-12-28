@@ -64,7 +64,7 @@ pub(super) fn shutdown_watchers() {
 pub(crate) fn has_watchers() -> bool {
     #[cfg(unix)]
     {
-        WATCHER_COUNT.load(Ordering::Relaxed) > 0
+        WATCHER_COUNT.load(Ordering::Acquire) > 0
     }
     #[cfg(not(unix))]
     {
@@ -190,8 +190,13 @@ fn accept_watch_client(
         return;
     }
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
-    if write_watch_line(&mut stream, r#"{"ok":true,"event":"ready"}"#) {
-        clients.push(WatchClient { stream, pane, tag });
+    // 先登记订阅者并发布计数，再发送 ready：否则客户端读到 ready 后立刻 publish 时
+    // `has_watchers()` 可能仍看到 0，导致事件被静默丢弃（测试偶发超时所在竞态）。
+    let idx = clients.len();
+    clients.push(WatchClient { stream, pane, tag });
+    WATCHER_COUNT.store(clients.len(), Ordering::Release);
+    if !write_watch_line(&mut clients[idx].stream, r#"{"ok":true,"event":"ready"}"#) {
+        clients.remove(idx);
         WATCHER_COUNT.store(clients.len(), Ordering::Release);
     }
 }
