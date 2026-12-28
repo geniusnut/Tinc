@@ -100,3 +100,65 @@ fn classify_session_activity_separates_active_from_idle() {
         true
     ));
 }
+
+#[test]
+fn apply_frame_with_smooth_scroll_handles_slack_clear_and_requested() {
+    use winc_pty::protocol::{Cursor, Frame, Line, Modes, Size};
+
+    let make_tab = |history_end: u64, slack: f32| {
+        let mut tab = crate::app::terminal::TermTab::new(
+            1,
+            Size {
+                cols: 80,
+                rows: 4,
+                width: 0,
+                height: 0,
+            },
+        );
+        tab.rows = (0..4)
+            .map(|i| Line {
+                text: format!("row-{i}"),
+                ..Line::default()
+            })
+            .collect();
+        tab.history = (0, history_end);
+        tab.slack = slack;
+        tab.requested = Some((0, 10));
+        tab
+    };
+    let make_frame = |history_end: u64, scroll: u16, cleared: u64| Frame {
+        cols: 80,
+        rows: 4,
+        full: false,
+        scroll,
+        lines: Vec::new(),
+        cursor: Cursor::default(),
+        modes: Modes::default(),
+        keyboard: 0,
+        history: (0, history_end),
+        cleared,
+    };
+
+    // 首次滚屏扣除 `slack` 消除顶部停滞死区，同时预填缓存且不覆盖在途 `requested`。
+    let mut tab = make_tab(0, 0.3);
+    let (clear, grown) = super::apply_frame_with_smooth_scroll(&mut tab, make_frame(1, 1, 0), true);
+    assert!(!clear);
+    assert!((grown - 0.7).abs() < 1e-6);
+    assert_eq!(tab.requested, Some((0, 10)));
+    assert_eq!(tab.line(0).map(|l| l.text.as_str()), Some("row-0"));
+
+    // 清屏（`cleared` 变化）立即请求清除平滑滚动动画。
+    let mut cleared_tab = make_tab(5, 0.0);
+    let (clear2, grown2) =
+        super::apply_frame_with_smooth_scroll(&mut cleared_tab, make_frame(6, 1, 5), true);
+    assert!(clear2);
+    assert_eq!(grown2, 0.0);
+
+    // 高度变化（拖拽缩放期间 `grid_rows != rows.len()`）不触发平滑滚动。
+    let mut resizing_tab = make_tab(5, 0.0);
+    resizing_tab.shown = 6;
+    let (clear3, grown3) =
+        super::apply_frame_with_smooth_scroll(&mut resizing_tab, make_frame(6, 1, 0), true);
+    assert!(clear3);
+    assert_eq!(grown3, 0.0);
+}

@@ -1102,6 +1102,7 @@ impl TincApp {
             false
         };
         if scrolled {
+            self.tabs_state.pane_ui.smooth_scrolls.remove(&target_id);
             self.fetch_missing_history_for(target_id);
             self.request_redraw_with(perf::RedrawCause::Wheel);
         }

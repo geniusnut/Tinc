@@ -144,12 +144,75 @@ impl TincApp {
         }
     }
 
+    /// 判断当前窗口是否允许运行平滑滚动输出动画（偏好开启、动画开启、窗口可见且未打开设置）。
+    pub(super) fn smooth_scroll_enabled(&self) -> bool {
+        self.prefs_state.prefs.smooth_scroll_output
+            && self.animations_enabled()
+            && !self.is_hidden()
+            && !self.settings.open
+    }
+
+    /// 判断指定窗格当前是否正在展示行内 `?` Agent 快捷指令输入框。
+    pub(super) fn pane_has_inline_agent(&self, pane_id: u16) -> bool {
+        self.tabs_state
+            .agent_panel
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.pane_id == pane_id)
+    }
+
+    /// 返回指定窗格当前平滑滚动输出偏移量（行，不满足条件时恒为 `0.0`）。
+    pub(crate) fn pane_smooth_scroll_offset_for(&self, pane: &TermTab) -> f32 {
+        if !pane_allows_smooth_scroll(pane)
+            || !self.smooth_scroll_enabled()
+            || self.pane_has_inline_agent(pane.id)
+        {
+            return 0.0;
+        }
+        self.tabs_state
+            .pane_ui
+            .smooth_scrolls
+            .get(&pane.id)
+            .map_or(0.0, |a| a.offset_rows)
+    }
+
+    /// 推进所有窗格的平滑滚动输出动画；返回是否仍有动画播放或刚落位需要补终帧。
+    fn tick_smooth_scrolls(&mut self, now: Instant) -> bool {
+        if self.tabs_state.pane_ui.smooth_scrolls.is_empty() {
+            return false;
+        }
+        if !self.smooth_scroll_enabled() {
+            self.tabs_state.pane_ui.smooth_scrolls.clear();
+            return true;
+        }
+        let inline_pane = self
+            .tabs_state
+            .agent_panel
+            .inline_agent
+            .active
+            .as_ref()
+            .map(|p| p.pane_id);
+        let active_group = self.tabs_state.tabs.get(self.tabs_state.active);
+        let before = self.tabs_state.pane_ui.smooth_scrolls.len();
+        self.tabs_state.pane_ui.smooth_scrolls.retain(|&pane_id, anim| {
+            let valid = inline_pane != Some(pane_id)
+                && active_group
+                    .and_then(|group| group.panes().find(|pane| pane.id == pane_id))
+                    .is_some_and(pane_allows_smooth_scroll);
+            valid && anim.advance(now)
+        });
+        !self.tabs_state.pane_ui.smooth_scrolls.is_empty()
+            || self.tabs_state.pane_ui.smooth_scrolls.len() != before
+    }
+
     /// 响应系统窗口遮挡状态变化：完全遮挡时立即停止 `DisplayLink`（0 FPS）并回收离屏缓存，重新可见时按需重绘。
     pub(crate) fn on_occluded(&mut self, occluded: bool) {
         let was_occluded = self.runtime_caches.render_cache.window_cache.occluded;
         self.runtime_caches.render_cache.window_cache.occluded = occluded;
         self.refresh_minimized();
         if occluded {
+            self.tabs_state.pane_ui.smooth_scrolls.clear();
             self.set_display_link_running(false);
             self.release_offscreen_caches();
         } else if should_redraw_on_unoccluded(
@@ -351,6 +414,8 @@ impl TincApp {
                 .tabs_state.pane_ui.bell_flashes
                 .values()
                 .any(|at| at.elapsed() < BELL_FLASH)
+            || (self.smooth_scroll_enabled()
+                && !self.tabs_state.pane_ui.smooth_scrolls.is_empty())
         {
             return true;
         }
@@ -435,6 +500,7 @@ impl TincApp {
         }
         let pty_tick = std::mem::take(&mut self.runtime_caches.timers.pty_pending_redraw);
         let frame_start = Instant::now();
+        self.tick_smooth_scrolls(frame_start);
         let t_redraw = self.runtime_caches.render_cache.perf.is_some().then_some(frame_start);
         if pty_tick
             && !self.window_host.flags.dirty
@@ -767,6 +833,30 @@ impl TincApp {
         if animations && (self.has_active_popup_animation() || self.has_visible_probe_spinner()) {
             anim_running = true;
         }
+        if !self.tabs_state.pane_ui.smooth_scrolls.is_empty() && self.tick_smooth_scrolls(now) {
+            if !self.tabs_state.pane_ui.smooth_scrolls.is_empty() && self.smooth_scroll_enabled() {
+                if use_display_link {
+                    run_display_link = true;
+                } else {
+                    let delay = self.frame_interval();
+                    let next = self
+                        .runtime_caches
+                        .render_cache
+                        .window_cache
+                        .last_draw
+                        .map_or(now, |last| last + delay);
+                    if now >= next {
+                        redraw = true;
+                        let after = now + delay;
+                        due = Some(due.map_or(after, |d| d.min(after)));
+                    } else {
+                        due = Some(due.map_or(next, |d| d.min(next)));
+                    }
+                }
+            } else {
+                redraw = true;
+            }
+        }
         if anim_running {
             if use_display_link {
                 run_display_link = true;
@@ -960,6 +1050,11 @@ impl TincApp {
         }
         due
     }
+}
+
+/// 判断指定窗格自身状态是否允许叠加平滑滚动输出（停在底部且不在备用屏）。
+pub(super) fn pane_allows_smooth_scroll(pane: &TermTab) -> bool {
+    pane.scroll == 0 && pane.scroll_frac == 0.0 && !pane.modes.has(Modes::ALT_SCREEN)
 }
 
 /// 清理过期高亮记录并计算下一帧刷新调度。

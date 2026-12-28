@@ -116,6 +116,62 @@ pub(crate) fn classify_pane_session_activity(
     }
 }
 
+/// 对单个窗格应用终端帧，并在满足条件时预捕滚出行写入本地缓存以驱动平滑滚动输出。
+/// 返回 `(是否应立即清除平滑滚动动画, 本帧新增的平滑滚动偏移行数)`。
+pub(super) fn apply_frame_with_smooth_scroll(
+    tab: &mut TermTab,
+    frame: winc_pty::protocol::Frame,
+    smooth_enabled: bool,
+) -> (bool, f32) {
+    let allows_before = super::render_loop::pane_allows_smooth_scroll(tab);
+    let next_alt = frame.modes.has(Modes::ALT_SCREEN);
+    let cleared_changed = frame.cleared != tab.cleared;
+    let old_history_1 = tab.history.1;
+    let grown = frame.history.1.saturating_sub(old_history_1);
+    let scroll_rows = usize::from(frame.scroll);
+    let height_same = tab.rows.len() == usize::from(frame.rows)
+        && tab.grid_rows() == tab.rows.len();
+
+    let mut clear_smooth = false;
+    let mut smooth_grown = 0.0_f32;
+    let pre_captured = if frame.full || !allows_before || next_alt || cleared_changed || !height_same {
+        clear_smooth = true;
+        None
+    } else if smooth_enabled && grown > 0 {
+        if grown as usize == scroll_rows && scroll_rows <= tab.rows.len() {
+            let initial = if old_history_1 == 0 {
+                (scroll_rows as f32 - tab.slack).max(0.0)
+            } else {
+                scroll_rows as f32
+            };
+            if initial >= super::ui_state::SMOOTH_SCROLL_EPS_ROWS {
+                let max_keep = super::ui_state::SMOOTH_SCROLL_MAX_ROWS.ceil() as usize + 2;
+                let keep = scroll_rows.min(max_keep);
+                let start_idx = scroll_rows - keep;
+                let lines = tab.rows[start_idx..scroll_rows].to_vec();
+                smooth_grown = initial;
+                Some((old_history_1 + start_idx as u64, lines))
+            } else {
+                None
+            }
+        } else {
+            clear_smooth = true;
+            None
+        }
+    } else {
+        None
+    };
+
+    let prev_requested = tab.requested;
+    tab.apply(frame);
+    if let Some((start_line, lines)) = pre_captured {
+        tab.store_history(start_line, lines);
+        // 不清除在途历史拉取标记，避免随后 `fetch_missing_history_for` 重复发请求。
+        tab.requested = prev_requested;
+    }
+    (clear_smooth, smooth_grown)
+}
+
 /// 纯函数判定优雅关窗/退出时某个 `pty-daemon` 窗格是否应保留在后台（Detach）还是立即结束（Kill）。
 pub(crate) fn should_keep_daemon_session(
     mode: settings::prefs::LocalKeepAlive,
@@ -1050,11 +1106,18 @@ impl TincApp {
                 if self.tabs_state.header_state.hover_state.hover_link_key.is_some_and(|(pane, _, _, _)| pane == id) {
                     self.tabs_state.header_state.hover_state.hover_link_key = None;
                 }
+                let smooth_enabled = active
+                    && self.smooth_scroll_enabled()
+                    && !self.pane_has_inline_agent(id);
                 let check_remote_probe = self.pane_has_ssh_control(id);
                 let mut has_remote_signal = check_remote_probe
                     && frame.lines.iter().any(|(_, l)| !l.text.trim().is_empty());
+                let mut clear_smooth = false;
+                let mut smooth_grown: f32 = 0.0;
                 if let Some(tab) = self.pane_by_id_mut(id) {
-                    tab.apply(frame);
+                    let (clear, grown) = apply_frame_with_smooth_scroll(tab, frame, smooth_enabled);
+                    clear_smooth = clear;
+                    smooth_grown = grown;
                     if let Some(blocks) = tab.early_blocks.take() {
                         tab.set_blocks(blocks);
                     }
@@ -1062,6 +1125,17 @@ impl TincApp {
                     if check_remote_probe {
                         has_remote_signal |= !tab.cwd.is_empty() || !tab.title.is_empty();
                     }
+                }
+                if clear_smooth {
+                    self.tabs_state.pane_ui.smooth_scrolls.remove(&id);
+                } else if smooth_grown > 0.0 {
+                    let now = Instant::now();
+                    self.tabs_state
+                        .pane_ui
+                        .smooth_scrolls
+                        .entry(id)
+                        .and_modify(|anim| anim.add_rows(smooth_grown, now))
+                        .or_insert_with(|| super::ui_state::SmoothScrollAnim::new(smooth_grown, now));
                 }
                 if has_remote_signal {
                     self.maybe_probe_remote_capabilities(id);
@@ -1475,6 +1549,7 @@ impl TincApp {
             }
             FromHelper::Exited { tab: id, code, .. } => {
                 self.tabs_state.pane_ui.elevated_panes.remove(&id);
+                self.tabs_state.pane_ui.smooth_scrolls.remove(&id);
                 let typed = self.pane_by_id_mut(id).is_some_and(|tab| {
                     tab.ended = Some(TabEnd::Exited(code));
                     tab.typed
@@ -1494,6 +1569,7 @@ impl TincApp {
             }
             FromHelper::Disconnected { tab: id } => {
                 self.tabs_state.pane_ui.elevated_panes.remove(&id);
+                self.tabs_state.pane_ui.smooth_scrolls.remove(&id);
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                 }

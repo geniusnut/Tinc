@@ -112,6 +112,12 @@ impl SettingKey {
                 None,
                 "scrollback history 缓冲 历史 回滚",
             ),
+            SettingKey::SmoothScrollOutput => (
+                Page::Terminal,
+                tr("平滑滚动输出", "Smooth Scroll Output"),
+                None,
+                "smooth scroll output animation line roll 平滑 滚动 输出 动画 上屏 过渡",
+            ),
             SettingKey::Contrast => (
                 Page::Appearance,
                 tr("最低对比度", "Minimum Contrast"),

@@ -1150,6 +1150,13 @@ fn draw_setting_row(
             app.prefs_state.prefs.close_on_clean_exit,
             Hit::CloseOnCleanExit,
         ),
+        SettingKey::SmoothScrollOutput => draw_switch_row(
+            app,
+            frame,
+            meta,
+            app.prefs_state.prefs.smooth_scroll_output,
+            Hit::SmoothScrollOutput,
+        ),
         SettingKey::QuickTerminalWidth => {
             let cur = app.prefs_state.prefs.quick_terminal_width;
             let mut value_buf = [0u8; 24];

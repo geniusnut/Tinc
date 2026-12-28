@@ -174,6 +174,7 @@ impl TincApp {
         self.tabs_state.pane_ui.elevated_panes.remove(&id);
         self.tabs_state.pane_ui.external_writes.remove(&id);
         self.tabs_state.pane_ui.bell_flashes.remove(&id);
+        self.tabs_state.pane_ui.smooth_scrolls.remove(&id);
         self.runtime_caches.request_state.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
         if self.tabs_state.search_state.find.as_ref().is_some_and(|f| f.tab == id) {
