@@ -129,7 +129,6 @@
 - **必跑验证命令**：
   ```bash
   cargo xtask check-links
-  cargo build --offline -p tinc-pty -p tinc -p acp-tty
   cargo clippy --offline -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
   cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
   ```

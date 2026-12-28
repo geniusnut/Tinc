@@ -95,6 +95,8 @@ impl TincApp {
                 portal_parent: None,
                 #[cfg(all(unix, not(target_os = "macos")))]
                 wayland_shadow: None,
+                #[cfg(all(unix, not(target_os = "macos")))]
+                xim_proxy: None,
         });
         let initial_shared_history = state::SharedUiState {
             search_history: search_history.clone(),
@@ -303,6 +305,8 @@ impl TincApp {
                     perf: perf::PerfStats::from_env(window_key).map(Box::new),
                 }),
                 remote_collab: Box::default(),
+                #[cfg(target_os = "macos")]
+                reduce_motion_cache: std::cell::Cell::new(None),
             }),
         }
     }

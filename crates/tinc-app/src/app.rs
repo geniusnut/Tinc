@@ -215,8 +215,14 @@ pub(crate) struct ScratchState {
     pub(crate) text: std::cell::RefCell<String>,
     /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
     pub(crate) pane_ids: Vec<u16>,
-    /// 绘制 `draw_header_tabs` 时复用的标签宽度临时缓冲。
+    /// 绘制 `draw_header_tabs` 时复用的标签名称宽度临时缓冲。
     pub(crate) tab_names: Vec<f32>,
+    /// 绘制 `draw_header_tabs` 时复用的标签排版宽度临时缓冲。
+    pub(crate) tab_widths: Vec<f32>,
+    /// 绘制 Agent 侧栏列表时复用的命中区域临时缓冲。
+    pub(crate) agent_panel_hits: Vec<(cpui_render::Rect, crate::app::agent_panel::AgentPanelHit)>,
+    /// 绘制 Agent 浮窗时复用的命中区域临时缓冲。
+    pub(crate) agent_popover_hits: Vec<(cpui_render::Rect, crate::app::agent_panel::AgentPanelHit)>,
     /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
     pub(crate) marks: Vec<(usize, usize, cpui_render::Color)>,
 }

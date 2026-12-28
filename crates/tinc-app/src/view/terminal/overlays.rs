@@ -262,7 +262,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     if app.tabs_state.tabs.is_empty() {
         return None;
     }
-    let up = app.transport_state.paste_state.upload_progress.clone()?;
+    let up = app.transport_state.paste_state.upload_progress.as_deref()?;
     if !up.visible() {
         return None;
     }
@@ -365,21 +365,17 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
     if app.tabs_state.tabs.is_empty() {
         return;
     }
-    let (err, level, action_label, leaving_at) = if let Some(err) = app.tabs_state.header_state.toast.error.clone() {
-        (
-            err,
-            app.tabs_state.header_state.toast.level,
-            app.tabs_state.header_state.toast.action.as_ref().map(|a| a.label.clone()),
-            None,
-        )
-    } else if let Some((err, level, action, at)) = app.tabs_state.header_state.toast.leaving.clone() {
-        (err, level, action.map(|a| a.label), Some(at))
+    let (err, level, raw_action_label, leaving_at) = if let Some(err) = app.tabs_state.header_state.toast.error.as_deref() {
+        let action = app.tabs_state.header_state.toast.action.as_ref().map(|a| a.label.as_str());
+        (err, app.tabs_state.header_state.toast.level, action, None)
+    } else if let Some((err, level, action, at)) = app.tabs_state.header_state.toast.leaving.as_ref() {
+        (err.as_str(), *level, action.as_ref().map(|a| a.label.as_str()), Some(*at))
     } else {
         return;
     };
 
     // 可执行动作显式带上键位提示，键盘可用性不再靠发现式探索。
-    let action_label = action_label.map(|label| {
+    let action_label = raw_action_label.map(|label| {
         let hint = if cfg!(target_os = "macos") {
             "⌘↩"
         } else {
@@ -396,7 +392,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         Some((head, tail)) if !head.trim().is_empty() && !tail.trim().is_empty() => {
             (head.trim(), Some(tail.trim()))
         }
-        _ => (err.as_str(), None),
+        _ => (err, None),
     };
 
     let action_btn_w = action_label

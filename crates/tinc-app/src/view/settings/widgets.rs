@@ -571,20 +571,47 @@ pub(super) fn draw_search_results(
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let q = app.settings.search.text().trim().to_lowercase();
-    let matches = |key: SettingKey| -> bool {
-        let spec = key.spec();
-        spec.title.to_lowercase().contains(&q)
-            || spec.keywords.to_lowercase().contains(&q)
-            || spec.desc.is_some_and(|d| d.to_lowercase().contains(&q))
+    let raw_query = app.settings.search.text().trim();
+    let locale_is_en = crate::i18n::is_en();
+    let cached = app.settings.search_match_cache.take();
+    let (raw_owned, q, groups) = match cached {
+        Some(cache) if cache.raw == raw_query && cache.locale_is_en == locale_is_en => {
+            (cache.raw, cache.lower, cache.groups)
+        }
+        _ => {
+            let raw_owned = raw_query.to_owned();
+            let q = raw_query.to_lowercase();
+            let matches = |key: SettingKey| -> bool {
+                let spec = key.spec();
+                spec.title.to_lowercase().contains(&q)
+                    || spec.keywords.to_lowercase().contains(&q)
+                    || spec.desc.is_some_and(|d| d.to_lowercase().contains(&q))
+            };
+            let groups: Vec<(Page, Vec<SettingKey>)> = Page::ALL
+                .iter()
+                .copied()
+                .filter(|&page| page != Page::About)
+                .filter_map(|page| {
+                    if page == Page::Shortcuts {
+                        return Some((page, Vec::new()));
+                    }
+                    let keys: Vec<SettingKey> = ALL_SETTINGS
+                        .iter()
+                        .copied()
+                        .filter(|&key| {
+                            key.is_available() && key.spec().page == page && matches(key)
+                        })
+                        .collect();
+                    (!keys.is_empty()).then_some((page, keys))
+                })
+                .collect();
+            (raw_owned, q, groups)
+        }
     };
 
     let mut drew_any = false;
-    for &page in Page::ALL {
-        if page == Page::About {
-            continue;
-        }
-        if page == Page::Shortcuts {
+    for (page, keys) in &groups {
+        if *page == Page::Shortcuts {
             let gap = if drew_any { SETTINGS_GROUP_GAP } else { 0.0 };
             let (next_y, matched_any) =
                 draw_shortcut_search_group(app, frame, GroupLayout::new(clip, x, w, y + gap), &q);
@@ -594,29 +621,27 @@ pub(super) fn draw_search_results(
             }
             continue;
         }
-        let keys: Vec<SettingKey> = ALL_SETTINGS
-            .iter()
-            .copied()
-            .filter(|&key| {
-                key.is_available() && key.spec().page == page && matches(key)
-            })
-            .collect();
-        if keys.is_empty() {
-            continue;
-        }
         if drew_any {
             y += SETTINGS_GROUP_GAP;
         }
-        y = draw_setting_group(app, frame, GroupLayout::new(clip, x, w, y), page.title(), &keys);
+        y = draw_setting_group(app, frame, GroupLayout::new(clip, x, w, y), page.title(), keys);
         drew_any = true;
     }
 
-    if !drew_any {
+    let bottom = if !drew_any {
         let row = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET, SETTINGS_ROW);
         ui_text(frame, app, row.x, row, tr("无匹配设置", "No matching settings"), p.text_muted, clip);
-        return row.bottom();
-    }
-    y
+        row.bottom()
+    } else {
+        y
+    };
+    app.settings.search_match_cache = Some(crate::app::settings::SettingsSearchCache {
+        raw: raw_owned,
+        locale_is_en,
+        lower: q,
+        groups,
+    });
+    bottom
 }
 
 pub(super) fn draw_separator(frame: &mut Frame<'_>, p: &Palette, x: f32, y: f32, w: f32, clip: Rect) {

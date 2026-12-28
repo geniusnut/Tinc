@@ -34,6 +34,7 @@ pub(in crate::view) mod confirm;
 pub(in crate::view) mod popup_menu;
 pub(in crate::view) mod settings;
 pub(crate) use settings::clear_about_logo_caches;
+pub(crate) use settings::overlay_card_rect as settings_overlay_card_rect;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use settings::window_icon_rgba;
 pub(crate) mod terminal;
@@ -219,6 +220,22 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_window_border(app, frame, full, 0.0);
 }
 
+/// 设置浮层打开时，底层背景是否正在播放不能复用背景快照的动画。
+///
+/// 供 `view::draw_contents` 与局部脏区判定共享，避免两处对“何时缓存 backdrop”的条件漂移。
+pub(crate) fn settings_overlay_bg_animating(app: &App) -> bool {
+    app.tabs_state.agent_panel.motion.is_some()
+        || !app.tabs_state.pane_ui.external_writes.is_empty()
+        || !app.tabs_state.pane_ui.bell_flashes.is_empty()
+        || app.transport_state.paste_state.upload_progress.is_some()
+}
+
+/// 设置浮层背景快照当前是否可用：无底层动画且快照完整覆盖 `full` 逻辑区域。
+pub(crate) fn settings_backdrop_covers(app: &App, full: Rect, scale: f32) -> bool {
+    !settings_overlay_bg_animating(app)
+        && app.settings.backdrop.as_ref().is_some_and(|base| base.covers(full, scale))
+}
+
 fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     if app.window_host.flags.is_settings_window {
         app.settings.backdrop = None;
@@ -233,14 +250,10 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
         }
         return;
     }
-    let bg_animating = app.tabs_state.agent_panel.motion.is_some()
-        || !app.tabs_state.pane_ui.external_writes.is_empty()
-        || !app.tabs_state.pane_ui.bell_flashes.is_empty()
-        || app.transport_state.paste_state.upload_progress.is_some();
+    let bg_animating = settings_overlay_bg_animating(app);
     if app.settings.open && app.window_host.confirm.is_none() {
-        if !bg_animating
+        if settings_backdrop_covers(app, frame.bounds(), frame.scale())
             && let Some(base) = app.settings.backdrop.take()
-            && base.covers(frame.bounds(), frame.scale())
         {
             frame.restore(&base, app.theme_state.palette.scrim_strong.alpha(0.0));
             app.settings.backdrop = Some(base);
@@ -899,7 +912,7 @@ pub(in crate::view) fn draw_popup_surface(
 }
 
 /// 浮层卡片出现/消失时的阴影外扩范围（逻辑像素，对齐 Winc `view/card.rs::CARD_SHADOW`）。
-const CARD_SHADOW: f32 = 24.0;
+pub(crate) const CARD_SHADOW: f32 = 24.0;
 
 /// 计算 Winc 同款三次缓出曲线下的 `(opacity, scale)`（对齐 `winc-app::animation::dialog_curve`）：
 /// - 打开：整体淡入 `0 → 1`，从 `95%` 放大到 `100%`；

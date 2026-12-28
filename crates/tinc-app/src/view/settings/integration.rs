@@ -294,16 +294,16 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
     let busy = app.settings.shell_command_busy;
 
     let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, tr("命令行工具", "CLI Command"), p.text, clip);
-    let (hint, hint_color): (String, Color) = if busy {
-        (tr("正在等待系统授权…", "Waiting for authorization…").to_owned(), p.accent)
+    let (hint, hint_color): (std::borrow::Cow<'static, str>, Color) = if busy {
+        (std::borrow::Cow::Borrowed(tr("正在等待系统授权…", "Waiting for authorization…")), p.accent)
     } else if let Some((msg, is_err)) = &app.settings.shell_command_notice {
-        (msg.clone(), if *is_err { p.error } else { p.accent })
+        (std::borrow::Cow::Owned(msg.clone()), if *is_err { p.error } else { p.accent })
     } else {
         match status {
-            InstallStatus::Installed => (tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc").to_owned(), p.text_dim),
-            InstallStatus::Outdated => (tr("已指向旧路径，可更新至当前版本", "Points to an older path; ready to update").to_owned(), p.text_dim),
-            InstallStatus::Occupied => (tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program").to_owned(), p.error),
-            InstallStatus::NotInstalled => (tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use").to_owned(), p.text_dim),
+            InstallStatus::Installed => (std::borrow::Cow::Borrowed(tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc")), p.text_dim),
+            InstallStatus::Outdated => (std::borrow::Cow::Borrowed(tr("已指向旧路径，可更新至当前版本", "Points to an older path; ready to update")), p.text_dim),
+            InstallStatus::Occupied => (std::borrow::Cow::Borrowed(tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program")), p.error),
+            InstallStatus::NotInstalled => (std::borrow::Cow::Borrowed(tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use")), p.text_dim),
         }
     };
 
@@ -314,7 +314,7 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
             row,
             end,
             IconActionRowTail {
-                hint: &hint,
+                hint: hint.as_ref(),
                 hint_color,
                 icon: RowActionIcon::Trash,
                 hit: Hit::ToggleShellCommand,
@@ -338,7 +338,7 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
             row,
             end,
             ActionRowTail {
-                hint: &hint,
+                hint: hint.as_ref(),
                 hint_color,
                 btn_label,
                 hit: Hit::ToggleShellCommand,
@@ -354,14 +354,14 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
 }
 
 pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let display = match app
+    let display: std::borrow::Cow<'static, str> = match app
         .config
         .terminal_shell
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        None => t!("settings-terminal-shell-default").to_owned(),
+        None => std::borrow::Cow::Borrowed(t!("settings-terminal-shell-default")),
         Some(raw) => {
             let matched = command_words(raw).and_then(|(prog, args)| {
                 app.runtime_caches.probes.shells
@@ -369,7 +369,10 @@ pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: 
                     .find(|s| s.program == prog && s.args == args)
                     .map(|s| s.name.clone())
             });
-            matched.unwrap_or_else(|| raw.to_owned())
+            match matched {
+                Some(name) => std::borrow::Cow::Owned(name),
+                None => std::borrow::Cow::Owned(raw.to_owned()),
+            }
         }
     };
     draw_popup_row(

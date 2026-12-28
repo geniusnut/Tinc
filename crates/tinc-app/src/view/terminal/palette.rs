@@ -14,8 +14,8 @@ use crate::theme::*;
 
 use super::super::{
     PopupAnchor, ScrollbarSpec, agent_icons, draw_bar_field, draw_card_fx, draw_card_ghost,
-    draw_popup_surface, draw_search_options, draw_thin_scrollbar, ellipsize, icons, measure_cached,
-    truncate_end, ui_text, ui_text_small,
+    draw_popup_surface, draw_search_options, draw_thin_scrollbar, ellipsize_cached, icons,
+    measure_cached, truncate_end, ui_text, ui_text_small,
 };
 
 /// 绘制命令面板主体返回的命中几何集合。
@@ -155,7 +155,7 @@ fn draw_card_contents(
     let right_color = write_top_right_status(pal, total, is_zh, p, &mut status_buf);
     if !status_buf.is_empty() {
         let max_hint_w = (card.w * 0.42).max(80.0);
-        let shown = ellipsize(frame, &status_buf, app.theme_state.fonts.ui_small, max_hint_w);
+        let shown = ellipsize_cached(app, frame, &status_buf, app.theme_state.fonts.ui_small, max_hint_w);
         let rw = measure_cached(app, frame, app.theme_state.fonts.ui_small, &shown);
         let rx = right_edge - rw;
         ui_text_small(frame, app, rx, top_rect, &shown, right_color, top_rect);
@@ -251,7 +251,7 @@ fn draw_card_contents(
                     }
                 }
                 let avail_w = (right_limit - label_x).max(40.0);
-                let drawn = ellipsize(frame, name, app.theme_state.fonts.ui, avail_w);
+                let drawn = ellipsize_cached(app, frame, name, app.theme_state.fonts.ui, avail_w);
                 let hits = matched_indices(&query_chars, &drawn);
                 let next_x = draw_highlighted_text(
                     app, frame, label_x, row, &drawn, &hits, p.text, p.accent, false, list_clip,
@@ -288,7 +288,7 @@ fn draw_card_contents(
                 }
                 let title = item.title();
                 let avail_w = (right_limit - text_x).max(40.0);
-                let drawn_title = ellipsize(frame, title, app.theme_state.fonts.ui, avail_w);
+                let drawn_title = ellipsize_cached(app, frame, title, app.theme_state.fonts.ui, avail_w);
                 let hit_chars = matched_indices(&query_chars, &drawn_title);
                 let next_x = draw_highlighted_text(
                     app, frame, text_x, row, &drawn_title, &hit_chars, p.text, p.accent, false, list_clip,
@@ -307,7 +307,7 @@ fn draw_card_contents(
                         item.group()
                     };
                     let sub_text =
-                        ellipsize(frame, sub_src, app.theme_state.fonts.ui_small, sub_avail);
+                        ellipsize_cached(app, frame, sub_src, app.theme_state.fonts.ui_small, sub_avail);
                     let sub_hits = if sub_text.len() == sub_src.len() {
                         matched_indices(&query_chars, &sub_text)
                     } else {
@@ -585,14 +585,15 @@ fn draw_title_with_subtitle(
     let (label_x, right_limit) = x_range;
     let (title, subtitle) = text;
     let avail_w = (right_limit - label_x).max(40.0);
-    let drawn = ellipsize(frame, title, app.theme_state.fonts.ui, avail_w);
+    let drawn = ellipsize_cached(app, frame, title, app.theme_state.fonts.ui, avail_w);
     let hits = matched_indices(query_chars, &drawn);
     let next_x = draw_highlighted_text(
         app, frame, label_x, row, &drawn, &hits, p.text, p.accent, false, clip,
     );
     if !subtitle.is_empty() && next_x + 32.0 < right_limit {
         let sub_x = next_x + 8.0;
-        let sub = ellipsize(
+        let sub = ellipsize_cached(
+            app,
             frame,
             subtitle,
             app.theme_state.fonts.ui_small,

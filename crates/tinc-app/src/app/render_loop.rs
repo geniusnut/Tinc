@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// 当前可见的转菊花/不确定进度条来源分类，供 `has_visible_probe_spinner` 与
+/// `header_spinner_only` 共享同一套来源判断，避免两处条件漂移。
+#[derive(Clone, Copy, Default)]
+struct SpinnerTargets {
+    /// 顶栏按钮上的转菊花（连接到… / 新建 Agent 探测）。
+    header: bool,
+    /// 除顶栏以外的转菊花或不确定进度条（行内 Agent、设置页、Toast、上传）。
+    other: bool,
+}
+
+impl SpinnerTargets {
+    fn any(self) -> bool {
+        self.header || self.other
+    }
+}
+
 impl TincApp {
     /// 收取 X11 XIM 产生的输入法事件（组字、提交与未被输入法消费的按键）并分发（对齐 Winc `poll_xim`）。
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -40,6 +56,8 @@ impl TincApp {
         let Some(window) = &self.window_host.window else {
             return;
         };
+        // 任何新的重绘请求都可能改变局部脏区之外的内容：清除仅限平滑滚动帧的脏区提示。
+        self.runtime_caches.timers.frame_damage = None;
         let was_dirty = self.window_host.flags.dirty;
         if !blink_only {
             self.blink.only_redraw = false;
@@ -69,18 +87,17 @@ impl TincApp {
         }
     }
 
-    /// 按当前显示器刷新率刷新缓存帧间隔（30–120Hz，未检测到时默认 60Hz）。
+    /// 按当前显示器刷新率刷新缓存帧间隔（低于 30Hz 或未检测到时按 60Hz，与 Winc 一致）。
     pub(crate) fn refresh_frame_interval(&mut self) {
         let mhz = self
             .window_host.window
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
-            .map(|v| v.clamp(30_000, 120_000));
-        self.runtime_caches.render_cache.window_cache.frame_interval = match mhz {
-            Some(rate) => Duration::from_nanos(1_000_000_000_000 / u64::from(rate)),
-            None => Duration::from_micros(16_667),
-        };
+            .filter(|&v| v >= 30_000)
+            .unwrap_or(60_000);
+        self.runtime_caches.render_cache.window_cache.frame_interval =
+            Duration::from_nanos(1_000_000_000_000 / u64::from(mhz));
     }
 
     /// 返回已缓存的显示器目标帧间隔。
@@ -97,7 +114,20 @@ impl TincApp {
     pub(crate) fn animations_enabled(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.config.ui_animations != Some(false) && !crate::macos::reduce_motion()
+            if self.config.ui_animations == Some(false) {
+                return false;
+            }
+            const REDUCE_MOTION_TTL: Duration = Duration::from_millis(500);
+            let cache = &self.runtime_caches.reduce_motion_cache;
+            let now = Instant::now();
+            if let Some((at, reduce)) = cache.get()
+                && now.saturating_duration_since(at) < REDUCE_MOTION_TTL
+            {
+                return !reduce;
+            }
+            let reduce = crate::macos::reduce_motion();
+            cache.set(Some((now, reduce)));
+            !reduce
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -219,7 +249,7 @@ impl TincApp {
             was_occluded,
             self.is_minimized(),
             self.window_host.flags.dirty || self.runtime_caches.timers.pty_pending_redraw,
-            self.has_active_animation()
+            self.has_any_active_animation()
                 || (self.animations_enabled() && self.has_animated_agent_status()),
         ) {
             self.window_host.flags.dirty = false;
@@ -265,7 +295,7 @@ impl TincApp {
 
     /// 浮层小网格与 Toast（消息 / 上传进度）是否正在播放进出场动效。
     ///
-    /// 供 [`Self::has_active_animation`] 与 [`Self::next_wake`] 共用，避免帧调度与
+    /// 供 [`Self::has_active_transition_animation`] 与 [`Self::next_wake`] 共用，避免帧调度与
     /// `DisplayLink` 判定失步；额外保留 20ms 尾帧缓冲以确保终帧落到最终状态。
     fn has_active_popup_animation(&self) -> bool {
         let settle = Duration::from_millis(20);
@@ -319,10 +349,10 @@ impl TincApp {
                 .is_some_and(|vis| vis < agent_panel::POPUP_IN + settle)
     }
 
-    /// 当前窗口是否正显示按需后台探测转菊花或不确定态进度条（仅窗口未隐藏且实际可见时驱动动画，避免后台窗口空转）。
-    fn has_visible_probe_spinner(&self) -> bool {
+    /// 分类当前可见的转菊花/不确定态进度条来源（仅窗口可见且确实展示时返回）。
+    fn spinner_targets(&self) -> SpinnerTargets {
         if self.is_hidden() {
-            return false;
+            return SpinnerTargets::default();
         }
         let settings_visible = self.window_host.flags.is_settings_window || self.settings.open;
         let searching = self.settings.searching();
@@ -352,17 +382,20 @@ impl TincApp {
             .upload_progress
             .as_deref()
             .is_some_and(|up| up.total == 0 && up.visible_elapsed().is_some());
-        matches!(
+        let header = matches!(
             self.runtime_caches.probes.pending_connect_menu,
             Some(super::ui_state::PendingConnectPopup::Header(_))
-        )
-            || (self.runtime_caches.probes.agents_probe_started_at.is_some()
-                && (self.runtime_caches.probes.pending_new_agent_tab_menu.is_some()
-                    || self
-                        .tabs_state.agent_panel.inline_agent
-                        .active
-                        .as_ref()
-                        .is_some_and(|p| p.target_agent.is_none())))
+        ) || (self.runtime_caches.probes.agents_probe_started_at.is_some()
+            && self.runtime_caches.probes.pending_new_agent_tab_menu.is_some());
+        let inline_detecting = self.runtime_caches.probes.agents_probe_started_at.is_some()
+            && self
+                .tabs_state
+                .agent_panel
+                .inline_agent
+                .active
+                .as_ref()
+                .is_some_and(|p| p.target_agent.is_none());
+        let other = inline_detecting
             || (settings_visible
                 && integration_busy
                 && (self.settings.page == settings::Page::Integration || searching))
@@ -370,11 +403,17 @@ impl TincApp {
                 && about_indeterminate
                 && (self.settings.page == settings::Page::About || searching))
             || toast_indeterminate
-            || indeterminate_upload
+            || indeterminate_upload;
+        SpinnerTargets { header, other }
     }
 
-    /// 当前是否有需要逐帧推进的 UI 动画（用于决定是否保持 `DisplayLink` 运行）。
-    fn has_active_animation(&self) -> bool {
+    /// 当前窗口是否正显示按需后台探测转菊花或不确定态进度条（仅窗口未隐藏且实际可见时驱动动画，避免后台窗口空转）。
+    fn has_visible_probe_spinner(&self) -> bool {
+        self.spinner_targets().any()
+    }
+
+    /// 当前是否有需要按原生刷新节奏推进的过渡动画（用于决定是否保持 `DisplayLink` 运行）。
+    fn has_active_transition_animation(&self) -> bool {
         if !self.animations_enabled() {
             return false;
         }
@@ -401,7 +440,6 @@ impl TincApp {
             .motion
             .is_some_and(|(_, at)| at.elapsed() < agent_panel::SIDEBAR_ANIM)
             || self.has_active_popup_animation()
-            || self.has_visible_probe_spinner()
             || self.runtime_caches.render_cache.scrollbars.has_active_animation()
             || self.settings.has_active_animation()
         {
@@ -423,6 +461,16 @@ impl TincApp {
         false
     }
 
+    /// 当前是否有可见的转菊花/不确定态进度条动画（单独按约 30fps 驱动，不占 `DisplayLink`）。
+    fn has_active_spinner_animation(&self) -> bool {
+        self.animations_enabled() && self.has_visible_probe_spinner()
+    }
+
+    /// 是否任意动画（过渡类或转菊花类）仍在进行。
+    fn has_any_active_animation(&self) -> bool {
+        self.has_active_transition_animation() || self.has_active_spinner_animation()
+    }
+
     /// 调整 macOS 红绿灯按钮位置使其在顶栏中垂直居中，并按窗口更新红绿灯右沿偏移。
     pub(crate) fn place_traffic_lights(&mut self) {
         #[cfg(target_os = "macos")]
@@ -437,6 +485,8 @@ impl TincApp {
     pub(super) fn schedule_pty_redraw(&mut self) {
         let now = Instant::now();
         if self.window_host.flags.dirty {
+            // PTY 输出可能改变顶栏标题/侧栏状态，不能沿用仅 body 的局部脏区提示。
+            self.runtime_caches.timers.frame_damage = None;
             self.settings.invalidate_backdrop_pty(now);
             return;
         }
@@ -465,6 +515,8 @@ impl TincApp {
     /// 绘制当前帧（委托 `crate::view::draw`）。
     pub fn redraw(&mut self) {
         self.refresh_minimized();
+        // 任何提前返回（隐藏/DisplayLink 停摆/PTY 推迟）都应丢弃过期局部脏区，避免泄漏到下一真正绘制的帧。
+        let frame_damage = self.runtime_caches.timers.frame_damage.take();
         if self.is_hidden() {
             self.blink.only_redraw = false;
             self.set_display_link_running(false);
@@ -481,7 +533,7 @@ impl TincApp {
         if self.window_host.platform_state.display_link_running
             && !self.window_host.flags.dirty
             && !self.runtime_caches.timers.pty_pending_redraw
-            && !self.has_active_animation()
+            && !self.has_active_transition_animation()
         {
             self.set_display_link_running(false);
             return;
@@ -490,7 +542,7 @@ impl TincApp {
         if self.window_host.platform_state.display_link_running
             && !self.window_host.flags.dirty
             && self.runtime_caches.timers.pty_pending_redraw
-            && !self.has_active_animation()
+            && !self.has_active_transition_animation()
             && let Some(last) = self.runtime_caches.render_cache.window_cache.last_draw
             && should_defer_pty_vsync(
                 Instant::now().saturating_duration_since(last),
@@ -499,6 +551,16 @@ impl TincApp {
         {
             return;
         }
+        #[cfg(target_os = "macos")]
+        let display_link_animation_tick = {
+            let frame_dirty_before_draw = self.window_host.flags.dirty;
+            let pty_pending_before_draw = self.runtime_caches.timers.pty_pending_redraw;
+            self.window_host.platform_state.display_link_running
+                && !frame_dirty_before_draw
+                && !pty_pending_before_draw
+        };
+        #[cfg(not(target_os = "macos"))]
+        let display_link_animation_tick = false;
         let pty_tick = std::mem::take(&mut self.runtime_caches.timers.pty_pending_redraw);
         let frame_start = Instant::now();
         self.tick_smooth_scrolls(frame_start);
@@ -518,7 +580,7 @@ impl TincApp {
         self.window_host.window_geometry.window_size = renderer.logical_size();
         let partial_blink = self.blink.only_redraw
             && !pty_tick
-            && !self.has_active_animation()
+            && !self.has_any_active_animation()
             && !self.blink.rects.borrow().is_empty();
         if partial_blink {
             for &rect in self.blink.rects.borrow().iter() {
@@ -527,6 +589,19 @@ impl TincApp {
         } else {
             self.blink.only_redraw = false;
             self.blink.rects.borrow_mut().clear();
+            let body_damage = frame_damage
+                .filter(|_| !pty_tick)
+                .or_else(|| {
+                    (display_link_animation_tick && self.can_damage_body_only_for_smooth_scroll())
+                        .then(|| self.body_rect())
+                });
+            let damage_rect = body_damage.or_else(|| self.settings_card_only_damage_rect(renderer.scale()));
+            if let Some(rect) = damage_rect
+                && rect.w > 0.0
+                && rect.h > 0.0
+            {
+                renderer.damage_next_frame(rect);
+            }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         if let (Some(window), Some(shadow)) = (
@@ -545,6 +620,12 @@ impl TincApp {
         self.window_host.renderer = Some(renderer);
         let ime_allowed = self.takes_ime();
         #[cfg(all(unix, not(target_os = "macos")))]
+        if self.window_host.platform_state.xim_proxy.is_none() {
+            let wake = Arc::clone(&self.window_host.wake);
+            self.window_host.platform_state.xim_proxy =
+                Some(crate::winc::WindowProxy::new(move |_| wake()));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         let xim_handled = if let Some(window) = &self.window_host.window {
             let switched = self.ime.last_focus != Some(self.focus);
             self.ime.last_focus = Some(self.focus);
@@ -557,9 +638,8 @@ impl TincApp {
                     rect.h.max(1.0) * zoom,
                 )
             });
-            let wake = Arc::clone(&self.window_host.wake);
-            let xim_proxy = crate::winc::WindowProxy::new(move |_| wake());
-            crate::x11::xim::sync(window, Some(&xim_proxy), ime_allowed, area, switched)
+            let xim_proxy = self.window_host.platform_state.xim_proxy.as_ref();
+            crate::x11::xim::sync(window, xim_proxy, ime_allowed, area, switched)
         } else {
             false
         };
@@ -602,7 +682,10 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         self.publish_selection();
         #[cfg(target_os = "macos")]
-        if self.window_host.platform_state.display_link_running && !pty_tick && !self.has_active_animation() {
+        if self.window_host.platform_state.display_link_running
+            && !pty_tick
+            && !self.has_active_transition_animation()
+        {
             self.set_display_link_running(false);
         }
         if let Some(start) = t_redraw {
@@ -804,12 +887,15 @@ impl TincApp {
         }
 
         let animations = self.animations_enabled();
+        let animation_interval = self.frame_interval();
         if self.settings.settle_animations() {
             redraw = true;
         }
         let use_display_link = self.has_display_link();
         let mut run_display_link = self.runtime_caches.timers.pty_pending_redraw;
         let mut anim_running = false;
+        let mut smooth_only_redraw = false;
+        let mut spinner_header_only_redraw = false;
 
         if let Some((_, at)) = self.tabs_state.agent_panel.motion {
             if !animations || now.duration_since(at) >= agent_panel::SIDEBAR_ANIM {
@@ -836,7 +922,7 @@ impl TincApp {
         }
         if animations
             && (self.has_active_popup_animation()
-                || self.has_visible_probe_spinner()
+                || self.runtime_caches.render_cache.scrollbars.has_active_animation()
                 || self.settings.has_active_animation())
         {
             anim_running = true;
@@ -854,7 +940,7 @@ impl TincApp {
                         .last_draw
                         .map_or(now, |last| last + delay);
                     if now >= next {
-                        redraw = true;
+                        smooth_only_redraw = true;
                         let after = now + delay;
                         due = Some(due.map_or(after, |d| d.min(after)));
                     } else {
@@ -862,16 +948,42 @@ impl TincApp {
                     }
                 }
             } else {
-                redraw = true;
+                smooth_only_redraw = true;
             }
         }
         if anim_running {
             if use_display_link {
                 run_display_link = true;
             } else {
-                let next = now + Duration::from_millis(16);
+                let next = now + animation_interval;
                 due = Some(due.map_or(next, |d| d.min(next)));
                 redraw = true;
+            }
+        }
+        // 转菊花/不确定进度条仅在没有任何过渡动画时，单独按约 30fps 驱动（与 Winc `SPIN_INTERVAL` 一致）；
+        // 若已有过渡动画（含 `DisplayLink` 原生高刷路径），转菊花随过渡帧一起刷新，不再叠加额外定时重绘。
+        if self.has_active_spinner_animation()
+            && !self.has_active_transition_animation()
+            && !run_display_link
+            && self.runtime_caches.timers.pty_redraw_at.is_none()
+        {
+            let delay = animation_interval.max(SPINNER_FRAME_INTERVAL);
+            let next = self
+                .runtime_caches
+                .render_cache
+                .window_cache
+                .last_draw
+                .map_or(now, |last| last + delay);
+            if now >= next {
+                if self.header_spinner_only() {
+                    spinner_header_only_redraw = true;
+                } else {
+                    redraw = true;
+                }
+                let after = now + delay;
+                due = Some(due.map_or(after, |d| d.min(after)));
+            } else {
+                due = Some(due.map_or(next, |d| d.min(next)));
             }
         }
 
@@ -927,7 +1039,7 @@ impl TincApp {
                         if use_display_link {
                             run_display_link = true;
                         } else {
-                            let next = now + Duration::from_millis(16);
+                            let next = now + animation_interval;
                             due = Some(due.map_or(next, |d| d.min(next)));
                             redraw = true;
                         }
@@ -941,7 +1053,7 @@ impl TincApp {
                 } else if use_display_link {
                     run_display_link = true;
                 } else {
-                    let next = now + Duration::from_millis(16);
+                    let next = now + animation_interval;
                     due = Some(due.map_or(next, |d| d.min(next)));
                     redraw = true;
                 }
@@ -951,8 +1063,14 @@ impl TincApp {
             (&mut self.tabs_state.pane_ui.external_writes, EXTERNAL_WRITE_FLASH),
             (&mut self.tabs_state.pane_ui.bell_flashes, BELL_FLASH),
         ] {
-            let (r, dl, exp) =
-                tick_flash_map(map, duration, now, animations, use_display_link);
+            let (r, dl, exp) = tick_flash_map(
+                map,
+                duration,
+                now,
+                animation_interval,
+                animations,
+                use_display_link,
+            );
             redraw |= r;
             run_display_link |= dl;
             if let Some(t) = exp {
@@ -966,7 +1084,7 @@ impl TincApp {
         if use_display_link {
             self.set_display_link_running(run_display_link);
             if run_display_link && !self.has_display_link() {
-                let next = now + Duration::from_millis(16);
+                let next = now + animation_interval;
                 due = Some(due.map_or(next, |d| d.min(next)));
                 redraw = true;
             }
@@ -1053,10 +1171,141 @@ impl TincApp {
             self.request_redraw_with(perf::RedrawCause::Pty);
         } else if redraw {
             self.request_redraw_with(perf::RedrawCause::Timer);
+        } else if smooth_only_redraw && spinner_header_only_redraw {
+            // 平滑滚动与顶栏转菊花同时更新时合成整窗重绘，避免局部脏区互相遗漏。
+            self.request_redraw_with(perf::RedrawCause::Timer);
+        } else if smooth_only_redraw {
+            // 仅当没有会改动 body 之外像素的动画/浮层时，才能安全限定为 body 脏区；
+            // 光标闪烁可能位于顶栏输入框（如标签重命名），同样回退整窗。
+            if blink_redraw || !self.smooth_body_damage_safe_for_frame() {
+                self.request_redraw_with(perf::RedrawCause::Timer);
+            } else {
+                self.request_damage_redraw(self.body_rect());
+            }
+        } else if spinner_header_only_redraw {
+            let pty_pending = self.runtime_caches.timers.pty_pending_redraw;
+            if blink_redraw || pty_pending {
+                self.request_redraw_with(perf::RedrawCause::Timer);
+            } else {
+                let width = self.window_host.window_geometry.window_size.0;
+                self.request_damage_redraw(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
+            }
         } else if blink_redraw {
             self.request_blink_redraw();
         }
         due
+    }
+
+    /// 请求一次定时重绘，并在本帧尚未 dirty 时附带局部脏区（任何后续重绘请求会清除脏区）。
+    fn request_damage_redraw(&mut self, rect: Rect) {
+        let was_dirty = self.window_host.flags.dirty;
+        self.request_redraw_with(perf::RedrawCause::Timer);
+        if !was_dirty
+            && self.window_host.flags.dirty
+            && rect.w > 0.0
+            && rect.h > 0.0
+        {
+            self.runtime_caches.timers.frame_damage = Some(rect);
+        }
+    }
+
+    /// 设置浮层打开且底层背景快照命中时，本帧仅重绘设置卡片（含阴影外扩）的脏区。
+    ///
+    /// 任何可能改动卡片外像素的动画/浮层/提示条出现时返回 `None`，回退整窗重绘。
+    fn settings_card_only_damage_rect(&self, scale: f32) -> Option<Rect> {
+        if !self.settings.open
+            || self.window_host.flags.is_settings_window
+            || self.window_host.confirm.is_some()
+            || self.window_host.confirm_leaving.is_some()
+            || self.window_host.popup_menu.is_some()
+            || self.tabs_state.search_state.command_palette.is_some()
+            || self.tabs_state.search_state.command_palette_leaving.is_some()
+        {
+            return None;
+        }
+        let hover = &self.tabs_state.header_state.hover_state;
+        if hover.tooltip.shown
+            || hover.tooltip.leaving.is_some()
+            || hover.tooltip.since.is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY)
+            || self.tooltip_opacity() > 0.01
+        {
+            return None;
+        }
+        let (win_w, win_h) = self.window_host.window_geometry.window_size;
+        let full = Rect::new(0.0, 0.0, win_w, win_h);
+        crate::view::settings_backdrop_covers(self, full, scale).then(|| {
+            let halo = crate::view::CARD_SHADOW;
+            crate::view::settings_overlay_card_rect(self)
+                .inset(-halo, -halo)
+                .intersect(full)
+        })
+    }
+
+    /// 当前转菊花是否仅发生在顶栏按钮（可用顶栏矩形作为局部脏区），且无其它同时进行的动画/浮层。
+    fn header_spinner_only(&self) -> bool {
+        if !self.animations_enabled()
+            || self.is_hidden()
+            || self.settings.open
+            || self.window_host.flags.is_settings_window
+        {
+            return false;
+        }
+        if (self.smooth_scroll_enabled() && !self.tabs_state.pane_ui.smooth_scrolls.is_empty())
+            || self.tabs_state.agent_panel.motion.is_some()
+            || self.window_host.confirm.is_some()
+            || self.window_host.confirm_leaving.is_some()
+            || self.window_host.popup_menu.is_some()
+            || self.tabs_state.search_state.command_palette.is_some()
+            || self.tabs_state.search_state.command_palette_leaving.is_some()
+        {
+            return false;
+        }
+        let tooltip = &self.tabs_state.header_state.hover_state.tooltip;
+        if tooltip.leaving.is_some()
+            || tooltip
+                .since
+                .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0)
+        {
+            return false;
+        }
+        let targets = self.spinner_targets();
+        targets.header && !targets.other
+    }
+
+    /// 当前帧是否只有平滑滚动输出发生变化、且没有会改动 `body_rect()` 之外像素的动画/浮层。
+    ///
+    /// 满足时可用 `body_rect()` 作为局部脏区，避开整窗重绘；条件不确定时返回 `false` 以整窗重绘兜底。
+    fn smooth_body_damage_safe_for_frame(&self) -> bool {
+        if !self.smooth_scroll_enabled()
+            || self.settings.open
+            || self.window_host.flags.is_settings_window
+        {
+            return false;
+        }
+        if self.has_visible_probe_spinner()
+            || self.tabs_state.agent_panel.motion.is_some()
+            || self.tabs_state.agent_panel.popover_entered.is_some()
+            || self.tabs_state.agent_panel.popover_leaving.is_some()
+            || self.tabs_state.agent_panel.session_history.entered_at.is_some()
+            || self.window_host.confirm.is_some()
+            || self.window_host.confirm_leaving.is_some()
+            || self.window_host.popup_menu.is_some()
+            || self.tabs_state.search_state.command_palette.is_some()
+            || self.tabs_state.search_state.command_palette_leaving.is_some()
+        {
+            return false;
+        }
+        let tooltip = &self.tabs_state.header_state.hover_state.tooltip;
+        !(tooltip.leaving.is_some()
+            || tooltip
+                .since
+                .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0))
+    }
+
+    /// 当前帧是否只有平滑滚动输出变化，可用 `body_rect()` 作为局部脏区。
+    fn can_damage_body_only_for_smooth_scroll(&self) -> bool {
+        !self.tabs_state.pane_ui.smooth_scrolls.is_empty()
+            && self.smooth_body_damage_safe_for_frame()
     }
 }
 
@@ -1070,6 +1319,7 @@ fn tick_flash_map(
     map: &mut std::collections::HashMap<u16, Instant>,
     duration: Duration,
     now: Instant,
+    frame_interval: Duration,
     animations: bool,
     use_display_link: bool,
 ) -> (bool, bool, Option<Instant>) {
@@ -1087,19 +1337,31 @@ fn tick_flash_map(
         } else if use_display_link {
             run_display_link = true;
         } else {
-            expire = Some(now + Duration::from_millis(16));
+            expire = Some(now + frame_interval);
             redraw = true;
         }
     }
     (redraw, run_display_link, expire)
 }
 
-/// 纯 PTY 突发输出合并的最小帧间隔（60Hz / 16.667ms），避免 120Hz 高刷屏在连续刷屏时双倍 CPU 重绘。
-const PTY_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+/// 持续转菊花/不确定态进度条的绘制间隔（约 30fps，与 Winc `SPIN_INTERVAL` 一致）。
+const SPINNER_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// 纯 PTY 突发输出合并的目标节拍（约 60Hz）。
+const PTY_TARGET_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// 计算纯 PTY 突发输出合并的目标帧间隔（120Hz 夹紧至 ~16.667ms，60Hz/30Hz 保持原生刷新率）。
+/// 计算纯 PTY 突发输出合并的目标帧间隔：按 `VSync` 整数倍取不小于 60Hz 且最接近 60Hz 的节拍。
+///
+/// 例：60Hz/30Hz 保持原生；90Hz 取 1×；120Hz 取 2× = 60Hz；144Hz 取 2× = 72Hz；
+/// 165Hz 取 2× = 82.5Hz；240Hz 取 4× = 60Hz。
 pub(crate) fn pty_frame_interval_for(native: Duration) -> Duration {
-    native.max(PTY_MIN_FRAME_INTERVAL)
+    let native_ns = native.as_nanos().max(1);
+    let target_ns = PTY_TARGET_INTERVAL.as_nanos();
+    if native_ns >= target_ns {
+        return native;
+    }
+    let stride = (target_ns / native_ns).max(1);
+    let stride_u32 = u32::try_from(stride).unwrap_or(u32::MAX);
+    native.saturating_mul(stride_u32)
 }
 
 /// 判断当前 `VSync` 回调距上次绘制是否过近，应延后至下一 `VSync` 合并绘制纯 PTY 帧。
@@ -1133,20 +1395,26 @@ pub(crate) const fn should_redraw_on_unoccluded(
 #[cfg(test)]
 mod tests {
     use super::{
-        PTY_MIN_FRAME_INTERVAL, pty_frame_interval_for, should_defer_pty_vsync,
-        should_redraw_on_unoccluded, should_schedule_agent_anim_wake,
+        pty_frame_interval_for, should_defer_pty_vsync, should_redraw_on_unoccluded,
+        should_schedule_agent_anim_wake,
     };
     use std::time::Duration;
 
-    #[test]
-    fn pty_frame_interval_caps_high_refresh_at_60hz_and_preserves_lower_rates() {
-        let hz120 = Duration::from_nanos(1_000_000_000_000 / 120_000);
-        let hz60 = Duration::from_micros(16_667);
-        let hz30 = Duration::from_nanos(1_000_000_000_000 / 30_000);
+    fn hz(mhz: u64) -> Duration {
+        Duration::from_nanos(1_000_000_000_000 / mhz)
+    }
 
-        assert_eq!(pty_frame_interval_for(hz120), PTY_MIN_FRAME_INTERVAL);
-        assert_eq!(pty_frame_interval_for(hz60), hz60);
-        assert_eq!(pty_frame_interval_for(hz30), hz30);
+    #[test]
+    fn pty_frame_interval_uses_vsync_stride_near_60hz() {
+        assert_eq!(pty_frame_interval_for(hz(30_000)), hz(30_000));
+        assert_eq!(pty_frame_interval_for(hz(60_000)), hz(60_000));
+        assert_eq!(pty_frame_interval_for(hz(90_000)), hz(90_000));
+        assert_eq!(pty_frame_interval_for(hz(120_000)), hz(60_000));
+        // 144Hz 屏每 2 个 VSync = 72Hz，而不是时间阈值造成的 48Hz。
+        assert_eq!(pty_frame_interval_for(hz(144_000)), hz(144_000) * 2);
+        // 165Hz 取 2× ≈ 82.5Hz，240Hz 取 4× = 60Hz。
+        assert_eq!(pty_frame_interval_for(hz(165_000)), hz(165_000) * 2);
+        assert_eq!(pty_frame_interval_for(hz(240_000)), hz(240_000) * 4);
     }
 
     #[test]
@@ -1155,6 +1423,13 @@ mod tests {
         assert!(should_defer_pty_vsync(Duration::from_micros(8_333), pty_interval));
         assert!(!should_defer_pty_vsync(Duration::from_millis(16), pty_interval));
         assert!(!should_defer_pty_vsync(Duration::from_micros(16_667), pty_interval));
+    }
+
+    #[test]
+    fn pty_vsync_defer_on_144hz_draws_every_second_tick() {
+        let pty_interval = pty_frame_interval_for(hz(144_000));
+        assert!(should_defer_pty_vsync(hz(144_000), pty_interval));
+        assert!(!should_defer_pty_vsync(hz(144_000) * 2, pty_interval));
     }
 
     #[test]

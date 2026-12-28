@@ -908,6 +908,18 @@ fn slide_ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// 设置搜索框当前查询的匹配结果缓存，避免每帧重复小写化并过滤全部设置项。
+pub(crate) struct SettingsSearchCache {
+    /// 未小写化的原始（去首尾空白）查询串。
+    pub(crate) raw: String,
+    /// 生成缓存时的界面语言是否为英文（`SettingKey::spec()` 的标题/说明随语言变化）。
+    pub(crate) locale_is_en: bool,
+    /// 小写化后的查询串，供快捷键搜索复用。
+    pub(crate) lower: String,
+    /// 按页面分组的可用匹配设置键（`Shortcuts` 页保留空键列表作为顺序占位）。
+    pub(crate) groups: Vec<(Page, Vec<SettingKey>)>,
+}
+
 /// 设置浮层状态。
 pub(crate) struct SettingsUi {
     /// 是否打开。
@@ -932,6 +944,8 @@ pub(crate) struct SettingsUi {
     pub keyboard_hit: Option<Hit>,
     /// 本帧命中列表（由前到后匹配）。
     pub hits: Vec<(Rect, Hit)>,
+    /// 搜索框非空时的匹配结果缓存。
+    pub search_match_cache: Option<SettingsSearchCache>,
     /// 「关于」页图标逐层出现动画的起始时刻。
     pub about_logo_at: Option<Instant>,
     /// 「关于」页展示的软件更新实时状态（由外壳跨窗口同步）。
@@ -1012,6 +1026,7 @@ impl Default for SettingsUi {
             hover: None,
             keyboard_hit: None,
             hits: Vec::new(),
+            search_match_cache: None,
             about_logo_at: None,
             backdrop: None,
             backdrop_at: None,

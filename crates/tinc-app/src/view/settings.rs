@@ -58,6 +58,19 @@ fn format_value_stack<'a>(buf: &'a mut [u8; 24], args: std::fmt::Arguments<'_>) 
     std::str::from_utf8(&buf[..len]).unwrap_or("")
 }
 
+/// 计算主窗口中设置浮层卡片的矩形（独立设置窗口请直接使用窗口全区域）。
+pub(crate) fn overlay_card_rect(app: &App) -> Rect {
+    let (win_w, win_h) = app.window_host.window_geometry.window_size;
+    let card_w = SETTINGS_W.min((win_w - SETTINGS_MARGIN * 2.0).max(500.0));
+    let card_h = SETTINGS_H.min((win_h - SETTINGS_MARGIN * 2.0).max(360.0));
+    Rect::new(
+        ((win_w - card_w) / 2.0).round(),
+        ((win_h - card_h) / 2.0).round(),
+        card_w,
+        card_h,
+    )
+}
+
 /// 绘制设置界面（支持独立全窗口模式与弹窗卡片模式）并更新命中列表与最大滚动量。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     app.settings.hits.clear();
@@ -72,14 +85,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let card = if standalone {
         full
     } else {
-        let card_w = SETTINGS_W.min((app.window_host.window_geometry.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
-        let card_h = SETTINGS_H.min((app.window_host.window_geometry.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
-        Rect::new(
-            ((app.window_host.window_geometry.window_size.0 - card_w) / 2.0).round(),
-            ((app.window_host.window_geometry.window_size.1 - card_h) / 2.0).round(),
-            card_w,
-            card_h,
-        )
+        overlay_card_rect(app)
     };
     let nav_w = SETTINGS_NAV_W.min(card.w * 0.30);
     let nav = Rect::new(card.x, card.y, nav_w, card.h);

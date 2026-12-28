@@ -140,10 +140,12 @@ pub(crate) fn format_duration(ms: u32) -> String {
 ///
 /// 标签宽度随名字，最宽 [`TAB_MAX`]，没有固定的下限，放得下时不把多余的空间分给标签；
 /// 放不下时按 [`fit_tabs`] 一起收窄。
-pub(crate) fn fit_named_tabs(names: &[f32], room: f32) -> Vec<f32> {
-    let mut widths: Vec<f32> = names.iter().map(|&w| w.min(TAB_MAX)).collect();
-    fit_tabs(&mut widths, room);
-    widths
+///
+/// 复用调用方提供的 `widths` 缓冲，避免绘制热路径逐帧分配。
+pub(crate) fn fit_named_tabs_into(widths: &mut Vec<f32>, names: &[f32], room: f32) {
+    widths.clear();
+    widths.extend(names.iter().map(|&w| w.min(TAB_MAX)));
+    fit_tabs(widths, room);
 }
 
 /// 标签加起来放不下 `room` 时一起变窄：最宽的先窄，窄到一样宽以后一起窄。原本就比

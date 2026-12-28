@@ -56,7 +56,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     let picking_target = app.tabs_state.agent_panel.pending_payload.is_some();
-    let mut list_hits = Vec::new();
+    let mut list_hits = std::mem::take(&mut app.runtime_caches.render_cache.scratch.agent_panel_hits);
+    list_hits.clear();
 
     frame.within(clip, |frame| {
         // 仅在「选择目标发送」模式下保留紧凑提示头与关闭按钮；普通模式直接展示运行中的 Agent 窗格。
@@ -180,11 +181,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     });
 
-    app.tabs_state.agent_panel.hits.extend(list_hits);
+    app.tabs_state.agent_panel.hits.append(&mut list_hits);
 
     // 边栏主体兜底命中（阻止点击穿透到终端）。
     app.tabs_state.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));
     app.tabs_state.agent_panel.cached_entries = entries;
+    app.runtime_caches.render_cache.scratch.agent_panel_hits = list_hits;
 }
 
 #[derive(Clone, Copy)]
@@ -534,7 +536,8 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         (base_y - badge.bottom()).max(0.0),
     );
 
-    let mut hits = Vec::new();
+    let mut hits = std::mem::take(&mut app.runtime_caches.render_cache.scratch.agent_popover_hits);
+    hits.clear();
     frame.with_opacity(opacity, |frame| {
         draw_popup_surface(frame, p, pop_surface, RADIUS_BAR);
 
@@ -591,8 +594,9 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         if bridge_hit.w > 0.0 && bridge_hit.h > 0.0 {
             hits.push((bridge_hit, AgentPanelHit::Popover(tab_idx)));
         }
-        app.tabs_state.agent_panel.hits.splice(0..0, hits);
+        app.tabs_state.agent_panel.hits.splice(0..0, hits.drain(..));
     }
+    app.runtime_caches.render_cache.scratch.agent_popover_hits = hits;
 }
 
 /// 解析浮窗内单个窗格格子的状态圆点颜色与动画状态（已退出窗格单独按退出码着色，Agent 窗格不再回退到进程 `Busy` 标记）。

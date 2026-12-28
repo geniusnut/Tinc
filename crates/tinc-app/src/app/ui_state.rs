@@ -70,6 +70,8 @@ pub(crate) struct RuntimeTimers {
     pub(crate) pty_redraw_at: Option<Instant>,
     /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
     pub(crate) pty_pending_redraw: bool,
+    /// 仅限本次重绘的局部脏区（`None` 表示整窗重绘）；任何新的重绘请求都会清除。
+    pub(crate) frame_damage: Option<Rect>,
 }
 
 /// 鼠标指针、拖动、连击判定与滚轮/捏合缩放的运行时状态。
@@ -368,6 +370,9 @@ pub(crate) struct RuntimeCaches {
     pub(crate) render_cache: Box<RenderCache>,
     /// 远端 SSH 主机能力探测缓存与远端文件预览通道。
     pub(crate) remote_collab: Box<remote_collab::RemoteCollabState>,
+    /// macOS「减弱动态效果」系统设置的短 TTL 缓存，避免绘制热路径每行/每帧都查 `NSWorkspace`。
+    #[cfg(target_os = "macos")]
+    pub(crate) reduce_motion_cache: std::cell::Cell<Option<(Instant, bool)>>,
 }
 
 
@@ -505,6 +510,9 @@ pub(crate) struct PlatformState {
     /// Wayland 客户端四边同步外阴影子表面（非 Wayland 或不支持子表面时为 `None`）。
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(crate) wayland_shadow: Option<crate::wayland_shadow::WaylandShadow>,
+    /// 复用的 X11 XIM 唤醒代理，避免每帧重新分配 `Arc`。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) xim_proxy: Option<crate::winc::WindowProxy>,
 }
 
 /// 跨窗口共享的最近搜索词与最近远程连接主机历史。

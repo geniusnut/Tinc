@@ -218,7 +218,7 @@ fn draw_header_icon_button(
     hits.push((rect, hit));
 }
 
-/// 绘制横向标签列表：按名称自适应宽度（[`fit_named_tabs`]）、超出时横向滚动与两端渐隐。
+/// 绘制横向标签列表：按名称自适应宽度（`fit_named_tabs_into`）、超出时横向滚动与两端渐隐。
 /// 返回「+」新建按钮的左沿 x 坐标。
 pub(super) fn draw_header_tabs(
     app: &mut App,
@@ -265,7 +265,8 @@ pub(super) fn draw_header_tabs(
         };
         (measure_cached(app, frame, ui_size, label) + 46.0 + icon_extra).ceil()
     }));
-    let widths = fit_named_tabs(&names, inner_room);
+    let mut widths = std::mem::take(&mut app.runtime_caches.render_cache.scratch.tab_widths);
+    fit_named_tabs_into(&mut widths, &names, inner_room);
     app.runtime_caches.render_cache.scratch.tab_names = names;
     let total: f32 =
         widths.iter().sum::<f32>() + TAB_GAP * n.saturating_sub(1) as f32;
@@ -357,6 +358,8 @@ pub(super) fn draw_header_tabs(
     }
 
     let bar_gap = crate::theme::TAB_GAP;
+    widths.clear();
+    app.runtime_caches.render_cache.scratch.tab_widths = widths;
     (track.right() + bar_gap).min(area.right() + bar_gap)
 }
 

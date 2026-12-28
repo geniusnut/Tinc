@@ -25,8 +25,8 @@ use winc_pty::width::cells;
 
 use super::*;
 use crate::app::terminal::{
-    BAND_X, FIND_OPTIONS_MIN, MARK_W, TAB_GAP, TabEnd, TabMark, TermTab, ViewRow, fit_named_tabs,
-    format_duration,
+    BAND_X, FIND_OPTIONS_MIN, MARK_W, TAB_GAP, TabEnd, TabMark, TermTab, ViewRow,
+    fit_named_tabs_into, format_duration,
 };
 use crate::app::{App, Focus, HEADER_HEIGHT, HeaderHit, TAB_PILL_HEIGHT, TermFind};
 use crate::field::TextField;
@@ -385,6 +385,54 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     app.runtime_caches.render_cache.scratch.pane_ids = pane_ids;
 }
 
+/// 普通/默认样式的纯 ASCII 行快速绘制路径：与 vendor `grid::draw_line` 的 ASCII 分支语义一致，
+/// 但直接用单个样式绘制并跳过其每行 `segments`/`styles` 两个临时 `Vec` 分配。
+///
+/// 不满足快速路径条件（含多种样式、非 ASCII、连字、背景/下划线/删除线等）时回退到 vendor 实现。
+#[allow(clippy::too_many_arguments)]
+fn draw_line_or_fast(
+    app: &App,
+    frame: &mut Frame<'_>,
+    colors: &Colors<'_>,
+    line: &Line,
+    row: Rect,
+    baseline: f32,
+    marks: &[(usize, usize, Color)],
+    clip: Rect,
+) {
+    let default_style = Style::default();
+    let plain = line.runs.is_empty()
+        || (line.runs.len() == 1 && line.runs[0].start == 0 && line.runs[0].style == default_style);
+    let bytes = line.text.as_bytes();
+    let ascii = bytes.iter().all(|b| (0x20..=0x7e).contains(b));
+    let ligatures = app.config.editor_font_ligatures == Some(true);
+    if plain && ascii && !(ligatures && bytes.iter().any(|b| b.is_ascii_punctuation())) {
+        let cell = app.metrics.terminal_cell;
+        let size = app.fonts.terminal;
+        for &(start, end, color) in marks {
+            // 与 vendor 一致：选区内异常值最多舖 10000 格，避免画到屏幕外。
+            let end = end.min(start + 10_000).max(start);
+            if end > start {
+                let rect = Rect::new(
+                    row.x + start as f32 * cell,
+                    row.y,
+                    (end - start) as f32 * cell,
+                    row.h,
+                );
+                frame.rect_clipped(rect, 0.0, color, clip);
+            }
+        }
+        if line.text.is_empty() {
+            return;
+        }
+        let paint = colors.style(&default_style);
+        let font = Font::new(TERMINAL_FONT, size);
+        frame.cell_ascii_run(font, (row.x, baseline), cell, &line.text, paint.fg, clip);
+        return;
+    }
+    draw_line(app, frame, colors, line, row, baseline, marks, clip);
+}
+
 /// 两个矩形是否有正面积重叠（用于检测浮动工具栏是否覆盖终端光标）。
 fn rects_overlap(a: Rect, b: Rect) -> bool {
     a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
@@ -457,19 +505,26 @@ fn draw_pane_toolbar(
         cursor_rect,
     } = spec;
     let btn = BUTTON_SMALL;
-    let mut items = Vec::with_capacity(5);
+    let mut items = [HeaderHit::LockPane(pane_id); 5];
+    let mut item_len = 0usize;
     if expanded {
         if can_zoom {
-            items.push(HeaderHit::PaneClose(pane_id));
-            items.push(HeaderHit::PaneZoom(pane_id));
+            items[item_len] = HeaderHit::PaneClose(pane_id);
+            item_len += 1;
+            items[item_len] = HeaderHit::PaneZoom(pane_id);
+            item_len += 1;
         }
-        items.push(HeaderHit::PaneSplitRight(pane_id));
-        items.push(HeaderHit::PaneSplitDown(pane_id));
-        items.push(HeaderHit::LockPane(pane_id));
+        items[item_len] = HeaderHit::PaneSplitRight(pane_id);
+        item_len += 1;
+        items[item_len] = HeaderHit::PaneSplitDown(pane_id);
+        item_len += 1;
+        items[item_len] = HeaderHit::LockPane(pane_id);
+        item_len += 1;
     } else {
-        items.push(HeaderHit::LockPane(pane_id));
+        items[0] = HeaderHit::LockPane(pane_id);
+        item_len = 1;
     }
-    let count = items.len() as f32;
+    let count = item_len as f32;
     let bar_w = count * btn
         + (count - 1.0).max(0.0) * FLOATING_TOOLBAR_GAP
         + 2.0 * FLOATING_TOOLBAR_PAD;
@@ -483,7 +538,7 @@ fn draw_pane_toolbar(
     frame.with_opacity(opacity, |frame| {
         draw_floating_toolbar_surface(frame, p, bar, pane_rect);
 
-        for (idx, &hit_kind) in items.iter().enumerate() {
+        for (idx, &hit_kind) in items[..item_len].iter().enumerate() {
             let bx = bar.x + FLOATING_TOOLBAR_PAD + idx as f32 * (btn + FLOATING_TOOLBAR_GAP);
             let btn_rect = Rect::new(bx, bar.y + FLOATING_TOOLBAR_PAD, btn, btn);
             let hovered = interactive && app.tabs_state.header_state.hover_state.hover == Some(hit_kind);
@@ -623,6 +678,8 @@ fn draw_pane(
         p.selected_inactive
     };
     let count = tab.grid_rows() as u64 + 2;
+    // 每次绘制窗格只计算一次屏幕内容末尾，避免 `draw_band` 每行调用 `block_end()` 时反复扫描整屏行。
+    let content_end = tab.content_end();
     let mut cursor_y = None;
     marks.clear();
 
@@ -649,6 +706,7 @@ fn draw_pane(
                         block_index: Some(block),
                         at: row,
                         hover_band,
+                        content_end,
                     },
                 );
                 draw_fold(app, frame, row, (block, hidden), hover_band, view);
@@ -665,6 +723,7 @@ fn draw_pane(
                 block_index,
                 at: row,
                 hover_band,
+                content_end,
             },
         );
         if number == tab.history.1 + u64::from(tab.cursor.row) {
@@ -718,7 +777,7 @@ fn draw_pane(
         }
 
         let baseline = baseline_in(row, ascent, descent);
-        draw_line(app, frame, &colors, line, row, baseline, marks, view);
+        draw_line_or_fast(app, frame, &colors, line, row, baseline, marks, view);
 
         // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
         if let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
@@ -1126,6 +1185,7 @@ struct BandRow {
     block_index: Option<usize>,
     at: Rect,
     hover_band: Option<usize>,
+    content_end: u64,
 }
 
 /// 命令块左侧色带。
@@ -1141,6 +1201,7 @@ fn draw_band(
         block_index,
         at,
         hover_band,
+        content_end,
     } = band;
     let index = match row {
         ViewRow::Fold(block, _) => Some(block),
@@ -1155,7 +1216,7 @@ fn draw_band(
     let line = row.line(tab);
     let last = match row {
         ViewRow::Fold(..) => true,
-        ViewRow::Line(l) => l + 1 == tab.block_end(block),
+        ViewRow::Line(l) => l + 1 == block.end.map_or(content_end, |end| end.min(content_end)),
     };
     let top = if line == block.prompt { 2.0 } else { 0.0 };
     let bottom = if last { 2.0 } else { 0.0 };
@@ -1300,7 +1361,7 @@ fn draw_sticky(
     );
     match tab.sticky_line(index) {
         Some(line) => {
-            draw_line(app, frame, colors, line, row, baseline, &[], clip);
+            draw_line_or_fast(app, frame, colors, line, row, baseline, &[], clip);
             draw_outcome(app, frame, block, line, row, clip);
         }
         None => {

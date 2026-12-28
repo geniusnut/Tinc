@@ -21,7 +21,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     // 主窗口下的即时提示：`⌘+悬停` 链接地址卡。
     if app.window_host.confirm.is_none()
         && !app.settings.open
-        && let Some(link) = app.tabs_state.header_state.hover_state.hover_link.clone()
+        && let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref()
         && app
             .tabs_state.tabs
             .get(app.tabs_state.active)
@@ -146,35 +146,72 @@ fn draw_card_with_placement(
     let p = &*app.theme_state.palette;
     let font = Font::ui(app.theme_state.fonts.ui_small);
     let (win_w, win_h) = app.window_host.window_geometry.window_size;
-    let shortcut_w = shortcut.map_or(0.0, |s| frame.measure(font, s));
+    let shortcut_w = shortcut.map_or(0.0, |s| {
+        measure_cached(app, frame, app.theme_state.fonts.ui_small, s)
+    });
     let extra = if shortcut.is_some() { 16.0 + shortcut_w } else { 0.0 };
     let max_label_w = (win_w - 36.0 - extra).clamp(80.0, max_width_cap);
-    let lines: Vec<String> = if shortcut.is_none() && frame.measure(font, label) > max_label_w {
-        let mut measure = |s: &str| frame.measure(font, s);
+    let label_full_w = measure_cached(app, frame, app.theme_state.fonts.ui_small, label);
+    // 常见单行提示直接绘制 Cow/借用切片，不构造 `Vec<String>`；仅长文案才折行分配。
+    let mut shown = Cow::Borrowed(label);
+    let wrapped: Option<Vec<String>> = if shortcut.is_none() && label_full_w > max_label_w {
+        let mut measure = |s: &str| {
+            app.runtime_caches
+                .render_cache
+                .text_cache
+                .borrow_mut()
+                .measure_with(app.theme_state.fonts.ui_small, s, || frame.measure(font, s))
+        };
         let mut lines = wrap_tooltip_lines(label, max_label_w, &mut measure);
         let max_lines = (((win_h - 16.0) / TIP_LINE).floor() as usize).clamp(1, max_lines_cap);
         if lines.len() > max_lines {
             lines.truncate(max_lines);
-            if let Some(last) = lines.last_mut() {
-                *last = truncate_end(frame, last, app.theme_state.fonts.ui_small, max_label_w).into_owned();
+            if let Some(last) = lines.last_mut()
+                && let Cow::Owned(truncated) =
+                    truncate_end(frame, last, app.theme_state.fonts.ui_small, max_label_w)
+            {
+                *last = truncated;
             }
         }
-        lines
+        Some(lines)
     } else {
-        vec![truncate_end(frame, label, app.theme_state.fonts.ui_small, max_label_w).into_owned()]
+        shown = truncate_end_cached(app, frame, label, app.theme_state.fonts.ui_small, max_label_w);
+        None
     };
-    let label_w = lines.iter().map(|line| frame.measure(font, line)).fold(0.0_f32, f32::max);
+    let (label_w, line_count) = if let Some(lines) = wrapped.as_ref() {
+        let max_w = lines
+            .iter()
+            .map(|line| {
+                app.runtime_caches.render_cache.text_cache.borrow_mut().measure_with(
+                    app.theme_state.fonts.ui_small,
+                    line,
+                    || frame.measure(font, line),
+                )
+            })
+            .fold(0.0_f32, f32::max);
+        (max_w, lines.len())
+    } else {
+        (
+            measure_cached(app, frame, app.theme_state.fonts.ui_small, &shown),
+            1usize,
+        )
+    };
     let width = (label_w + extra + 20.0).ceil();
-    let height = 8.0 + TIP_LINE * lines.len() as f32;
+    let height = 8.0 + TIP_LINE * line_count as f32;
     let (x, y) = place(width, height);
     let rect = Rect::new(x.round(), y.round(), width, height);
 
     frame.with_opacity(opacity, |frame| {
         draw_card_frame(frame, p, rect, RADIUS_ROW);
         frame.rounded(rect, RADIUS_ROW, p.popup_bg.alpha(1.0));
-        for (i, line) in lines.iter().enumerate() {
-            let row = Rect::new(rect.x, rect.y + 4.0 + i as f32 * TIP_LINE, rect.w, TIP_LINE);
-            ui_text_small(frame, app, rect.x + 10.0, row, line, p.text, rect);
+        if let Some(lines) = wrapped.as_ref() {
+            for (i, line) in lines.iter().enumerate() {
+                let row = Rect::new(rect.x, rect.y + 4.0 + i as f32 * TIP_LINE, rect.w, TIP_LINE);
+                ui_text_small(frame, app, rect.x + 10.0, row, line, p.text, rect);
+            }
+        } else {
+            let row = Rect::new(rect.x, rect.y + 4.0, rect.w, TIP_LINE);
+            ui_text_small(frame, app, rect.x + 10.0, row, &shown, p.text, rect);
         }
         if let Some(key) = shortcut {
             let row = Rect::new(rect.x, rect.y + 4.0, rect.w, TIP_LINE);
