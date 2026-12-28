@@ -11,6 +11,8 @@ use std::sync::atomic::Ordering;
 use std::io::Write;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicI32};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use super::acp::AcpBridge;
@@ -51,6 +53,11 @@ extern "C" fn on_term_signal(_sig: libc::c_int) {
 }
 
 #[cfg(unix)]
+extern "C" fn on_winch_signal(_sig: libc::c_int) {
+    super::osc::mark_terminal_cols_dirty();
+}
+
+#[cfg(unix)]
 pub(super) fn install_signal_handlers(wake_fd: libc::c_int) {
     SIGNAL_STOP.store(false, Ordering::SeqCst);
     SIGNAL_WAKE_FD.store(wake_fd, Ordering::SeqCst);
@@ -61,6 +68,16 @@ pub(super) fn install_signal_handlers(wake_fd: libc::c_int) {
         libc::signal(libc::SIGTERM, on_term_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGHUP, on_term_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_term_signal as *const () as libc::sighandler_t);
+    }
+    // SAFETY: `sa` 为零初始化的有效 `sigaction` 结构体，`on_winch_signal` 仅执行原子写（async-signal-safe）。
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_winch_signal as *const () as libc::sighandler_t;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&raw mut sa.sa_mask);
+        if libc::sigaction(libc::SIGWINCH, &raw const sa, std::ptr::null_mut()) == 0 {
+            super::osc::enable_terminal_cols_cache();
+        }
     }
 }
 
@@ -1283,10 +1300,20 @@ pub(super) fn run_tty_loop(
     };
     ui.write_stdout("\x1b[?2004h");
 
+    struct TtyLoopGuard<'a>(&'a TerminalUI);
+    impl Drop for TtyLoopGuard<'_> {
+        fn drop(&mut self) {
+            self.0.set_tty_loop_active(false);
+        }
+    }
+    ui.set_tty_loop_active(true);
+    let _loop_guard = TtyLoopGuard(ui);
+
     let mut editor = TtyEditor::new();
     while !ui.stop.load(Ordering::SeqCst) {
         let has_esc_pending =
             !editor.raw_buf.is_empty() && !editor.in_paste && editor.raw_buf[0] == 0x1B;
+        let dock_deadline = ui.next_busy_dock_deadline();
         // SAFETY: `fd_set` 为 C POD 位图结构体，零初始化后通过 `FD_ZERO`/`FD_SET` 设置。
         let mut rfds: libc::fd_set = unsafe { std::mem::zeroed() };
         // SAFETY: `fd` 与 `ui.wake_r` 均为有效非负文件描述符。
@@ -1296,15 +1323,24 @@ pub(super) fn run_tty_loop(
             libc::FD_SET(ui.wake_r, &raw mut rfds);
         }
         let max_fd = fd.max(ui.wake_r) + 1;
-        let mut tv = libc::timeval {
-            tv_sec: 0,
-            tv_usec: 30_000,
-        };
-        let tv_ptr = if has_esc_pending {
-            &raw mut tv
-        } else {
-            std::ptr::null_mut()
-        };
+        let mut timeout = has_esc_pending.then(|| Duration::from_millis(30));
+        if let Some(at) = dock_deadline {
+            let rem = at.saturating_duration_since(Instant::now());
+            timeout = Some(timeout.map_or(rem, |cur| cur.min(rem)));
+        }
+        let mut tv = timeout.map(|dur| {
+            let secs = dur.as_secs();
+            let usecs = if secs == 0 && !dur.is_zero() {
+                dur.subsec_micros().max(1)
+            } else {
+                dur.subsec_micros()
+            };
+            libc::timeval {
+                tv_sec: secs as libc::time_t,
+                tv_usec: usecs as libc::suseconds_t,
+            }
+        });
+        let tv_ptr = tv.as_mut().map_or(std::ptr::null_mut(), |t| &raw mut *t);
         // SAFETY: `rfds` 与可选 `tv_ptr` 均指向当前栈帧有效内存，仅监控两个有效读端 fd。
         let ready = unsafe {
             libc::select(
@@ -1348,6 +1384,7 @@ pub(super) fn run_tty_loop(
                 }
             }
         }
+        ui.flush_due_busy_dock();
         // SAFETY: `fd` 为有效标准输入描述符，`rfds` 已由 `select` 填充。
         let stdin_ready = unsafe { libc::FD_ISSET(fd, &raw const rfds) };
         if stdin_ready {

@@ -3,6 +3,8 @@
 #![allow(unsafe_code)]
 
 use std::path::Path;
+#[cfg(any(unix, test))]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(super) fn sanitize_title(text: &str) -> String {
     sanitize_inline(text)
@@ -104,20 +106,95 @@ pub(super) fn format_osc7_cwd(path: &Path) -> String {
     encoded
 }
 
-/// 查询当前标准输出 TTY 列宽（失败或非 Unix 时回退 72）。
+#[cfg(any(unix, test))]
+const COLS_BITS: u32 = 16;
+#[cfg(any(unix, test))]
+const COLS_MASK: usize = (1 << COLS_BITS) - 1;
+#[cfg(any(unix, test))]
+const GEN_MASK: usize = usize::MAX >> COLS_BITS;
+
+#[cfg(any(unix, test))]
+struct ColsCache {
+    hooked: AtomicBool,
+    winch_gen: AtomicUsize,
+    /// 高位存 `winch_gen & GEN_MASK`，低 16 位存列宽 `ws_col`，单原子读写避免跨线程读脏。
+    cached: AtomicUsize,
+}
+
+#[cfg(any(unix, test))]
+impl ColsCache {
+    const fn new() -> Self {
+        Self {
+            hooked: AtomicBool::new(false),
+            winch_gen: AtomicUsize::new(1),
+            cached: AtomicUsize::new(0),
+        }
+    }
+
+    fn enable(&self) {
+        self.winch_gen.fetch_add(1, Ordering::Release);
+        self.hooked.store(true, Ordering::Release);
+    }
+
+    fn mark_dirty(&self) {
+        self.winch_gen.fetch_add(1, Ordering::Release);
+    }
+
+    fn get_or_query(&self, query: impl FnOnce() -> usize) -> usize {
+        if !self.hooked.load(Ordering::Acquire) {
+            return query();
+        }
+        let epoch = self.winch_gen.load(Ordering::Acquire);
+        let packed = self.cached.load(Ordering::Acquire);
+        if (packed >> COLS_BITS) == (epoch & GEN_MASK) && (packed & COLS_MASK) >= 20 {
+            return packed & COLS_MASK;
+        }
+        let val = query();
+        // 仅当查询期间未发生新的 `SIGWINCH`（`winch_gen` 未变）时才写入缓存，防止把过期值写回。
+        if (20..=COLS_MASK).contains(&val) && self.winch_gen.load(Ordering::Acquire) == epoch {
+            self.cached
+                .store(((epoch & GEN_MASK) << COLS_BITS) | val, Ordering::Release);
+        }
+        val
+    }
+}
+
+#[cfg(unix)]
+static TERMINAL_COLS_CACHE: ColsCache = ColsCache::new();
+
+#[cfg(unix)]
+pub(super) fn enable_terminal_cols_cache() {
+    TERMINAL_COLS_CACHE.enable();
+}
+
+#[cfg(unix)]
+pub(super) fn mark_terminal_cols_dirty() {
+    TERMINAL_COLS_CACHE.mark_dirty();
+}
+
+#[cfg(unix)]
+fn query_terminal_cols_ioctl() -> usize {
+    // SAFETY: `winsize` 为 C POD 结构体，零初始化后交由 `TIOCGWINSZ` 写入。
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: `STDOUT_FILENO` 与 `&raw mut ws` 均为有效参数。
+    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut ws) } == 0
+        && ws.ws_col >= 20
+    {
+        return usize::from(ws.ws_col);
+    }
+    72
+}
+
+/// 查询当前标准输出 TTY 列宽（Unix 下按 `SIGWINCH` 缓存；失败或非 Unix 时回退 72）。
 pub(super) fn terminal_cols() -> usize {
     #[cfg(unix)]
     {
-        // SAFETY: `winsize` 为 C POD 结构体，零初始化后交由 `TIOCGWINSZ` 写入。
-        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-        // SAFETY: `STDOUT_FILENO` 与 `&raw mut ws` 均为有效参数。
-        if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut ws) } == 0
-            && ws.ws_col >= 20
-        {
-            return usize::from(ws.ws_col);
-        }
+        TERMINAL_COLS_CACHE.get_or_query(query_terminal_cols_ioctl)
     }
-    72
+    #[cfg(not(unix))]
+    {
+        72
+    }
 }
 
 /// 生成铺满当前终端可用列宽的极简细分隔线。
@@ -228,5 +305,47 @@ mod tests {
         assert!(cjk.ends_with('…'));
         assert_eq!(hairline_rule(20, false).chars().count(), 20);
         assert_eq!(hairline_rule(160, false).chars().count(), 160);
+    }
+
+    #[test]
+    fn cols_cache_skips_requery_until_marked_dirty() {
+        let cache = ColsCache::new();
+        let calls = std::cell::Cell::new(0usize);
+        let query = |val: usize| {
+            cache.get_or_query(|| {
+                calls.set(calls.get() + 1);
+                val
+            })
+        };
+
+        // 未启用前每次均直接查询。
+        assert_eq!(query(80), 80);
+        assert_eq!(query(90), 90);
+        assert_eq!(calls.get(), 2);
+
+        // 启用后先刷新一次，随后在未置脏前直接命中缓存。
+        cache.enable();
+        assert_eq!(query(100), 100);
+        assert_eq!(query(120), 100);
+        assert_eq!(calls.get(), 3);
+
+        // 模拟 `ioctl` 期间并发到来 `SIGWINCH`：本次返回的过期值不得写入缓存。
+        cache.mark_dirty();
+        let stale = cache.get_or_query(|| {
+            calls.set(calls.get() + 1);
+            cache.mark_dirty();
+            100
+        });
+        assert_eq!(stale, 100);
+        assert_eq!(calls.get(), 4);
+        assert_eq!(query(120), 120);
+        assert_eq!(query(140), 120);
+        assert_eq!(calls.get(), 5);
+
+        // 再次收到 `SIGWINCH` 置脏后重新查询并更新缓存值。
+        cache.mark_dirty();
+        assert_eq!(query(140), 140);
+        assert_eq!(query(160), 140);
+        assert_eq!(calls.get(), 6);
     }
 }

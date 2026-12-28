@@ -29,13 +29,23 @@ fn process_short_name(pid: libc::pid_t) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
+const MAX_P_COMM_LEN: usize = 16;
+
+/// 判定 macOS `kinfo_proc.p_comm` 是否需要再补调 `proc_name` 获取完整进程名：
+/// 仅在 `p_comm` 为空，或满 16 字节可能被截断且非提权 root 进程时补调（root 进程调 `proc_name` 必返回 `EPERM`）。
+#[cfg(target_os = "macos")]
+fn needs_full_proc_name(comm_len: usize, elevated_root: bool) -> bool {
+    comm_len == 0 || (comm_len >= MAX_P_COMM_LEN && !elevated_root)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn process_info(pid: libc::pid_t) -> Option<(String, bool)> {
     // 64-bit Darwin `struct kinfo_proc` 稳定 ABI 偏移（已对 macOS SDK `<sys/sysctl.h>` 实测校验）。
     // 使用 `sysctl(KERN_PROC_PID)` 而非 `proc_pidinfo`，因为非 root 进程读取 `uid == 0` 进程时
     // `proc_pidinfo`/`proc_name` 会返回 `EPERM`，而 `sysctl` 仍可正常读取。
     const KINFO_PROC_SIZE: usize = 648;
     const OFF_P_COMM: usize = 243;
-    const LEN_P_COMM: usize = 17;
+    const LEN_P_COMM: usize = MAX_P_COMM_LEN + 1;
     const OFF_CR_UID: usize = 420;
 
     let mut buf = [0u8; KINFO_PROC_SIZE];
@@ -60,11 +70,6 @@ pub(super) fn process_info(pid: libc::pid_t) -> Option<(String, bool)> {
     if rc != 0 || len < OFF_CR_UID + 4 {
         return None;
     }
-    let name = process_short_name(pid).or_else(|| {
-        let comm = &buf[OFF_P_COMM..OFF_P_COMM + LEN_P_COMM];
-        let end = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
-        (end > 0).then(|| String::from_utf8_lossy(&comm[..end]).into_owned())
-    })?;
     let uid = u32::from_ne_bytes([
         buf[OFF_CR_UID],
         buf[OFF_CR_UID + 1],
@@ -72,12 +77,20 @@ pub(super) fn process_info(pid: libc::pid_t) -> Option<(String, bool)> {
         buf[OFF_CR_UID + 3],
     ]);
     let elevated_root = self_uid() != 0 && uid == 0;
+    let comm = &buf[OFF_P_COMM..OFF_P_COMM + LEN_P_COMM];
+    let end = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
+    let comm_name = || (end > 0).then(|| String::from_utf8_lossy(&comm[..end]).into_owned());
+    let name = if needs_full_proc_name(end, elevated_root) {
+        process_short_name(pid).or_else(comm_name)
+    } else {
+        comm_name()
+    }?;
     Some((name, elevated_root))
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::{process_info, self_uid};
+    use super::{needs_full_proc_name, process_info, self_uid};
 
     #[test]
     fn macos_process_info_reads_root_launchd_and_self() {
@@ -90,6 +103,17 @@ mod tests {
             assert_eq!(init_name, "launchd");
             assert!(init_elevated);
         }
+    }
+
+    #[test]
+    fn macos_needs_full_proc_name_skips_short_and_root_names() {
+        assert!(needs_full_proc_name(0, false));
+        assert!(needs_full_proc_name(0, true));
+        assert!(!needs_full_proc_name(1, false));
+        assert!(!needs_full_proc_name(15, false));
+        assert!(!needs_full_proc_name(15, true));
+        assert!(needs_full_proc_name(16, false));
+        assert!(!needs_full_proc_name(16, true));
     }
 }
 
