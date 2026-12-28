@@ -15,25 +15,30 @@ pub(super) fn draw_agent_page(
     y: f32,
 ) -> f32 {
     // 1. 快捷指令分组（直接复用 `Page::Agent.sections()`）。
-    let inline_items = crate::app::settings::Page::Agent.sections()[0].items;
-    let y = draw_setting_group(
-        app,
-        frame,
-        GroupLayout::new(clip, x, w, y),
-        tr("快捷指令", "Inline Commands"),
-        inline_items,
-    );
+    let y = if let Some(inline) = Page::Agent.section_containing(SettingKey::InlineAgentEnabled) {
+        draw_setting_group(
+            app,
+            frame,
+            GroupLayout::new(clip, x, w, y),
+            inline.title.get(),
+            inline.items,
+        )
+    } else {
+        y
+    };
 
-    // 2. 上下文与通知分组（直接复用 `Page::Agent.sections()`，避免双处维护平台条件列表）。
-    let y = y + SETTINGS_GROUP_GAP;
-    let context_notify_items = crate::app::settings::Page::Agent.sections()[1].items;
-    let y = draw_setting_group(
-        app,
-        frame,
-        GroupLayout::new(clip, x, w, y),
-        tr("上下文与通知", "Context & Notifications"),
-        context_notify_items,
-    );
+    // 2. 状态与提醒分组（直接复用 `Page::Agent.sections()`，避免双处维护平台条件列表）。
+    let y = if let Some(status_alert) = Page::Agent.section_containing(SettingKey::AgentNotify) {
+        draw_setting_group(
+            app,
+            frame,
+            GroupLayout::new(clip, x, w, y + SETTINGS_GROUP_GAP),
+            status_alert.title.get(),
+            status_alert.items,
+        )
+    } else {
+        y
+    };
 
     // 3. 自定义 Agent（自动发现一键添加的轻量开源/自研 CLI Agent，联动新建终端、边栏、`?` 与远端 SSH 探测）。
     draw_custom_agents_section(app, frame, clip, x, w, y + SETTINGS_GROUP_GAP)
@@ -50,7 +55,10 @@ fn draw_custom_agents_section(
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let y = draw_heading(app, frame, x, y, w, tr("自定义 Agent", "Custom Agents"), clip);
+    let title = Page::Agent
+        .section_containing(SettingKey::AgentAutoDetect)
+        .map_or("", |section| section.title.get());
+    let y = draw_heading(app, frame, x, y, w, title, clip);
     let detect_h = setting_row_height(SettingKey::AgentAutoDetect);
     let count = app.prefs_state.prefs.custom_agents.len();
     let total_rows = count.max(1);
@@ -183,6 +191,7 @@ fn draw_custom_agent_item_row(
             clip,
             SettingsTextField::CustomAgentRename,
             tr("输入名称", "Enter name"),
+            true,
         );
         return;
     }

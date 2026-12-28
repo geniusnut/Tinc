@@ -403,6 +403,7 @@ impl TincApp {
             || self.has_active_popup_animation()
             || self.has_visible_probe_spinner()
             || self.runtime_caches.render_cache.scrollbars.has_active_animation()
+            || self.settings.has_active_animation()
         {
             return true;
         }
@@ -803,6 +804,9 @@ impl TincApp {
         }
 
         let animations = self.animations_enabled();
+        if self.settings.settle_animations() {
+            redraw = true;
+        }
         let use_display_link = self.has_display_link();
         let mut run_display_link = self.runtime_caches.timers.pty_pending_redraw;
         let mut anim_running = false;
@@ -830,7 +834,11 @@ impl TincApp {
             self.tabs_state.header_state.toolbar_leaving = None;
             redraw = true;
         }
-        if animations && (self.has_active_popup_animation() || self.has_visible_probe_spinner()) {
+        if animations
+            && (self.has_active_popup_animation()
+                || self.has_visible_probe_spinner()
+                || self.settings.has_active_animation())
+        {
             anim_running = true;
         }
         if !self.tabs_state.pane_ui.smooth_scrolls.is_empty() && self.tick_smooth_scrolls(now) {

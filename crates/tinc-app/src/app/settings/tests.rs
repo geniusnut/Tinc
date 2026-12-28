@@ -83,6 +83,121 @@ fn settings_sections_cover_all_settings_consistently_on_all_platforms() {
 }
 
 #[test]
+fn setting_control_classification_matches_rendering_families() {
+    use super::SettingControl;
+
+    assert_eq!(SettingKey::UiFont.control(), SettingControl::Font);
+    assert_eq!(SettingKey::Zoom.control(), SettingControl::Stepper);
+    assert_eq!(SettingKey::ThemeMode.control(), SettingControl::Segmented);
+    assert_eq!(SettingKey::Prompt.control(), SettingControl::Switch);
+    assert_eq!(SettingKey::DefaultShell.control(), SettingControl::Command);
+    assert_eq!(SettingKey::InlineAgentExtraArgs.control(), SettingControl::Command);
+    assert_eq!(SettingKey::Language.control(), SettingControl::Choice);
+
+    for &key in ALL_SETTINGS {
+        assert_eq!(
+            key.is_text_field(),
+            key == SettingKey::InlineAgentExtraArgs,
+            "unexpected text-field classification for {key:?}"
+        );
+        if key.is_text_field() {
+            assert_eq!(key.control(), SettingControl::Command);
+        }
+    }
+
+    let cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    assert!(SettingKey::InlineAgentEnabled.switch_on(&cfg, &prefs));
+    prefs.inline_agent_enabled = false;
+    assert!(!SettingKey::InlineAgentEnabled.switch_on(&cfg, &prefs));
+}
+
+#[test]
+fn settings_slide_animations_progress_and_respect_animation_switch() {
+    use super::{Hit, HitEffect, apply_hit};
+
+    let mut ui = SettingsUi::default();
+    ui.open = true;
+    let mut cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    let themes = crate::theme::Themes::built_in();
+
+    assert_eq!(ui.switch_progress(Hit::Prompt, true, true), 1.0);
+    assert_eq!(
+        apply_hit(&mut ui, Hit::Prompt, &mut cfg, &mut prefs, &themes),
+        HitEffect::ConfigChanged
+    );
+    assert!(ui.has_active_animation());
+    let p = ui.switch_progress(Hit::Prompt, false, true);
+    assert!((0.0..=1.0).contains(&p));
+    assert_eq!(ui.switch_progress(Hit::Prompt, false, false), 0.0);
+    assert!(Hit::Prompt.is_switch());
+    assert!(!Hit::Zoom(true).is_switch());
+
+    assert_eq!(
+        ui.segment_slide_progress(SettingKey::ThemeMode, Some(0), true),
+        None
+    );
+    let (from, t) = ui
+        .segment_slide_progress(SettingKey::ThemeMode, Some(2), true)
+        .expect("segment change should start slide");
+    assert_eq!(from, 0);
+    assert!((0.0..=1.0).contains(&t));
+    assert!(ui.has_active_animation());
+    assert_eq!(
+        ui.segment_slide_progress(SettingKey::ThemeMode, Some(2), false),
+        None
+    );
+}
+
+#[test]
+fn stepper_value_hit_starts_font_weight_direct_edit() {
+    use super::{Hit, HitEffect, SettingsTextField, apply_hit};
+
+    let mut ui = SettingsUi::default();
+    ui.open = true;
+    let mut cfg = winc_config::Config::default();
+    cfg.ui_font_weight = Some(600);
+    let mut prefs = TincPrefs::default();
+    let themes = crate::theme::Themes::built_in();
+
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::StepperValueInput(SettingKey::UiFontWeight),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::FocusField(SettingsTextField::StepperValue(SettingKey::UiFontWeight))
+    );
+    assert_eq!(
+        ui.text_field(SettingsTextField::StepperValue(SettingKey::UiFontWeight))
+            .map(|f| f.text().to_owned()),
+        Some("600".to_owned())
+    );
+    assert!(
+        ui.text_field(SettingsTextField::StepperValue(SettingKey::TermFontWeight))
+            .is_none()
+    );
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::StepperValueInput(SettingKey::Zoom),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::None
+    );
+    ui.clear_stepper_value_edit();
+    assert!(
+        ui.text_field(SettingsTextField::StepperValue(SettingKey::UiFontWeight))
+            .is_none()
+    );
+}
+
+#[test]
 fn prefs_roundtrips_inline_agent_fields() {
     use crate::agent::AgentPermissionMode;
 
@@ -164,16 +279,119 @@ fn notification_sound_prefs_roundtrip_and_sparse_default() {
     assert_eq!(parsed.bell_sound, "Ping");
     assert_eq!(parsed.agent_notify_sound, "");
 
+    let cfg = winc_config::Config::default();
     // 仅在启用声音提醒时，对应的提示音效选项才可用。
-    assert!(!super::is_setting_enabled(SettingKey::BellSound, &def));
-    assert!(super::is_setting_enabled(SettingKey::AgentNotifySound, &def));
+    assert!(!super::is_setting_enabled(
+        SettingKey::BellSound,
+        &cfg,
+        &def
+    ));
+    assert!(super::is_setting_enabled(
+        SettingKey::AgentNotifySound,
+        &cfg,
+        &def
+    ));
     let mut sound_bell = TincPrefs::default();
     sound_bell.bell_mode = BellMode::Sound;
     sound_bell.agent_notify = super::AgentNotifyMode::System;
-    assert!(super::is_setting_enabled(SettingKey::BellSound, &sound_bell));
-    assert!(!super::is_setting_enabled(SettingKey::AgentNotifySound, &sound_bell));
+    assert!(super::is_setting_enabled(
+        SettingKey::BellSound,
+        &cfg,
+        &sound_bell
+    ));
+    assert!(!super::is_setting_enabled(
+        SettingKey::AgentNotifySound,
+        &cfg,
+        &sound_bell
+    ));
     sound_bell.bell_mode = BellMode::Both;
-    assert!(super::is_setting_enabled(SettingKey::BellSound, &sound_bell));
+    assert!(super::is_setting_enabled(
+        SettingKey::BellSound,
+        &cfg,
+        &sound_bell
+    ));
+
+    // 行内快捷指令总开关关闭时，其 4 项子设置均置灰禁用。
+    for key in [
+        SettingKey::InlineAgentPermissionMode,
+        SettingKey::InlineAgentExtraArgs,
+        SettingKey::InlineAgentContinue,
+        SettingKey::InlineAgentAttachErrorContext,
+    ] {
+        assert!(super::is_setting_enabled(key, &cfg, &def));
+    }
+    let mut inline_off = TincPrefs::default();
+    inline_off.inline_agent_enabled = false;
+    for key in [
+        SettingKey::InlineAgentPermissionMode,
+        SettingKey::InlineAgentExtraArgs,
+        SettingKey::InlineAgentContinue,
+        SettingKey::InlineAgentAttachErrorContext,
+    ] {
+        assert!(!super::is_setting_enabled(key, &cfg, &inline_off));
+    }
+
+    // 毛玻璃关闭时背景不透明度置灰禁用。
+    let mut vib_off = TincPrefs::default();
+    vib_off.window_vibrancy = super::WindowVibrancyMode::Off;
+    assert!(!super::is_setting_enabled(
+        SettingKey::WindowOpacity,
+        &cfg,
+        &vib_off
+    ));
+    assert!(super::is_setting_enabled(
+        SettingKey::WindowOpacity,
+        &cfg,
+        &def
+    ));
+
+    // 关闭恢复会话时恢复输出置灰禁用。
+    let mut no_restore_session = winc_config::Config::default();
+    no_restore_session.terminal_restore_session = Some(false);
+    assert!(!super::is_setting_enabled(
+        SettingKey::RestoreOutput,
+        &no_restore_session,
+        &def
+    ));
+    assert!(super::is_setting_enabled(
+        SettingKey::RestoreOutput,
+        &cfg,
+        &def
+    ));
+
+    // 关闭 Shell 集成时优化提示符置灰禁用。
+    let mut no_shell_integration = winc_config::Config::default();
+    no_shell_integration.terminal_shell_integration = Some(false);
+    assert!(!super::is_setting_enabled(
+        SettingKey::Prompt,
+        &no_shell_integration,
+        &def
+    ));
+    assert!(super::is_setting_enabled(SettingKey::Prompt, &cfg, &def));
+
+    // 下拉终端停靠左侧/右侧时高度占比置灰禁用（左右停靠固定占满全高）。
+    for position in [
+        QuickTerminalPosition::Top,
+        QuickTerminalPosition::Bottom,
+        QuickTerminalPosition::Center,
+    ] {
+        let mut prefs = TincPrefs::default();
+        prefs.quick_terminal_position = position;
+        assert!(super::is_setting_enabled(
+            SettingKey::QuickTerminalHeight,
+            &cfg,
+            &prefs
+        ));
+    }
+    for position in [QuickTerminalPosition::Left, QuickTerminalPosition::Right] {
+        let mut prefs = TincPrefs::default();
+        prefs.quick_terminal_position = position;
+        assert!(!super::is_setting_enabled(
+            SettingKey::QuickTerminalHeight,
+            &cfg,
+            &prefs
+        ));
+    }
 }
 
 #[test]
@@ -499,6 +717,101 @@ fn disabled_sound_choice_cannot_mutate_prefs() {
         prefs.agent_notify_sound,
         super::prefs::DEFAULT_NOTIFICATION_SOUND
     );
+}
+
+#[test]
+fn disabled_dependent_settings_ignore_hits_and_resets() {
+    use super::{Hit, HitEffect, SettingsUi, WindowVibrancyMode, apply_hit};
+
+    let themes = crate::theme::Themes::built_in();
+
+    // 毛玻璃关闭：背景不透明度步进与重置均被忽略。
+    let mut ui = SettingsUi::default();
+    let mut cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    prefs.window_vibrancy = WindowVibrancyMode::Off;
+    prefs.window_opacity = 90;
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::WindowOpacity(true),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::None
+    );
+    assert_eq!(prefs.window_opacity, 90);
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::Reset(SettingKey::WindowOpacity),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::None
+    );
+    assert_eq!(prefs.window_opacity, 90);
+
+    // 关闭恢复会话：恢复输出开关与重置均被忽略。
+    let mut ui = SettingsUi::default();
+    let mut cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    cfg.terminal_restore_session = Some(false);
+    cfg.terminal_restore_output = Some(true);
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::RestoreOutput,
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::None
+    );
+    assert_eq!(cfg.terminal_restore_output, Some(true));
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::Reset(SettingKey::RestoreOutput),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::None
+    );
+    assert_eq!(cfg.terminal_restore_output, Some(true));
+
+    // 关闭 Shell 集成：优化提示符开关被忽略。
+    let mut ui = SettingsUi::default();
+    let mut cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    cfg.terminal_shell_integration = Some(false);
+    cfg.terminal_prompt = Some(true);
+    assert_eq!(
+        apply_hit(&mut ui, Hit::Prompt, &mut cfg, &mut prefs, &themes),
+        HitEffect::None
+    );
+    assert_eq!(cfg.terminal_prompt, Some(true));
+
+    // 下拉终端停靠左侧：高度占比步进被忽略。
+    let mut ui = SettingsUi::default();
+    let mut cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    prefs.quick_terminal_position = QuickTerminalPosition::Left;
+    prefs.quick_terminal_height = 55;
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::QuickTerminalHeight(true),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::None
+    );
+    assert_eq!(prefs.quick_terminal_height, 55);
 }
 
 #[test]

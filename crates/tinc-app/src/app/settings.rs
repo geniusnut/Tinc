@@ -3,6 +3,7 @@
 //! 视图绘制位于 `crate::view::settings`；改动即时生效并增量写回 Tinc 独立的 `config.json`。
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -136,6 +137,13 @@ impl Page {
         self.sections_for_platform(cfg!(target_os = "macos"))
     }
 
+    /// 返回包含指定设置项的分组（按设置项查找，避免自定义页面依赖分组顺序下标）。
+    pub(crate) fn section_containing(self, key: SettingKey) -> Option<&'static SettingSection> {
+        self.sections()
+            .iter()
+            .find(|section| section.items.contains(&key))
+    }
+
     /// 返回指定平台下某一设置页的声明式分组结构（零堆分配）。
     pub(crate) const fn sections_for_platform(self, is_macos: bool) -> &'static [SettingSection] {
         use SettingKey as K;
@@ -251,13 +259,13 @@ impl Page {
                     K::InlineAgentEnabled,
                     K::InlineAgentPermissionMode,
                     K::InlineAgentExtraArgs,
+                    K::InlineAgentContinue,
+                    K::InlineAgentAttachErrorContext,
                 ],
             },
             SettingSection {
-                title: SectionTitle::Tr("上下文与通知", "Context & Notifications"),
+                title: SectionTitle::Tr("状态与提醒", "Status & Alerts"),
                 items: &[
-                    K::InlineAgentContinue,
-                    K::InlineAgentAttachErrorContext,
                     K::SessionHistory,
                     K::AgentNotify,
                     K::AgentNotifySound,
@@ -341,8 +349,25 @@ pub(crate) struct SettingSpec {
     pub keywords: &'static str,
 }
 
-/// 可恢复默认值的设置项标识。
+/// 设置项右侧控件的种类（对齐 Winc `SettingControl`，用于按类分发行绘制）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingControl {
+    /// 字体名菜单行。
+    Font,
+    /// 加减数值步进行。
+    Stepper,
+    /// 内联分段选择行。
+    Segmented,
+    /// 开关。
+    Switch,
+    /// 命令/路径/文本输入行（默认 Shell、启动目录、附加 CLI 参数）。
+    Command,
+    /// 弹出菜单选择行（当前值 + 上下箭头）。
+    Choice,
+}
+
+/// 可恢复默认值的设置项标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SettingKey {
     /// 界面语言。
     Language,
@@ -644,6 +669,8 @@ pub(crate) enum Hit {
     AutoCheckUpdates,
     /// 点击某条快捷键的按键帽进入录制态。
     RecordShortcut(crate::app::shortcuts::ShortcutAction),
+    /// 点击字重步进项数值进入直接编辑态。
+    StepperValueInput(SettingKey),
     /// 单项恢复某条快捷键为默认值。
     ResetShortcut(crate::app::shortcuts::ShortcutAction),
     /// 快捷键页顶部「全部恢复默认」按钮。
@@ -654,6 +681,34 @@ pub(crate) enum Hit {
     CancelShortcutRecord,
     /// 卡片主体（吞掉点击避免穿透关闭）。
     Card,
+}
+
+impl Hit {
+    /// 是否为开关类命中项（切换后播放圆钮滑动动画）。
+    pub(crate) const fn is_switch(self) -> bool {
+        matches!(
+            self,
+            Hit::CursorBlinking
+                | Hit::SmoothScrollOutput
+                | Hit::ShiftEnterNewline
+                | Hit::CopyOnSelect
+                | Hit::ClickToMoveCursor
+                | Hit::WheelZoom
+                | Hit::BoldBright
+                | Hit::ShellIntegration
+                | Hit::Prompt
+                | Hit::RestoreSession
+                | Hit::RestoreOutput
+                | Hit::ConfirmClose
+                | Hit::CloseOnCleanExit
+                | Hit::QuickTerminalAnimate
+                | Hit::QuickTerminalHideOnBlur
+                | Hit::InlineAgentEnabled
+                | Hit::InlineAgentContinue
+                | Hit::InlineAgentAttachErrorContext
+                | Hit::AutoCheckUpdates
+        )
+    }
 }
 
 /// 是否适合成为设置页键盘导航的焦点项（遮罩/卡片/关闭按钮走 Escape/直接关闭路径）。
@@ -709,6 +764,8 @@ pub(crate) enum SettingsTextField {
     AgentExtraArgs,
     /// 「Agent」页自定义 Agent 行内重命名输入框。
     CustomAgentRename,
+    /// 字重步进项的数值直接编辑输入框。
+    StepperValue(SettingKey),
 }
 
 impl SettingsTextField {
@@ -718,6 +775,7 @@ impl SettingsTextField {
             Self::Search => Hit::Search,
             Self::AgentExtraArgs => Hit::AgentExtraArgsInput,
             Self::CustomAgentRename => Hit::CustomAgentRenameInput,
+            Self::StepperValue(key) => Hit::StepperValueInput(key),
         }
     }
 }
@@ -831,6 +889,25 @@ pub(crate) fn about_logo_next_delay_for(ms: f32) -> Duration {
 /// 设置「集成」页后台探测结果的缓存有效期（TTL），避免反复切页重复扫描。
 const INTEGRATION_PROBE_TTL: Duration = Duration::from_secs(30);
 
+/// 设置开关圆钮与分段选中段滑动动画时长（对齐 Winc `SWITCH_SLIDE` / `VIEW_SLIDE`）。
+const SETTING_SLIDE_DURATION: Duration = Duration::from_millis(150);
+/// 动画结束后保留终帧的缓冲时长，确保帧调度退出前绘制最终状态。
+const SETTING_SLIDE_SETTLE: Duration = Duration::from_millis(20);
+
+/// 分段选择切换时，凸起选中段从 `from` 滑向 `to` 的动画状态。
+#[derive(Debug, Clone, Copy)]
+struct SegmentSlide {
+    key: SettingKey,
+    from: usize,
+    to: usize,
+    started: Instant,
+}
+
+/// 按三次缓出曲线（先快后慢）计算滑动进度。
+fn slide_ease(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
 /// 设置浮层状态。
 pub(crate) struct SettingsUi {
     /// 是否打开。
@@ -908,6 +985,16 @@ pub(crate) struct SettingsUi {
     pub active_popup_key: Option<SettingKey>,
     /// 当前正在录制的快捷键状态（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
     pub recorder: Option<crate::app::shortcuts::ShortcutRecorder>,
+    /// 刚切换的开关命中项及其动画开始时刻（圆钮滑动与底色渐变）。
+    switch_slide: Option<(Hit, Instant)>,
+    /// 刚切换的分段选择选中段滑动状态。
+    segment_slide: Option<SegmentSlide>,
+    /// 上次绘制的各分段设置项选中下标，用于检测切换并启动滑动动画。
+    segment_indices: BTreeMap<SettingKey, usize>,
+    /// 正在直接编辑的字重步进项（仅 `UiFontWeight` / `TermFontWeight`）。
+    pub(crate) stepper_value_key: Option<SettingKey>,
+    /// 字重步进数值直接编辑的输入缓冲。
+    pub(crate) stepper_value: TextField,
 }
 
 impl Default for SettingsUi {
@@ -954,6 +1041,11 @@ impl Default for SettingsUi {
             probe_at: None,
             active_popup_key: None,
             recorder: None,
+            switch_slide: None,
+            segment_slide: None,
+            segment_indices: BTreeMap::new(),
+            stepper_value_key: None,
+            stepper_value: TextField::default(),
         }
     }
 }
@@ -962,33 +1054,38 @@ impl Default for SettingsUi {
 const BACKDROP_PTY_THROTTLE: Duration = Duration::from_millis(300);
 
 impl SettingsUi {
+    /// 判断指定设置文本输入框当前是否可用（设置页打开、重命名激活或步进编辑激活）。
+    fn field_available(&self, field: SettingsTextField) -> bool {
+        self.open
+            && !(field == SettingsTextField::CustomAgentRename
+                && self.custom_agent_rename_idx.is_none())
+            && !matches!(field, SettingsTextField::StepperValue(key)
+                if self.stepper_value_key != Some(key))
+    }
+
     /// 获取指定设置页文本输入框的只读引用（设置页关闭或重命名未激活时返回 `None`）。
     pub(crate) fn text_field(&self, field: SettingsTextField) -> Option<&TextField> {
-        if !self.open
-            || (field == SettingsTextField::CustomAgentRename
-                && self.custom_agent_rename_idx.is_none())
-        {
+        if !self.field_available(field) {
             return None;
         }
         Some(match field {
             SettingsTextField::Search => &self.search,
             SettingsTextField::AgentExtraArgs => &self.agent_extra_args,
             SettingsTextField::CustomAgentRename => &self.custom_agent_rename,
+            SettingsTextField::StepperValue(_) => &self.stepper_value,
         })
     }
 
     /// 获取指定设置页文本输入框的可变引用（设置页关闭或重命名未激活时返回 `None`）。
     pub(crate) fn text_field_mut(&mut self, field: SettingsTextField) -> Option<&mut TextField> {
-        if !self.open
-            || (field == SettingsTextField::CustomAgentRename
-                && self.custom_agent_rename_idx.is_none())
-        {
+        if !self.field_available(field) {
             return None;
         }
         Some(match field {
             SettingsTextField::Search => &mut self.search,
             SettingsTextField::AgentExtraArgs => &mut self.agent_extra_args,
             SettingsTextField::CustomAgentRename => &mut self.custom_agent_rename,
+            SettingsTextField::StepperValue(_) => &mut self.stepper_value,
         })
     }
 
@@ -996,6 +1093,108 @@ impl SettingsUi {
     pub(crate) fn clear_custom_agent_rename(&mut self) {
         self.custom_agent_rename_idx = None;
         self.custom_agent_rename.set_text("");
+    }
+
+    /// 结束字重步进数值直接编辑并清空临时缓冲。
+    pub(crate) fn clear_stepper_value_edit(&mut self) {
+        self.stepper_value_key = None;
+        self.stepper_value.set_text("");
+    }
+
+    /// 记录一次开关切换，开始圆钮滑动与底色渐变动画。
+    pub(crate) fn note_switch_slide(&mut self, hit: Hit) {
+        self.switch_slide = Some((hit, Instant::now()));
+    }
+
+    /// 返回开关 `hit` 当前的圆钮 `t` 值（0 = 关闭，1 = 开启），切换后按三次缓出滑动。
+    pub(crate) fn switch_progress(&self, hit: Hit, on: bool, animations: bool) -> f32 {
+        let target = if on { 1.0 } else { 0.0 };
+        if !animations {
+            return target;
+        }
+        let Some((slide_hit, started)) = self.switch_slide else {
+            return target;
+        };
+        if slide_hit != hit {
+            return target;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= SETTING_SLIDE_DURATION {
+            return target;
+        }
+        let t = slide_ease(
+            (elapsed.as_secs_f32() / SETTING_SLIDE_DURATION.as_secs_f32()).clamp(0.0, 1.0),
+        );
+        let from = 1.0 - target;
+        from + (target - from) * t
+    }
+
+    /// 观察分段选择项的当前选中下标；若与上次不同则启动选中段滑动动画，
+    /// 并返回仍在动画中的 `(起始下标, 缓出进度)`。
+    pub(crate) fn segment_slide_progress(
+        &mut self,
+        key: SettingKey,
+        active: Option<usize>,
+        animations: bool,
+    ) -> Option<(usize, f32)> {
+        let active = active?;
+        match self.segment_indices.insert(key, active) {
+            Some(from) if from != active && animations => {
+                self.segment_slide = Some(SegmentSlide {
+                    key,
+                    from,
+                    to: active,
+                    started: Instant::now(),
+                });
+            }
+            _ => {}
+        }
+        if !animations {
+            return None;
+        }
+        let slide = self.segment_slide?;
+        if slide.key != key || slide.to != active {
+            return None;
+        }
+        let elapsed = slide.started.elapsed();
+        if elapsed >= SETTING_SLIDE_DURATION + SETTING_SLIDE_SETTLE {
+            return None;
+        }
+        let t = slide_ease(
+            (elapsed.as_secs_f32() / SETTING_SLIDE_DURATION.as_secs_f32()).clamp(0.0, 1.0),
+        );
+        Some((slide.from, t))
+    }
+
+    /// 是否有设置页滑动动画需要驱动帧刷新（含终帧保留缓冲）。
+    pub(crate) fn has_active_animation(&self) -> bool {
+        let limit = SETTING_SLIDE_DURATION + SETTING_SLIDE_SETTLE;
+        self.switch_slide
+            .is_some_and(|(_, started)| started.elapsed() < limit)
+            || self
+                .segment_slide
+                .is_some_and(|slide| slide.started.elapsed() < limit)
+    }
+
+    /// 清理已经结束的滑动动画状态，返回是否清除了任何动画。
+    pub(crate) fn settle_animations(&mut self) -> bool {
+        let limit = SETTING_SLIDE_DURATION + SETTING_SLIDE_SETTLE;
+        let mut cleared = false;
+        if self
+            .switch_slide
+            .is_some_and(|(_, started)| started.elapsed() >= limit)
+        {
+            self.switch_slide = None;
+            cleared = true;
+        }
+        if self
+            .segment_slide
+            .is_some_and(|slide| slide.started.elapsed() >= limit)
+        {
+            self.segment_slide = None;
+            cleared = true;
+        }
+        cleared
     }
 }
 
@@ -1064,6 +1263,10 @@ impl SettingsUi {
         self.scroll = 0.0;
         self.hover = None;
         self.keyboard_hit = None;
+        self.clear_stepper_value_edit();
+        self.switch_slide = None;
+        self.segment_slide = None;
+        self.segment_indices.clear();
         self.mcp_copied = false;
         if !self.agent_skill_busy {
             self.agent_skill_notice = None;
@@ -1278,6 +1481,10 @@ impl SettingsUi {
         self.hover = None;
         self.keyboard_hit = None;
         self.clear_custom_agent_rename();
+        self.clear_stepper_value_edit();
+        self.switch_slide = None;
+        self.segment_slide = None;
+        self.segment_indices.clear();
         self.hits.clear();
         self.search.set_text("");
         self.about_logo_at = None;

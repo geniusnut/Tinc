@@ -2,16 +2,28 @@
 
 use super::*;
 
-/// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
-/// 判断某项设置当前是否处于可交互启用状态（如提示音效仅在启用声音提醒时可用）。
-pub(crate) fn is_setting_enabled(key: SettingKey, prefs: &TincPrefs) -> bool {
+/// 判断某项设置当前是否处于可交互启用状态（如提示音效仅在启用声音提醒时可用；
+/// 依赖其他配置项的开关/子项在关闭时统一置灰禁用）。
+pub(crate) fn is_setting_enabled(key: SettingKey, config: &Config, prefs: &TincPrefs) -> bool {
     match key {
         SettingKey::BellSound => matches!(prefs.bell_mode, BellMode::Sound | BellMode::Both),
         SettingKey::AgentNotifySound => prefs.agent_notify == AgentNotifyMode::Sound,
+        SettingKey::WindowOpacity => prefs.window_vibrancy != WindowVibrancyMode::Off,
+        SettingKey::RestoreOutput => config.terminal_restore_session != Some(false),
+        SettingKey::Prompt => config.terminal_shell_integration != Some(false),
+        SettingKey::QuickTerminalHeight => !matches!(
+            prefs.quick_terminal_position,
+            QuickTerminalPosition::Left | QuickTerminalPosition::Right
+        ),
+        SettingKey::InlineAgentPermissionMode
+        | SettingKey::InlineAgentExtraArgs
+        | SettingKey::InlineAgentContinue
+        | SettingKey::InlineAgentAttachErrorContext => prefs.inline_agent_enabled,
         _ => true,
     }
 }
 
+/// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
 pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) -> bool {
     match key {
         SettingKey::Language => config.language.as_ref().is_some_and(|v| *v != LocaleChoice::Auto),
@@ -21,16 +33,13 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
         SettingKey::UiSize => config
             .ui_size
             .is_some_and(|v| (v - UI_FONT).abs() > 0.01),
-        SettingKey::UiFontWeight => config
-            .ui_font_weight
-            .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
+        SettingKey::UiFontWeight | SettingKey::TermFontWeight => {
+            key.font_weight(config) != Some(DEFAULT_FONT_WEIGHT)
+        }
         SettingKey::TermFont => config.terminal_font.is_some(),
         SettingKey::TermSize => config
             .terminal_size
             .is_some_and(|v| (v - CODE_FONT).abs() > 0.01),
-        SettingKey::TermFontWeight => config
-            .terminal_font_weight
-            .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
         SettingKey::CursorStyle => config
             .terminal_cursor_style
             .is_some_and(|v| v != CursorStyle::Block),
@@ -117,7 +126,7 @@ pub(crate) fn apply_hit(
     prefs: &mut TincPrefs,
     themes: &Themes,
 ) -> HitEffect {
-    match hit {
+    let effect = match hit {
         Hit::Close | Hit::Backdrop => {
             ui.close();
             HitEffect::None
@@ -148,7 +157,7 @@ pub(crate) fn apply_hit(
             HitEffect::None
         }
         Hit::SettingMenu(key) => {
-            if is_setting_enabled(key, prefs) {
+            if is_setting_enabled(key, config, prefs) {
                 HitEffect::OpenSettingMenu(key)
             } else {
                 HitEffect::None
@@ -190,9 +199,11 @@ pub(crate) fn apply_hit(
             HitEffect::ConfigChanged
         }
         Hit::UiFontWeight(inc) => {
-            let cur = config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let cur = SettingKey::UiFontWeight
+                .font_weight(config)
+                .unwrap_or(DEFAULT_FONT_WEIGHT);
             let next = step_weight(cur, inc);
-            config.ui_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
+            SettingKey::UiFontWeight.set_font_weight(config, next);
             HitEffect::ConfigChanged
         }
         Hit::TermFontMenu => HitEffect::OpenTermFontMenu,
@@ -207,9 +218,11 @@ pub(crate) fn apply_hit(
             HitEffect::ConfigChanged
         }
         Hit::TermFontWeight(inc) => {
-            let cur = config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let cur = SettingKey::TermFontWeight
+                .font_weight(config)
+                .unwrap_or(DEFAULT_FONT_WEIGHT);
             let next = step_weight(cur, inc);
-            config.terminal_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
+            SettingKey::TermFontWeight.set_font_weight(config, next);
             HitEffect::ConfigChanged
         }
         Hit::CursorBlinking => {
@@ -284,6 +297,9 @@ pub(crate) fn apply_hit(
             HitEffect::ConfigChanged
         }
         Hit::Prompt => {
+            if !is_setting_enabled(SettingKey::Prompt, config, prefs) {
+                return HitEffect::None;
+            }
             let on = config.terminal_prompt != Some(false);
             config.terminal_prompt = Some(!on);
             HitEffect::ConfigChanged
@@ -294,6 +310,9 @@ pub(crate) fn apply_hit(
             HitEffect::ConfigChanged
         }
         Hit::RestoreOutput => {
+            if !is_setting_enabled(SettingKey::RestoreOutput, config, prefs) {
+                return HitEffect::None;
+            }
             let on = config.terminal_restore_output != Some(false);
             config.terminal_restore_output = Some(!on);
             HitEffect::ConfigChanged
@@ -320,7 +339,7 @@ pub(crate) fn apply_hit(
         }
         Hit::PrunePtyDaemon => HitEffect::PrunePtyDaemon,
         Hit::WindowOpacity(inc) => {
-            if prefs.window_vibrancy == WindowVibrancyMode::Off {
+            if !is_setting_enabled(SettingKey::WindowOpacity, config, prefs) {
                 return HitEffect::None;
             }
             let cur = prefs.window_opacity;
@@ -360,6 +379,9 @@ pub(crate) fn apply_hit(
             HitEffect::PrefsChanged
         }
         Hit::InlineAgentPermissionMode(mode) => {
+            if !is_setting_enabled(SettingKey::InlineAgentPermissionMode, config, prefs) {
+                return HitEffect::None;
+            }
             if prefs.inline_agent_permission == mode {
                 return HitEffect::None;
             }
@@ -400,6 +422,9 @@ pub(crate) fn apply_hit(
             HitEffect::PrefsChanged
         }
         Hit::QuickTerminalHeight(inc) => {
+            if !is_setting_enabled(SettingKey::QuickTerminalHeight, config, prefs) {
+                return HitEffect::None;
+            }
             let cur = prefs.quick_terminal_height;
             prefs.quick_terminal_height = if inc {
                 cur.saturating_add(5).min(80)
@@ -420,7 +445,13 @@ pub(crate) fn apply_hit(
             prefs.inline_agent_enabled = !prefs.inline_agent_enabled;
             HitEffect::PrefsChanged
         }
-        Hit::AgentExtraArgsInput => HitEffect::FocusField(SettingsTextField::AgentExtraArgs),
+        Hit::AgentExtraArgsInput => {
+            if !is_setting_enabled(SettingKey::InlineAgentExtraArgs, config, prefs) {
+                HitEffect::None
+            } else {
+                HitEffect::FocusField(SettingsTextField::AgentExtraArgs)
+            }
+        }
         Hit::RenameCustomAgent(idx) => {
             if ui.custom_agent_rename_idx == Some(idx) {
                 if commit_custom_agent_rename_in(ui, prefs) {
@@ -438,6 +469,20 @@ pub(crate) fn apply_hit(
             }
         }
         Hit::CustomAgentRenameInput => HitEffect::FocusField(SettingsTextField::CustomAgentRename),
+        Hit::StepperValueInput(key) => {
+            if !is_setting_enabled(key, config, prefs) {
+                return HitEffect::None;
+            }
+            let Some(current) = key.font_weight(config) else {
+                return HitEffect::None;
+            };
+            if ui.stepper_value_key != Some(key) {
+                ui.stepper_value_key = Some(key);
+                ui.stepper_value.set_text(&current.to_string());
+                ui.stepper_value.select_all();
+            }
+            HitEffect::FocusField(SettingsTextField::StepperValue(key))
+        }
         Hit::DeleteCustomAgent(idx) => {
             if idx < prefs.custom_agents.len() {
                 ui.clear_custom_agent_rename();
@@ -448,14 +493,26 @@ pub(crate) fn apply_hit(
             }
         }
         Hit::InlineAgentAttachErrorContext => {
+            if !is_setting_enabled(SettingKey::InlineAgentAttachErrorContext, config, prefs) {
+                return HitEffect::None;
+            }
             prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
             HitEffect::PrefsChanged
         }
         Hit::InlineAgentContinue => {
+            if !is_setting_enabled(SettingKey::InlineAgentContinue, config, prefs) {
+                return HitEffect::None;
+            }
             prefs.inline_agent_continue = !prefs.inline_agent_continue;
             HitEffect::PrefsChanged
         }
         Hit::Reset(key) => {
+            if !is_setting_enabled(key, config, prefs) {
+                return HitEffect::None;
+            }
+            if key.is_font_weight() && ui.stepper_value_key == Some(key) {
+                ui.clear_stepper_value_edit();
+            }
             match key {
                 SettingKey::Language => config.language = None,
                 SettingKey::ThemeMode => config.theme = None,
@@ -515,9 +572,6 @@ pub(crate) fn apply_hit(
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::BellSound | SettingKey::AgentNotifySound => {
-                    if !is_setting_enabled(key, prefs) {
-                        return HitEffect::None;
-                    }
                     if let Some(slot) = sound_pref_mut(key, prefs) {
                         *slot = prefs::DEFAULT_NOTIFICATION_SOUND.to_owned();
                         crate::app::play_notification_sound(slot);
@@ -621,7 +675,11 @@ pub(crate) fn apply_hit(
         Hit::Card => HitEffect::None,
         #[cfg(not(target_os = "macos"))]
         Hit::WinControl(_) => HitEffect::None,
+    };
+    if matches!(effect, HitEffect::ConfigChanged | HitEffect::PrefsChanged) && hit.is_switch() {
+        ui.note_switch_slide(hit);
     }
+    effect
 }
 
 /// 构造「界面字体」弹出菜单（对齐 Winc `font_menu(Setting::UiFont, current)`）。
@@ -996,7 +1054,7 @@ pub(crate) fn apply_setting_choice(
             HitEffect::PrefsChanged
         }
         SettingKey::BellSound | SettingKey::AgentNotifySound => {
-            if !is_setting_enabled(key, prefs) {
+            if !is_setting_enabled(key, config, prefs) {
                 return HitEffect::None;
             }
             let sounds = crate::app::system_sound_names();
@@ -1264,4 +1322,3 @@ mod tests {
         assert_eq!(prefs.custom_agents[0].name, "Killi Dev");
     }
 }
-

@@ -25,6 +25,128 @@ impl SettingKey {
         }
     }
 
+    /// 返回设置项的控件种类（用于按类分发行绘制，对齐 Winc `Setting::control`）。
+    pub(crate) const fn control(self) -> SettingControl {
+        use SettingKey as K;
+        match self {
+            K::UiFont | K::TermFont => SettingControl::Font,
+            K::Zoom
+            | K::WindowOpacity
+            | K::UiSize
+            | K::UiFontWeight
+            | K::TermSize
+            | K::TermFontWeight
+            | K::TermLineHeight
+            | K::TermPadding
+            | K::Scrollback
+            | K::Contrast
+            | K::QuickTerminalWidth
+            | K::QuickTerminalHeight => SettingControl::Stepper,
+            K::ThemeMode
+            | K::CursorStyle
+            | K::Osc52Write
+            | K::InlineAgentPermissionMode
+            | K::SessionHistory
+            | K::AgentNotify
+            | K::AgentAutoDetect
+            | K::WindowVibrancy
+            | K::RightClick
+            | K::LocalKeepAlive => SettingControl::Segmented,
+            K::CursorBlinking
+            | K::SmoothScrollOutput
+            | K::ShiftEnterNewline
+            | K::CopyOnSelect
+            | K::ClickToMoveCursor
+            | K::WheelZoom
+            | K::BoldBright
+            | K::ShellIntegration
+            | K::Prompt
+            | K::RestoreSession
+            | K::RestoreOutput
+            | K::ConfirmClose
+            | K::CloseOnCleanExit
+            | K::QuickTerminalAnimate
+            | K::QuickTerminalHideOnBlur
+            | K::InlineAgentEnabled
+            | K::InlineAgentContinue
+            | K::InlineAgentAttachErrorContext => SettingControl::Switch,
+            K::DefaultShell | K::StartFolder | K::InlineAgentExtraArgs => SettingControl::Command,
+            K::Language
+            | K::OptionAsMeta
+            | K::QuickTerminalPosition
+            | K::BellMode
+            | K::BellSound
+            | K::AgentNotifySound => SettingControl::Choice,
+        }
+    }
+
+    /// 是否为始终绘制为单行文本输入框的命令类设置项（如附加 CLI 参数）。
+    pub(crate) const fn is_text_field(self) -> bool {
+        matches!(self, Self::InlineAgentExtraArgs)
+    }
+
+    /// 是否为字重步进项（Winc 中仅字重步进可点击数值直接编辑）。
+    pub(crate) const fn is_font_weight(self) -> bool {
+        matches!(self, Self::UiFontWeight | Self::TermFontWeight)
+    }
+
+    /// 返回字重步进项当前的字重值；非字重项返回 `None`。
+    pub(crate) fn font_weight(self, config: &Config) -> Option<u16> {
+        match self {
+            Self::UiFontWeight => Some(config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT)),
+            Self::TermFontWeight => Some(
+                config
+                    .terminal_font_weight
+                    .unwrap_or(DEFAULT_FONT_WEIGHT),
+            ),
+            _ => None,
+        }
+    }
+
+    /// 写回字重步进项的新值（默认字重写为 `None` 以保持稀疏配置）；返回配置是否发生变化。
+    pub(crate) fn set_font_weight(self, config: &mut Config, weight: u16) -> bool {
+        let next = (weight != DEFAULT_FONT_WEIGHT).then_some(weight);
+        match self {
+            Self::UiFontWeight => {
+                let changed = config.ui_font_weight != next;
+                config.ui_font_weight = next;
+                changed
+            }
+            Self::TermFontWeight => {
+                let changed = config.terminal_font_weight != next;
+                config.terminal_font_weight = next;
+                changed
+            }
+            _ => false,
+        }
+    }
+
+    /// 读取开关类设置项当前是否开启（对齐 Winc `App::switch_on`）。
+    pub(crate) fn switch_on(self, config: &Config, prefs: &TincPrefs) -> bool {
+        use SettingKey as K;
+        match self {
+            K::CursorBlinking => config.terminal_cursor_blinking != Some(false),
+            K::SmoothScrollOutput => prefs.smooth_scroll_output,
+            K::ShiftEnterNewline => prefs.shift_enter_newline,
+            K::CopyOnSelect => config.terminal_copy_on_select == Some(true),
+            K::ClickToMoveCursor => prefs.click_to_move_cursor,
+            K::WheelZoom => config.wheel_zoom != Some(false),
+            K::BoldBright => config.terminal_bold_is_bright == Some(true),
+            K::ShellIntegration => config.terminal_shell_integration != Some(false),
+            K::Prompt => config.terminal_prompt != Some(false),
+            K::RestoreSession => config.terminal_restore_session != Some(false),
+            K::RestoreOutput => config.terminal_restore_output != Some(false),
+            K::ConfirmClose => config.terminal_confirm_close != Some(false),
+            K::CloseOnCleanExit => prefs.close_on_clean_exit,
+            K::QuickTerminalAnimate => prefs.quick_terminal_animate,
+            K::QuickTerminalHideOnBlur => prefs.quick_terminal_hide_on_blur,
+            K::InlineAgentEnabled => prefs.inline_agent_enabled,
+            K::InlineAgentContinue => prefs.inline_agent_continue,
+            K::InlineAgentAttachErrorContext => prefs.inline_agent_attach_error_context,
+            _ => false,
+        }
+    }
+
     /// 返回设置项的声明式元数据（标题、说明与搜索关键词对齐 Winc `b3fcb30`）。
     pub(crate) fn spec(self) -> SettingSpec {
         let (page, title, desc, keywords) = match self {

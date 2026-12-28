@@ -308,6 +308,12 @@ impl TincApp {
                             self.request_redraw();
                             return;
                         }
+                        settings::SettingsTextField::StepperValue(_) => {
+                            self.cancel_stepper_value_edit();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
                         settings::SettingsTextField::Search => {}
                     }
                 }
@@ -341,6 +347,12 @@ impl TincApp {
                         }
                         settings::SettingsTextField::CustomAgentRename => {
                             self.commit_custom_agent_rename();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::StepperValue(_) => {
+                            self.commit_stepper_value();
                             self.set_focus(Focus::Terminal);
                             self.request_redraw();
                             return;

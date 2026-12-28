@@ -560,6 +560,11 @@ impl TincApp {
             == Focus::SettingsField(settings::SettingsTextField::CustomAgentRename)
         {
             self.commit_custom_agent_rename();
+        } else if matches!(
+            self.focus,
+            Focus::SettingsField(settings::SettingsTextField::StepperValue(_))
+        ) {
+            self.commit_stepper_value();
         }
     }
 
@@ -610,6 +615,32 @@ impl TincApp {
         self.settings
             .agent_extra_args
             .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
+    }
+
+    /// 提交字重步进数值直接编辑；不是数字或超出范围时保留原来的字重并退出编辑。
+    pub(super) fn commit_stepper_value(&mut self) {
+        let Some(key) = self.settings.stepper_value_key else {
+            return;
+        };
+        let raw = self.settings.stepper_value.text().trim().to_owned();
+        self.settings.clear_stepper_value_edit();
+        let weight = raw
+            .parse::<f32>()
+            .ok()
+            .filter(|weight| Config::FONT_WEIGHT_RANGE.contains(weight))
+            .map(|weight| weight.round() as u16);
+        if let Some(weight) = weight
+            && key.set_font_weight(&mut self.config, weight)
+        {
+            self.save_config();
+            return;
+        }
+        self.request_redraw();
+    }
+
+    /// 取消字重步进数值直接编辑并还原输入缓冲。
+    pub(super) fn cancel_stepper_value_edit(&mut self) {
+        self.settings.clear_stepper_value_edit();
     }
 
     /// 应用本窗口的配置变更并广播给其他窗口；`config.json` 由外壳权威快照合并后统一原子写回。

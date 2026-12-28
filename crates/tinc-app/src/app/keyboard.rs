@@ -1275,7 +1275,8 @@ impl TincApp {
         match field {
             settings::SettingsTextField::Search => self.settings.scroll = 0.0,
             settings::SettingsTextField::AgentExtraArgs
-            | settings::SettingsTextField::CustomAgentRename => {}
+            | settings::SettingsTextField::CustomAgentRename
+            | settings::SettingsTextField::StepperValue(_) => {}
         }
     }
 

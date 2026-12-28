@@ -124,6 +124,11 @@ impl TincApp {
                     settings::SettingsTextField::CustomAgentRename => {
                         self.commit_custom_agent_rename();
                     }
+                    settings::SettingsTextField::StepperValue(key)
+                        if hit != settings::Hit::Reset(key) =>
+                    {
+                        self.commit_stepper_value();
+                    }
                     _ => {}
                 }
                 if !matches!(effect, settings::HitEffect::FocusField(_)) {
@@ -169,6 +174,11 @@ impl TincApp {
                 if matches!(hit, settings::Hit::RenameCustomAgent(_)) {
                     self.set_focus(Focus::SettingsField(field));
                     self.settings.custom_agent_rename.select_all();
+                    self.reset_blink();
+                } else if matches!(field, settings::SettingsTextField::StepperValue(_))
+                    && self.focus != Focus::SettingsField(field)
+                {
+                    self.set_focus(Focus::SettingsField(field));
                     self.reset_blink();
                 } else {
                     self.focus_settings_text_field(Focus::SettingsField(field), pointer_click);

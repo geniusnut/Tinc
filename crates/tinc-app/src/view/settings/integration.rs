@@ -15,30 +15,41 @@ pub(super) fn draw_integration_page(
     let p = &*palette;
 
     // 1. Shell 分组。
-    let y = draw_setting_group(
-        app,
-        frame,
-        GroupLayout::new(clip, x, w, y),
-        "Shell",
-        &[SettingKey::Prompt, SettingKey::ShellIntegration],
-    );
+    let y = if let Some(shell) = Page::Integration.section_containing(SettingKey::Prompt) {
+        draw_setting_group(
+            app,
+            frame,
+            GroupLayout::new(clip, x, w, y),
+            shell.title.get(),
+            shell.items,
+        )
+    } else {
+        y
+    };
 
     // 2. 会话保活分组：本地后台保活 3 段式选择（关闭 / 仅活跃 / 全部）+ 内置守护进程实时状态与清理按钮。
-    let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(app, frame, x, y, w, tr("会话保活", "Session Keep-Alive"), clip);
-    let keep_alive_h = setting_row_height(SettingKey::LocalKeepAlive);
-    let keep_alive_group = Rect::new(x, y, w, keep_alive_h + SETTINGS_ROW);
-    frame.rect_clipped(keep_alive_group, RADIUS_CARD, p.group_bg, clip);
+    let y = if let Some(keep_alive) =
+        Page::Integration.section_containing(SettingKey::LocalKeepAlive)
+    {
+        let keep_alive_key = SettingKey::LocalKeepAlive;
+        let y = y + SETTINGS_GROUP_GAP;
+        let y = draw_heading(app, frame, x, y, w, keep_alive.title.get(), clip);
+        let keep_alive_h = setting_row_height(keep_alive_key);
+        let keep_alive_group = Rect::new(x, y, w, keep_alive_h + SETTINGS_ROW);
+        frame.rect_clipped(keep_alive_group, RADIUS_CARD, p.group_bg, clip);
 
-    let mut ry = y;
-    let r_keep_alive = Rect::new(x, ry, w, keep_alive_h);
-    draw_setting_row(app, frame, r_keep_alive, SettingKey::LocalKeepAlive, clip);
-    ry += keep_alive_h;
+        let mut ry = y;
+        let r_keep_alive = Rect::new(x, ry, w, keep_alive_h);
+        draw_setting_row(app, frame, r_keep_alive, keep_alive_key, clip);
+        ry += keep_alive_h;
 
-    draw_separator(frame, p, x, ry, w, clip);
-    let r_daemon = Rect::new(x, ry, w, SETTINGS_ROW);
-    draw_pty_daemon_status_row(app, frame, r_daemon, clip);
-    let y = keep_alive_group.bottom();
+        draw_separator(frame, p, x, ry, w, clip);
+        let r_daemon = Rect::new(x, ry, w, SETTINGS_ROW);
+        draw_pty_daemon_status_row(app, frame, r_daemon, clip);
+        keep_alive_group.bottom()
+    } else {
+        y
+    };
 
     // 3. MCP 与 Skill 分组（内置 MCP Server 与跨工具统一标准 Agent Skill）。
     let y = y + SETTINGS_GROUP_GAP;
@@ -88,6 +99,7 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
     let x = row.x + SETTINGS_INSET;
     let content_w = (row.w - SETTINGS_INSET * 2.0).max(0.0);
     let top_rect = Rect::new(row.x, row.y + 4.0, row.w, SETTINGS_CONTROL_H);
+    let enabled = setting_enabled(app, Some(key));
     let track_x = draw_segment_track(
         app,
         frame,
@@ -96,9 +108,12 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
         clip,
         current,
         &choices,
+        Some(key),
+        enabled,
         hit_for,
     );
-    let reset_hit = is_changed(&app.config, &app.prefs_state.prefs, key).then_some(Hit::Reset(key));
+    let reset_hit = (enabled && is_changed(&app.config, &app.prefs_state.prefs, key))
+        .then_some(Hit::Reset(key));
     draw_row_label(
         app,
         frame,
@@ -109,7 +124,7 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
             title: label,
             desc: None,
             reset_hit,
-            enabled: true,
+            enabled,
         },
     );
 
@@ -504,4 +519,3 @@ fn draw_agent_skill_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: R
         widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
     }
 }
-

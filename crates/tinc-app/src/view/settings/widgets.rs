@@ -27,8 +27,21 @@ pub(super) fn draw_popup_row(
         ctrl_w,
         SETTINGS_CONTROL_H,
     );
-    let enabled = key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs_state.prefs));
+    let enabled = super::setting_enabled(app, key);
     draw_label_with_reset(app, frame, meta, rect.x);
+    // 简单选择行直接复用 Winc 的弹出值渲染（右对齐、省略号与上下箭头）；
+    // 字体 +N、命令路径与禁用置灰仍走下方 Tinc 扩展路径。
+    if enabled
+        && more.is_empty()
+        && key.is_some_and(|k| {
+            k.control() == crate::app::settings::SettingControl::Choice
+        })
+    {
+        let hovered = app.settings.hover == Some(hit);
+        controls::popup_value(app, frame, rect, main, false, hovered, clip);
+        push_clipped_hit(&mut app.settings.hits, rect, clip, hit);
+        return;
+    }
     if enabled && app.settings.hover == Some(hit) {
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
     }
@@ -182,30 +195,46 @@ pub(super) fn draw_settings_text_box(
     clip: Rect,
     field_kind: SettingsTextField,
     placeholder: &str,
+    enabled: bool,
 ) {
-    let bg = app.theme_state.palette.editor_bg;
-    let focused =
-        app.window_host.flags.focused && app.focus == Focus::SettingsField(field_kind);
-    field_box(app, frame, rect, bg, focused, false);
-    let area = Rect::new(
-        rect.x + 8.0,
-        rect.y,
-        (rect.w - 16.0).max(0.0),
-        rect.h,
-    );
-    let mut field = app
-        .settings
-        .text_field_mut(field_kind)
-        .map(std::mem::take)
-        .unwrap_or_default();
-    let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
-    if let Some(slot) = app.settings.text_field_mut(field_kind) {
-        *slot = field;
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let area = Rect::new(rect.x + 8.0, rect.y, (rect.w - 16.0).max(0.0), rect.h);
+    if enabled {
+        let focused =
+            app.window_host.flags.focused && app.focus == Focus::SettingsField(field_kind);
+        field_box(app, frame, rect, p.editor_bg, focused, false);
+        let mut field = app
+            .settings
+            .text_field_mut(field_kind)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
+        if let Some(slot) = app.settings.text_field_mut(field_kind) {
+            *slot = field;
+        }
+        if caret.is_some() {
+            app.ime.cursor = caret;
+        }
+        push_clipped_hit(&mut app.settings.hits, rect, clip, field_kind.hit());
+    } else {
+        field_box(app, frame, rect, p.editor_bg.alpha(0.5), false, false);
+        let field = app
+            .settings
+            .text_field_mut(field_kind)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let text = if field.text().is_empty() {
+            placeholder
+        } else {
+            field.text()
+        };
+        let shown = truncate_end(frame, text, app.theme_state.fonts.ui, area.w);
+        ui_text(frame, app, area.x, area, &shown, p.text_dim, area.intersect(clip));
+        if let Some(slot) = app.settings.text_field_mut(field_kind) {
+            *slot = field;
+        }
     }
-    if caret.is_some() {
-        app.ime.cursor = caret;
-    }
-    push_clipped_hit(&mut app.settings.hits, rect, clip, field_kind.hit());
 }
 
 pub(super) fn draw_text_input_row(
@@ -222,13 +251,22 @@ pub(super) fn draw_text_input_row(
         ctrl_w,
         SETTINGS_CONTROL_H,
     );
+    let enabled = super::setting_enabled(app, spec.key);
     draw_label_with_reset(
         app,
         frame,
         RowMeta::new(row, clip, spec.label, spec.key),
         rect.x,
     );
-    draw_settings_text_box(app, frame, rect, clip, spec.field, spec.placeholder);
+    draw_settings_text_box(
+        app,
+        frame,
+        rect,
+        clip,
+        spec.field,
+        spec.placeholder,
+        enabled,
+    );
 }
 
 /// 带状态副标题与右侧操作按钮的设置行尾部配置（供集成页、Agent 页与关于页共用）。
@@ -400,6 +438,8 @@ pub(super) fn draw_segment_track<T: Copy + PartialEq>(
     clip: Rect,
     current: T,
     choices: &[(T, &str)],
+    key: Option<SettingKey>,
+    enabled: bool,
     hit_for: impl Fn(T) -> Hit,
 ) -> f32 {
     debug_assert!(choices.len() <= 8);
@@ -437,23 +477,45 @@ pub(super) fn draw_segment_track<T: Copy + PartialEq>(
         .iter()
         .take(count)
         .position(|(c, _)| *c == current);
+    let animations = enabled && app.animations_enabled();
+    let slide = key.and_then(|key| {
+        app.settings
+            .segment_slide_progress(key, active_idx, animations)
+    });
+    let slot = active_idx.map(|to_idx| {
+        let to = seg_at(to_idx);
+        match slide {
+            Some((from_idx, t)) if from_idx != to_idx && from_idx < count => {
+                let from = seg_at(from_idx);
+                Rect::new(
+                    from.x + (to.x - from.x) * t,
+                    to.y,
+                    from.w + (to.w - from.w) * t,
+                    to.h,
+                )
+            }
+            _ => to,
+        }
+    });
     controls::segment_track(
         frame,
         p,
         track,
         p.group_bg,
-        active_idx.map(seg_at),
+        slot,
         clip,
     );
     for (i, &(choice, text)) in choices.iter().take(count).enumerate() {
         let seg = seg_at(i);
         let selected = current == choice;
         let hit = hit_for(choice);
-        let hovered = app.settings.hover == Some(hit);
+        let hovered = enabled && app.settings.hover == Some(hit);
         if hovered && !selected {
             frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
         }
-        let color = if selected || hovered {
+        let color = if !enabled {
+            p.text_dim
+        } else if selected || hovered {
             p.text
         } else {
             p.text_muted
@@ -461,7 +523,12 @@ pub(super) fn draw_segment_track<T: Copy + PartialEq>(
         let tw = frame.measure(font, text);
         let tx = (seg.x + (seg.w - tw) / 2.0).round();
         ui_text_small(frame, app, tx, seg, text, color, clip);
-        push_clipped_hit(&mut app.settings.hits, seg, clip, hit);
+        if enabled {
+            push_clipped_hit(&mut app.settings.hits, seg, clip, hit);
+        }
+    }
+    if !enabled {
+        frame.rect_clipped(track, RADIUS_ROW + SEGMENT_SPACING, p.group_bg.alpha(0.45), clip);
     }
     track.x
 }
@@ -475,7 +542,8 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
     choices: &[(T, &str)],
     make_hit: fn(T) -> Hit,
 ) {
-    let RowMeta { row, clip, .. } = meta;
+    let RowMeta { row, clip, key, .. } = meta;
+    let enabled = super::setting_enabled(app, key);
     let track_x = draw_segment_track(
         app,
         frame,
@@ -484,6 +552,8 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
         clip,
         current,
         choices,
+        key,
+        enabled,
         make_hit,
     );
     draw_label_with_reset(app, frame, meta, track_x);
@@ -528,10 +598,7 @@ pub(super) fn draw_search_results(
             .iter()
             .copied()
             .filter(|&key| {
-                key.is_available()
-                    && super::setting_is_visible(app, key)
-                    && key.spec().page == page
-                    && matches(key)
+                key.is_available() && key.spec().page == page && matches(key)
             })
             .collect();
         if keys.is_empty() {
@@ -568,7 +635,7 @@ pub(super) fn draw_stepper_row(
     meta: RowMeta<'_>,
     spec: StepperSpec<'_>,
 ) {
-    let RowMeta { row, clip, .. } = meta;
+    let RowMeta { row, clip, key, .. } = meta;
     let StepperSpec {
         value,
         at_min,
@@ -578,6 +645,7 @@ pub(super) fn draw_stepper_row(
     } = spec;
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
+    let setting_on = super::setting_enabled(app, key);
     let val_w = frame
         .measure(Font::ui(app.theme_state.fonts.ui), value)
         .max(SETTINGS_VALUE_W)
@@ -598,8 +666,8 @@ pub(super) fn draw_stepper_row(
     draw_label_with_reset(app, frame, meta, dec_rect.x);
 
     for (rect, hit, enabled, is_plus) in [
-        (dec_rect, dec, !at_min, false),
-        (inc_rect, inc, !at_max, true),
+        (dec_rect, dec, setting_on && !at_min, false),
+        (inc_rect, inc, setting_on && !at_max, true),
     ] {
         let hovered = enabled && app.settings.hover == Some(hit);
         draw_button(frame, p, rect, clip, hovered, false);
@@ -618,9 +686,64 @@ pub(super) fn draw_stepper_row(
         }
     }
 
+    let value_control = Rect::new(val_rect.x, inc_rect.y, val_rect.w, SETTINGS_CONTROL_H);
+    if let Some(key) = key
+        && setting_on
+        && key.is_font_weight()
+    {
+        let field_kind = SettingsTextField::StepperValue(key);
+        let editing = app.settings.stepper_value_key == Some(key)
+            && app.focus == Focus::SettingsField(field_kind);
+        if editing {
+            let focused =
+                app.window_host.flags.focused && app.focus == Focus::SettingsField(field_kind);
+            frame.rect_clipped(
+                value_control.inset(-1.5, -1.5),
+                RADIUS_ROW + 1.5,
+                p.accent,
+                clip,
+            );
+            frame.rect_clipped(value_control, RADIUS_ROW, p.editor_bg, clip);
+            let area = Rect::new(
+                value_control.x + 2.0,
+                value_control.y,
+                (value_control.w - 4.0).max(0.0),
+                value_control.h,
+            );
+            let mut field = app
+                .settings
+                .text_field_mut(field_kind)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let caret = draw_bar_field(app, frame, area, &mut field, "", focused);
+            if let Some(slot) = app.settings.text_field_mut(field_kind) {
+                *slot = field;
+            }
+            if caret.is_some() {
+                app.ime.cursor = caret;
+            }
+            push_clipped_hit(&mut app.settings.hits, value_control, clip, field_kind.hit());
+            return;
+        }
+        let field_hit = Hit::StepperValueInput(key);
+        if app.settings.hover == Some(field_hit) {
+            frame.rect_clipped(value_control, RADIUS_ROW, p.hover, clip);
+        }
+        push_clipped_hit(&mut app.settings.hits, value_control, clip, field_hit);
+    }
+
     let tw = frame.measure(Font::ui(app.theme_state.fonts.ui), value);
     let tx = (val_rect.x + (val_rect.w - tw) / 2.0).round();
-    caps_label(frame, app, app.theme_state.fonts.ui, (tx, val_rect), value, p.text, clip);
+    let value_color = if setting_on { p.text } else { p.text_dim };
+    caps_label(
+        frame,
+        app,
+        app.theme_state.fonts.ui,
+        (tx, val_rect),
+        value,
+        value_color,
+        clip,
+    );
 }
 
 /// 在设置行最右侧绘制开关控件并登记点击命中，返回轨道左边界 `track.x`。
@@ -632,6 +755,18 @@ pub(super) fn draw_switch_control(
     on: bool,
     hit: Hit,
 ) -> f32 {
+    draw_switch_control_inner(app, frame, row, clip, on, true, hit)
+}
+
+fn draw_switch_control_inner(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    clip: Rect,
+    on: bool,
+    enabled: bool,
+    hit: Hit,
+) -> f32 {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let track = Rect::new(
@@ -640,8 +775,24 @@ pub(super) fn draw_switch_control(
         SETTINGS_SWITCH_W,
         SETTINGS_SWITCH_H,
     );
-    controls::switch(frame, p, track, if on { 1.0 } else { 0.0 }, clip);
-    push_clipped_hit(&mut app.settings.hits, track.inset(-4.0, -4.0), clip, hit);
+    let t = if enabled {
+        app.settings.switch_progress(hit, on, app.animations_enabled())
+    } else if on {
+        1.0
+    } else {
+        0.0
+    };
+    controls::switch(frame, p, track, t, clip);
+    if enabled {
+        push_clipped_hit(&mut app.settings.hits, track.inset(-4.0, -4.0), clip, hit);
+    } else {
+        frame.rect_clipped(
+            track,
+            SETTINGS_SWITCH_H / 2.0,
+            p.group_bg.alpha(0.55),
+            clip,
+        );
+    }
     track.x
 }
 
@@ -653,8 +804,9 @@ pub(super) fn draw_switch_row(
     on: bool,
     hit: Hit,
 ) {
-    let RowMeta { row, clip, .. } = meta;
-    let track_x = draw_switch_control(app, frame, row, clip, on, hit);
+    let RowMeta { row, clip, key, .. } = meta;
+    let enabled = super::setting_enabled(app, key);
+    let track_x = draw_switch_control_inner(app, frame, row, clip, on, enabled, hit);
     draw_label_with_reset(app, frame, meta, track_x);
 }
 
@@ -794,4 +946,3 @@ pub(super) fn outline(frame: &mut Frame<'_>, color: Color, rect: Rect, radius: f
     let shapes = Stroke::rounded_rect(Rect::new(inner.x, inner.y, inner.w, inner.h), radius - 0.5);
     frame.stroke(&shapes, 1.0, color, clip);
 }
-
