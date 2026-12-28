@@ -11,8 +11,187 @@ use std::time::{Duration, Instant};
 use winc_json::{Json, JsonWriter};
 use crate::registry::AcpServerSpec;
 
-use super::osc::{sanitize_multiline, sanitize_title};
+use super::osc::{sanitize_inline, sanitize_multiline, sanitize_title};
 use super::ui::TerminalUI;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SessionMode {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SessionModes {
+    pub(crate) current_mode_id: Option<String>,
+    pub(crate) available_modes: Vec<SessionMode>,
+}
+
+impl SessionModes {
+    pub(crate) fn current_label(&self) -> Option<String> {
+        let cur = self.current_mode_id.as_deref()?;
+        if let Some(m) = self.available_modes.iter().find(|m| m.id == cur) {
+            Some(m.name.clone())
+        } else {
+            Some(cur.to_owned())
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn picker_options(&self) -> Vec<PickerOption> {
+        let cur = self.current_mode_id.as_deref().unwrap_or("");
+        self.available_modes
+            .iter()
+            .map(|m| PickerOption {
+                value: m.id.clone(),
+                label: m.name.clone(),
+                detail: m.description.clone(),
+                is_current: !cur.is_empty() && m.id == cur,
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SessionInit {
+    pub(crate) session_id: String,
+    pub(crate) config_opts: Vec<Json>,
+    pub(crate) modes: SessionModes,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExtraConfigMeta {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) current_label: String,
+}
+
+pub(crate) fn parse_session_modes(result: &Json) -> SessionModes {
+    let Some(modes_val) = result.get("modes") else {
+        return SessionModes::default();
+    };
+    let current_mode_id = modes_val
+        .get("currentModeId")
+        .or_else(|| modes_val.get("current_mode_id"))
+        .and_then(Json::as_str)
+        .map(|s| sanitize_inline(s.trim()))
+        .filter(|s| !s.is_empty());
+    let mut available_modes = Vec::new();
+    if let Some(arr) = modes_val
+        .get("availableModes")
+        .or_else(|| modes_val.get("available_modes"))
+        .and_then(Json::as_array)
+    {
+        for item in arr {
+            let Some(raw_id) = item.get("id").and_then(Json::as_str) else {
+                continue;
+            };
+            let id = sanitize_inline(raw_id.trim());
+            if id.is_empty() {
+                continue;
+            }
+            let name = item
+                .get("name")
+                .and_then(Json::as_str)
+                .map(|s| sanitize_inline(s.trim()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.clone());
+            let description = item
+                .get("description")
+                .and_then(Json::as_str)
+                .map(|s| sanitize_inline(s.trim()))
+                .unwrap_or_default();
+            available_modes.push(SessionMode {
+                id,
+                name,
+                description,
+            });
+        }
+    }
+    SessionModes {
+        current_mode_id,
+        available_modes,
+    }
+}
+
+fn find_config_item<'a>(config_options: &'a [Json], config_id: &str) -> Option<&'a Json> {
+    config_options
+        .iter()
+        .find(|o| o.get("id").and_then(Json::as_str) == Some(config_id))
+}
+
+fn collect_select_entries(opt: &Json) -> Vec<&Json> {
+    let mut entries = Vec::new();
+    if let Some(options) = opt.get("options").and_then(Json::as_array) {
+        for item in options {
+            if let Some(sub) = item.get("options").and_then(Json::as_array) {
+                entries.extend(sub.iter());
+            } else {
+                entries.push(item);
+            }
+        }
+    }
+    entries
+}
+
+fn extract_option_label(opt: &Json, value: &str) -> Option<String> {
+    collect_select_entries(opt).into_iter().find_map(|entry| {
+        (entry.get("value").and_then(Json::as_str) == Some(value)).then(|| {
+            entry
+                .get("name")
+                .and_then(Json::as_str)
+                .map(|s| sanitize_inline(s.trim()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sanitize_inline(value))
+        })
+    })
+}
+
+pub(crate) fn find_mode_config_id(config_options: &[Json]) -> Option<String> {
+    config_options.iter().find_map(|o| {
+        let id = o.get("id").and_then(Json::as_str)?;
+        let cat = o.get("category").and_then(Json::as_str);
+        if id == "mode" || cat == Some("mode") {
+            Some(id.to_owned())
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn format_mode_label(config_options: &[Json], modes: &SessionModes) -> Option<String> {
+    if let Some(mode_id) = find_mode_config_id(config_options)
+        && let Some(opt) = find_config_item(config_options, &mode_id)
+        && let Some(cur) = opt
+            .get("currentValue")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(extract_option_label(opt, cur).unwrap_or_else(|| sanitize_inline(cur)));
+    }
+    modes.current_label()
+}
+
+/// 根据 `current_mode_update` 指定的模式 ID 解析显示名（优先 `modes.available_modes`，再查 `configOptions` 模式项，最后回退原 ID），
+/// 避免服务端同时下发 `configOptions` 与 `current_mode_update` 时旧 `currentValue` 遮蔽新模式。
+pub(crate) fn resolve_mode_label_for_id(
+    config_options: &[Json],
+    modes: &SessionModes,
+    mode_id: &str,
+) -> String {
+    if let Some(m) = modes.available_modes.iter().find(|m| m.id == mode_id) {
+        return m.name.clone();
+    }
+    if let Some(cfg_id) = find_mode_config_id(config_options)
+        && let Some(opt) = find_config_item(config_options, &cfg_id)
+        && let Some(label) = extract_option_label(opt, mode_id)
+    {
+        return label;
+    }
+    sanitize_inline(mode_id)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ModelOption {
@@ -166,7 +345,7 @@ pub(super) fn format_model_label(config_options: &[Json]) -> String {
     }
 }
 
-/// 供 `/model`、`/thinking` 键盘交互选择列表使用的结构化选项。
+/// 供 `/model`、`/thinking`、`/mode`、`/config` 键盘交互选择列表使用的结构化选项。
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PickerOption {
@@ -174,6 +353,185 @@ pub(super) struct PickerOption {
     pub(super) label: String,
     pub(super) detail: String,
     pub(super) is_current: bool,
+}
+
+/// 从通用 ACP `select` 配置项提取选项列表（支持平铺与 `group` 分组）。
+#[cfg(unix)]
+pub(crate) fn list_config_picker_options(
+    config_options: &[Json],
+    config_id: &str,
+) -> Vec<PickerOption> {
+    find_config_item(config_options, config_id)
+        .map(list_config_picker_options_from_item)
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn list_config_picker_options_from_item(opt: &Json) -> Vec<PickerOption> {
+    let current = opt
+        .get("currentValue")
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    let mut out = Vec::new();
+    if let Some(options) = opt.get("options").and_then(Json::as_array) {
+        for item in options {
+            if let Some(sub) = item.get("options").and_then(Json::as_array) {
+                let group = item
+                    .get("group")
+                    .and_then(Json::as_str)
+                    .map(|s| sanitize_inline(s.trim()))
+                    .unwrap_or_default();
+                for entry in sub {
+                    push_generic_picker_entry(&mut out, &group, entry, current);
+                }
+            } else {
+                push_generic_picker_entry(&mut out, "", item, current);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn push_generic_picker_entry(out: &mut Vec<PickerOption>, group: &str, entry: &Json, current: &str) {
+    let Some(val) = entry.get("value").and_then(Json::as_str) else {
+        return;
+    };
+    let label = entry
+        .get("name")
+        .and_then(Json::as_str)
+        .map(|s| sanitize_inline(s.trim()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| sanitize_inline(val));
+    let desc = entry
+        .get("description")
+        .and_then(Json::as_str)
+        .map(|s| sanitize_inline(s.trim()))
+        .unwrap_or_default();
+    let detail = match (!desc.is_empty(), !group.is_empty()) {
+        (true, true) => format!("{group} · {desc}"),
+        (true, false) => desc,
+        (false, true) => group.to_owned(),
+        (false, false) => String::new(),
+    };
+    out.push(PickerOption {
+        value: val.to_owned(),
+        label,
+        detail,
+        is_current: val == current,
+    });
+}
+
+/// 枚举除 `model` / `reasoning_effort` / `mode` 之外的可选 ACP `configOptions`。
+#[cfg(unix)]
+pub(crate) fn list_extra_config_options(config_options: &[Json]) -> Vec<ExtraConfigMeta> {
+    let mode_id = find_mode_config_id(config_options);
+    let mut out = Vec::new();
+    for item in config_options {
+        let Some(raw_id) = item.get("id").and_then(Json::as_str) else {
+            continue;
+        };
+        if matches!(raw_id, "model" | "reasoning_effort")
+            || mode_id.as_deref() == Some(raw_id)
+            || item.get("category").and_then(Json::as_str) == Some("mode")
+        {
+            continue;
+        }
+        let options = list_config_picker_options_from_item(item);
+        if options.is_empty() {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(Json::as_str)
+            .map(|s| sanitize_inline(s.trim()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| sanitize_inline(raw_id));
+        let current_label = options
+            .iter()
+            .find(|o| o.is_current)
+            .map(|o| o.label.clone())
+            .or_else(|| {
+                item.get("currentValue")
+                    .and_then(Json::as_str)
+                    .map(|s| sanitize_inline(s.trim()))
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+        out.push(ExtraConfigMeta {
+            id: raw_id.to_owned(),
+            name,
+            current_label,
+        });
+    }
+    out
+}
+
+/// 按精确忽略大小写匹配 `value` / `label`，其次唯一子串匹配，供 `/mode` 与 `/config` 共用。
+#[cfg(unix)]
+pub(crate) fn resolve_picker_option<'a>(
+    options: &'a [PickerOption],
+    query: &str,
+) -> Result<&'a PickerOption, String> {
+    let q = query.trim();
+    if options.is_empty() {
+        return Err("no selectable options advertised by ACP session".to_owned());
+    }
+    let exact: Vec<&PickerOption> = options
+        .iter()
+        .filter(|o| o.value.eq_ignore_ascii_case(q) || o.label.eq_ignore_ascii_case(q))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    if exact.len() > 1 {
+        let choices = exact
+            .iter()
+            .map(|o| o.value.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("ambiguous value {q:?}; use one of: {choices}"));
+    }
+    let q_lower = q.to_ascii_lowercase();
+    let partial: Vec<&PickerOption> = options
+        .iter()
+        .filter(|o| {
+            o.value.to_ascii_lowercase().contains(&q_lower)
+                || o.label.to_ascii_lowercase().contains(&q_lower)
+        })
+        .collect();
+    if partial.len() == 1 {
+        return Ok(partial[0]);
+    }
+    if partial.len() > 1 {
+        let choices = partial
+            .iter()
+            .map(|o| o.value.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("ambiguous value {q:?}; use one of: {choices}"));
+    }
+    let avail = options
+        .iter()
+        .take(12)
+        .map(|o| o.value.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if options.len() > 12 { "..." } else { "" };
+    Err(format!("unknown value {q:?}; available: {avail}{suffix}"))
+}
+
+#[cfg(unix)]
+pub(crate) fn resolve_config_option(
+    config_options: &[Json],
+    config_id: &str,
+    query: &str,
+) -> Result<PickerOption, String> {
+    let options = list_config_picker_options(config_options, config_id);
+    if options.is_empty() {
+        return Err(format!("ACP config option {config_id:?} has no selectable values"));
+    }
+    resolve_picker_option(&options, query).cloned()
 }
 
 /// 返回可供交互列表选择的 ACP 模型选项（供 `/model` 键盘选择器使用）。
@@ -202,28 +560,15 @@ pub(super) fn list_model_picker_options(config_options: &[Json]) -> Vec<PickerOp
 }
 
 fn parse_effort_options(config_options: &[Json]) -> Option<(Vec<&str>, &str)> {
-    let opt = config_options
-        .iter()
-        .find(|o| o.get("id").and_then(Json::as_str) == Some("reasoning_effort"))?;
+    let opt = find_config_item(config_options, "reasoning_effort")?;
     let current = opt
         .get("currentValue")
         .and_then(Json::as_str)
         .unwrap_or("");
-    // 与 `parse_model_options` 相同：ACP `select` 选项既可以是平铺条目，
-    // 也可以按 `group` 分组（分组条目本身不含 `value`）。
-    let mut values = Vec::new();
-    if let Some(options) = opt.get("options").and_then(Json::as_array) {
-        for item in options {
-            if let Some(sub) = item.get("options").and_then(Json::as_array) {
-                values.extend(
-                    sub.iter()
-                        .filter_map(|entry| entry.get("value").and_then(Json::as_str)),
-                );
-            } else if let Some(value) = item.get("value").and_then(Json::as_str) {
-                values.push(value);
-            }
-        }
-    }
+    let values = collect_select_entries(opt)
+        .into_iter()
+        .filter_map(|entry| entry.get("value").and_then(Json::as_str))
+        .collect();
     Some((values, current))
 }
 
@@ -463,6 +808,19 @@ impl AcpBridge {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(super) fn dummy_for_test() -> Self {
+        Self {
+            stdin: Mutex::new(None),
+            pending: Mutex::new(PendingState {
+                next_id: 0,
+                eof: false,
+                slots: HashMap::new(),
+            }),
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+        }
+    }
+
     pub(super) fn close_stdin(&self) {
         if let Ok(mut guard) = self.stdin.lock() {
             guard.take();
@@ -669,6 +1027,25 @@ impl AcpBridge {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn set_acp_mode(bridge: &AcpBridge, session_id: &str, mode_id: &str) -> Result<(), String> {
+    let resp = bridge.request(
+        "session/set_mode",
+        |w| {
+            w.field_str("sessionId", session_id);
+            w.field_str("modeId", mode_id);
+        },
+        Some(Duration::from_secs(15)),
+    )?;
+    if let Some(err) = resp.get("error") {
+        return Err(format!("ACP set_mode failed: {}", err.compact()));
+    }
+    if resp.get("result").is_none() {
+        return Err("ACP set_mode response missing result".to_owned());
+    }
+    Ok(())
+}
+
 pub(super) fn set_acp_config_option(
     bridge: &AcpBridge,
     sid: &str,
@@ -735,12 +1112,12 @@ fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<Json, String
 }
 
 /// 仅发送 ACP `session/new`（按需注入 Tinc MCP 服务），
-/// 返回 `(session_id, config_options)`；供首次启动与交互式 `/new` 重置会话共用。
+/// 返回 [`SessionInit`]；供首次启动与交互式 `/new` 重置会话共用。
 pub(super) fn create_session(
     bridge: &AcpBridge,
     cwd_str: &str,
     tinc_mcp_bin: Option<&Path>,
-) -> Result<(String, Vec<Json>), String> {
+) -> Result<SessionInit, String> {
     let r_new = bridge.request(
         "session/new",
         |w| {
@@ -777,29 +1154,40 @@ pub(super) fn create_session(
         .and_then(Json::as_array)
         .map(<[Json]>::to_vec)
         .unwrap_or_default();
-    Ok((sid, config_opts))
+    let modes = parse_session_modes(res_new);
+    Ok(SessionInit {
+        session_id: sid,
+        config_opts,
+        modes,
+    })
 }
 
 /// 完成 ACP `initialize` + `session/new` 握手（按需注入 Tinc MCP 服务并应用 `--model` / `--effort` 覆盖），
-/// 返回 `(session_id, config_options)`。
+/// 返回 [`SessionInit`]。
 pub(super) fn initialize_session(
     bridge: &AcpBridge,
     cwd_str: &str,
     model: Option<&str>,
     effort: Option<&str>,
     tinc_mcp_bin: Option<&Path>,
-) -> Result<(String, Vec<Json>), String> {
+) -> Result<SessionInit, String> {
     let _ = send_initialize(bridge, Duration::from_secs(30))?;
-    let (sid, mut config_opts) = create_session(bridge, cwd_str, tinc_mcp_bin)?;
+    let mut init = create_session(bridge, cwd_str, tinc_mcp_bin)?;
     if let Some(target_model) = model {
-        let val = resolve_model_value(&config_opts, target_model)?;
-        set_acp_config_option(bridge, &sid, "model", &val, &mut config_opts)?;
+        let val = resolve_model_value(&init.config_opts, target_model)?;
+        set_acp_config_option(bridge, &init.session_id, "model", &val, &mut init.config_opts)?;
     }
     if let Some(target_effort) = effort {
-        let eff = resolve_effort_value(&config_opts, target_effort)?;
-        set_acp_config_option(bridge, &sid, "reasoning_effort", &eff, &mut config_opts)?;
+        let eff = resolve_effort_value(&init.config_opts, target_effort)?;
+        set_acp_config_option(
+            bridge,
+            &init.session_id,
+            "reasoning_effort",
+            &eff,
+            &mut init.config_opts,
+        )?;
     }
-    Ok((sid, config_opts))
+    Ok(init)
 }
 
 #[cfg(test)]
@@ -940,15 +1328,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn session_update_with_null_id_is_treated_as_notification() {
-        let bridge = Arc::new(AcpBridge {
-            stdin: Mutex::new(None),
-            pending: Mutex::new(PendingState {
-                next_id: 0,
-                eof: false,
-                slots: HashMap::new(),
-            }),
-            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
-        });
+        let bridge = Arc::new(AcpBridge::dummy_for_test());
         let ui =
             Arc::new(TerminalUI::new("dsh".to_owned(), false, false, true, false).expect("ui"));
         let msg = Json::parse(
@@ -1005,15 +1385,7 @@ mod tests {
     fn mark_eof_releases_pending_before_locking_slots() {
         use std::sync::TryLockError;
 
-        let bridge = Arc::new(AcpBridge {
-            stdin: Mutex::new(None),
-            pending: Mutex::new(PendingState {
-                next_id: 0,
-                eof: false,
-                slots: HashMap::new(),
-            }),
-            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
-        });
+        let bridge = Arc::new(AcpBridge::dummy_for_test());
         let slot = Arc::new((Mutex::new(PendingSlot::Waiting), Condvar::new()));
         bridge
             .pending
@@ -1050,5 +1422,113 @@ mod tests {
             observed_eof,
             "mark_eof must release `pending` before it blocks on a slot mutex"
         );
+    }
+
+    #[test]
+    fn parse_session_modes_handles_camel_snake_and_missing() {
+        let missing = Json::parse(r#"{"sessionId":"s1"}"#).unwrap();
+        assert_eq!(parse_session_modes(&missing), SessionModes::default());
+
+        let camel = Json::parse(
+            r#"{
+                "modes": {
+                    "currentModeId": "plan",
+                    "availableModes": [
+                        {"id": "code", "name": "Code", "description": "Write code"},
+                        {"id": "plan", "name": "Plan\u001b[2J", "description": "Plan first"},
+                        {"id": "   ", "name": "Ignored"}
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        let modes = parse_session_modes(&camel);
+        assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+        assert_eq!(modes.available_modes.len(), 2);
+        assert_eq!(modes.current_label().as_deref(), Some("Plan[2J"));
+        #[cfg(unix)]
+        {
+            let opts = modes.picker_options();
+            assert!(!opts[0].is_current);
+            assert!(opts[1].is_current);
+            assert_eq!(opts[0].detail, "Write code");
+        }
+
+        let snake = Json::parse(
+            r#"{
+                "modes": {
+                    "current_mode_id": "ask",
+                    "available_modes": [{"id": "ask"}]
+                }
+            }"#,
+        )
+        .unwrap();
+        let s_modes = parse_session_modes(&snake);
+        assert_eq!(s_modes.current_mode_id.as_deref(), Some("ask"));
+        assert_eq!(s_modes.current_label().as_deref(), Some("ask"));
+    }
+
+    #[test]
+    fn format_mode_label_prefers_config_option_over_modes() {
+        let modes = SessionModes {
+            current_mode_id: Some("legacy".to_owned()),
+            available_modes: vec![SessionMode {
+                id: "legacy".to_owned(),
+                name: "Legacy Mode".to_owned(),
+                description: String::new(),
+            }],
+        };
+        assert_eq!(format_mode_label(&[], &modes).as_deref(), Some("Legacy Mode"));
+
+        let cfg = Json::parse(
+            r#"[{"id":"session_mode","category":"mode","currentValue":"architect","options":[{"value":"code","name":"Code"},{"value":"architect","name":"Architect"}]}]"#,
+        )
+        .unwrap();
+        let opts = cfg.as_array().unwrap();
+        assert_eq!(find_mode_config_id(opts).as_deref(), Some("session_mode"));
+        assert_eq!(format_mode_label(opts, &modes).as_deref(), Some("Architect"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extra_config_options_filter_builtins_and_resolve_values() {
+        let cfg = Json::parse(
+            r#"[
+                {"id":"model","currentValue":"m1","options":[{"value":"m1"}]},
+                {"id":"reasoning_effort","currentValue":"low","options":[{"value":"low"}]},
+                {"id":"mode","category":"mode","currentValue":"code","options":[{"value":"code"}]},
+                {"id":"empty_opt","name":"Empty","options":[]},
+                {"id":"output_style","name":"Output Style","currentValue":"concise","options":[
+                    {"value":"concise","name":"Concise","description":"Short answers"},
+                    {"value":"detailed","name":"Detailed","description":"Full explanation"}
+                ]},
+                {"id":"sandbox","name":"Sandbox","currentValue":"ro","options":[
+                    {"group":"Local","options":[
+                        {"value":"ro","name":"Read Only"},
+                        {"value":"rw","name":"Read Write"}
+                    ]}
+                ]}
+            ]"#,
+        )
+        .unwrap();
+        let opts = cfg.as_array().unwrap();
+        let extras = list_extra_config_options(opts);
+        assert_eq!(extras.len(), 2);
+        assert_eq!(extras[0].id, "output_style");
+        assert_eq!(extras[0].name, "Output Style");
+        assert_eq!(extras[0].current_label, "Concise");
+        assert_eq!(extras[1].id, "sandbox");
+        assert_eq!(extras[1].current_label, "Read Only");
+
+        assert_eq!(
+            resolve_config_option(opts, "output_style", "det").unwrap().value,
+            "detailed"
+        );
+        assert_eq!(
+            resolve_config_option(opts, "sandbox", "read write").unwrap().value,
+            "rw"
+        );
+        assert!(resolve_config_option(opts, "sandbox", "read").is_err());
+        assert!(resolve_config_option(opts, "output_style", "missing").is_err());
     }
 }

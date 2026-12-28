@@ -13,9 +13,6 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 
 #[cfg(unix)]
-use winc_json::Json;
-
-#[cfg(unix)]
 use super::acp::AcpBridge;
 #[cfg(unix)]
 use super::i18n::{tr, tr_fmt};
@@ -23,8 +20,8 @@ use super::i18n::{tr, tr_fmt};
 use super::osc::{hairline_rule, terminal_cols, truncate_display_width};
 #[cfg(unix)]
 use super::slash::{
-    ActivePicker, SessionContext, SlashEntry, SlashOutcome, filter_slash_commands,
-    handle_slash_command, scrolling_window,
+    ActivePicker, PickerConfirmOutcome, SessionContext, SlashEntry, SlashOutcome,
+    filter_slash_commands, handle_slash_command, scrolling_window,
 };
 use super::ui::TerminalUI;
 
@@ -473,7 +470,6 @@ impl TtyEditor {
         ui: &Arc<TerminalUI>,
         bridge: &Arc<AcpBridge>,
         session_id: &str,
-        config_opts: &mut Vec<Json>,
     ) {
         self.raw_buf.drain(..1);
         if b == 0x0D && self.raw_buf.first() == Some(&b'\n') {
@@ -481,10 +477,17 @@ impl TtyEditor {
         }
         match b {
             0x0D | 0x0A => {
-                if let Some(picker) = self.picker.take()
-                    && let Some(prefill) = picker.confirm(ui, bridge, session_id, config_opts)
-                {
-                    self.prefill_composer(ui, &prefill);
+                if let Some(picker) = self.picker.take() {
+                    match picker.confirm(ui, bridge, session_id) {
+                        PickerConfirmOutcome::Done => {}
+                        PickerConfirmOutcome::Prefill(prefill) => {
+                            self.prefill_composer(ui, &prefill);
+                        }
+                        PickerConfirmOutcome::OpenPicker(next) => {
+                            next.redraw(ui);
+                            self.picker = Some(next);
+                        }
+                    }
                 }
             }
             0x03 | b'q' | b'Q' => self.cancel_picker(ui),
@@ -766,7 +769,6 @@ impl TtyEditor {
         ui: &Arc<TerminalUI>,
         bridge: &Arc<AcpBridge>,
         ctx: &SessionContext,
-        config_opts: &mut Vec<Json>,
     ) -> bool {
         while !self.raw_buf.is_empty() && !ui.stop.load(Ordering::SeqCst) {
             if self.in_paste {
@@ -887,7 +889,7 @@ impl TtyEditor {
             let b = self.raw_buf[0];
             if self.picker.is_some() {
                 let sid = ui.current_session_id();
-                self.handle_picker_byte(b, ui, bridge, &sid, config_opts);
+                self.handle_picker_byte(b, ui, bridge, &sid);
                 continue;
             }
             if ui.has_pending_permission() {
@@ -1079,9 +1081,20 @@ impl TtyEditor {
                             }
                             continue;
                         }
-                        match handle_slash_command(&text, ui, bridge, ctx, config_opts) {
+                        match handle_slash_command(&text, ui, bridge, ctx) {
                             SlashOutcome::Exit => return true,
                             SlashOutcome::Handled => self.push_history(&text),
+                            SlashOutcome::Forward(prompt) => {
+                                self.push_history(&text);
+                                if text.contains('\n') {
+                                    ui.write_stdout("\n");
+                                } else {
+                                    ui.write_stdout(&format!(
+                                        "\r\x1b[J\x1b[1;36m❯\x1b[0m {prompt}\n"
+                                    ));
+                                }
+                                ui.submit(&prompt);
+                            }
                             SlashOutcome::OpenPicker(picker) => {
                                 self.push_history(&text);
                                 picker.redraw(ui);
@@ -1262,7 +1275,6 @@ pub(super) fn run_tty_loop(
     ui: &Arc<TerminalUI>,
     bridge: &Arc<AcpBridge>,
     ctx: &SessionContext,
-    config_opts: &mut Vec<Json>,
 ) {
     let fd = libc::STDIN_FILENO;
     let Ok(guard) = RawTermGuard::enter(fd) else {
@@ -1350,7 +1362,7 @@ pub(super) fn run_tty_loop(
             continue;
         }
 
-        if editor.process_pending(stdin_ready, &guard, ui, bridge, ctx, config_opts) {
+        if editor.process_pending(stdin_ready, &guard, ui, bridge, ctx) {
             return;
         }
     }

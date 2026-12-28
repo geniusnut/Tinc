@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use winc_json::Json;
 
-use super::acp::AcpBridge;
+use super::acp::{
+    AcpBridge, SessionModes, format_mode_label, format_model_label, resolve_mode_label_for_id,
+};
 use super::format::{format_tool_input_block, summarize_tool_input_plain};
 use super::i18n::{tr, tr_fmt};
 use super::osc::{
@@ -388,6 +390,9 @@ pub(super) struct TerminalUI {
     perm_gate: Mutex<()>,
     session_id: Mutex<String>,
     status_model: Mutex<String>,
+    status_mode: Mutex<Option<String>>,
+    config_opts: Mutex<Vec<Json>>,
+    session_modes: Mutex<SessionModes>,
     status_usage: Mutex<Option<String>>,
     remote_commands: Mutex<Vec<RemoteSlashCommand>>,
     #[cfg(unix)]
@@ -579,6 +584,9 @@ impl TerminalUI {
             perm_gate: Mutex::new(()),
             session_id: Mutex::new(String::new()),
             status_model: Mutex::new("default".to_owned()),
+            status_mode: Mutex::new(None),
+            config_opts: Mutex::new(Vec::new()),
+            session_modes: Mutex::new(SessionModes::default()),
             status_usage: Mutex::new(None),
             remote_commands: Mutex::new(Vec::new()),
             #[cfg(unix)]
@@ -703,6 +711,7 @@ impl TerminalUI {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(super) fn set_status_model(&self, label: &str) {
         if let Ok(mut g) = self.status_model.lock() {
             *g = label.to_owned();
@@ -714,6 +723,79 @@ impl TerminalUI {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "default".to_owned())
+    }
+
+    pub(super) fn set_session_state(&self, config_opts: Vec<Json>, modes: SessionModes) {
+        let model_label = format_model_label(&config_opts);
+        let mode_label = format_mode_label(&config_opts, &modes);
+        if let Ok(mut g) = self.config_opts.lock() {
+            *g = config_opts;
+        }
+        if let Ok(mut g) = self.session_modes.lock() {
+            *g = modes;
+        }
+        if let Ok(mut g) = self.status_model.lock() {
+            *g = model_label;
+        }
+        if let Ok(mut g) = self.status_mode.lock() {
+            *g = mode_label;
+        }
+    }
+
+    pub(super) fn set_config_opts(&self, config_opts: Vec<Json>) {
+        let modes = self.session_modes();
+        let model_label = format_model_label(&config_opts);
+        let mode_label = format_mode_label(&config_opts, &modes);
+        if let Ok(mut g) = self.config_opts.lock() {
+            *g = config_opts;
+        }
+        if let Ok(mut g) = self.status_model.lock() {
+            *g = model_label;
+        }
+        if let Ok(mut g) = self.status_mode.lock() {
+            *g = mode_label;
+        }
+    }
+
+    #[cfg(any(unix, test))]
+    pub(super) fn config_opts(&self) -> Vec<Json> {
+        self.config_opts
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn session_modes(&self) -> SessionModes {
+        self.session_modes
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_current_mode_id(&self, mode_id: &str) {
+        let clean = sanitize_inline(mode_id.trim());
+        if clean.is_empty() {
+            return;
+        }
+        let opts = self
+            .config_opts
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let modes = if let Ok(mut g) = self.session_modes.lock() {
+            g.current_mode_id = Some(clean.clone());
+            g.clone()
+        } else {
+            return;
+        };
+        let mode_label = resolve_mode_label_for_id(&opts, &modes, &clean);
+        if let Ok(mut g) = self.status_mode.lock() {
+            *g = Some(mode_label);
+        }
+    }
+
+    pub(super) fn status_mode_label(&self) -> Option<String> {
+        self.status_mode.lock().ok().and_then(|g| g.clone())
     }
 
     /// 格式化任意底部 1 行微状态栏（按终端视觉列宽截断，避免窄窗格或宽字符折行导致光标错位；供就绪/命令/选择底栏共用）。
@@ -744,6 +826,12 @@ impl TerminalUI {
     fn footer_meta_prefix(&self) -> String {
         let model = self.status_model_label();
         let mut meta = format!(" · {model}");
+        if let Some(mode) = self.status_mode_label()
+            && !mode.is_empty()
+        {
+            meta.push_str(" · ");
+            meta.push_str(&mode);
+        }
         if let Some(usage) = self.status_usage_label() {
             meta.push_str(" · ");
             meta.push_str(&usage);
@@ -1049,6 +1137,28 @@ impl TerminalUI {
                 if let Some(arr) = upd.get("availableCommands").and_then(Json::as_array) {
                     let cmds = parse_available_commands(arr);
                     self.set_remote_commands(cmds);
+                    drop(stdout);
+                    drop(st);
+                    self.wake();
+                }
+            }
+            "current_mode_update" => {
+                if let Some(mode_id) = upd
+                    .get("currentModeId")
+                    .or_else(|| upd.get("modeId"))
+                    .and_then(Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.set_current_mode_id(mode_id);
+                    drop(stdout);
+                    drop(st);
+                    self.wake();
+                }
+            }
+            "config_option_update" => {
+                if let Some(arr) = upd.get("configOptions").and_then(Json::as_array) {
+                    self.set_config_opts(arr.to_vec());
                     drop(stdout);
                     drop(st);
                     self.wake();
@@ -1735,5 +1845,58 @@ mod tests {
         assert_eq!(col, 6);
         advance_display_col(&mut col, "!\nxy");
         assert_eq!(col, 2);
+    }
+
+    #[test]
+    fn session_update_handles_current_mode_and_config_option_updates() {
+        let ui = TerminalUI::new("dsh".to_owned(), false, false, true, false).expect("ui");
+        let init_modes = crate::acp::SessionModes {
+            current_mode_id: Some("code".to_owned()),
+            available_modes: vec![
+                crate::acp::SessionMode {
+                    id: "code".to_owned(),
+                    name: "Code".to_owned(),
+                    description: String::new(),
+                },
+                crate::acp::SessionMode {
+                    id: "plan".to_owned(),
+                    name: "Plan".to_owned(),
+                    description: String::new(),
+                },
+            ],
+        };
+        ui.set_session_state(Vec::new(), init_modes);
+        assert_eq!(ui.status_mode_label().as_deref(), Some("Code"));
+        assert!(ui.format_ready_footer(120).contains("Code"));
+
+        let mode_upd = Json::parse(
+            r#"{"update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}"#,
+        )
+        .unwrap();
+        ui.on_update(&mode_upd);
+        assert_eq!(ui.status_mode_label().as_deref(), Some("Plan"));
+
+        let cfg_upd = Json::parse(
+            r#"{"update":{"sessionUpdate":"config_option_update","configOptions":[
+                {"id":"model","currentValue":"m2","options":[{"value":"m2","name":"Model Two"}]},
+                {"id":"mode","category":"mode","currentValue":"review","options":[{"value":"review","name":"Review"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        ui.on_update(&cfg_upd);
+        assert_eq!(ui.config_opts().len(), 2);
+        assert_eq!(ui.status_model_label(), "Model Two");
+        assert_eq!(ui.status_mode_label().as_deref(), Some("Review"));
+        let footer = ui.format_ready_footer(120);
+        assert!(footer.contains("Model Two"));
+        assert!(footer.contains("Review"));
+
+        // 即使 configOptions 中仍保留旧 mode currentValue，current_mode_update 也应立即刷新状态栏模式
+        let mode_upd_after_cfg = Json::parse(
+            r#"{"update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}"#,
+        )
+        .unwrap();
+        ui.on_update(&mode_upd_after_cfg);
+        assert_eq!(ui.status_mode_label().as_deref(), Some("Plan"));
     }
 }

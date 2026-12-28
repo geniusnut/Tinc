@@ -28,7 +28,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use acp::{AcpBridge, format_model_label, initialize_session};
+use acp::{AcpBridge, initialize_session};
 use registry::{AcpServerSpec, build_custom_cmd_spec, resolve_tinc_binary};
 use ui::TerminalUI;
 
@@ -351,14 +351,15 @@ fn run_session(argv: &[String]) -> ExitCode {
         resolve_tinc_binary()
     };
     let result: Result<(), String> = (|| {
-        let (sid, mut config_opts) = initialize_session(
+        let init = initialize_session(
             &bridge,
             &cwd_str,
             args.model.as_deref(),
             args.effort.as_deref(),
             tinc_mcp_bin.as_deref(),
         )?;
-        ui.set_session_id(&sid);
+        ui.set_session_id(&init.session_id);
+        ui.set_session_state(init.config_opts, init.modes);
 
         let initial_prompt = args
             .prompt
@@ -369,8 +370,6 @@ fn run_session(argv: &[String]) -> ExitCode {
         if !args.once {
             ui.emit_title(&title);
             ui.emit_cwd(&real_cwd);
-            let model_label = format_model_label(&config_opts);
-            ui.set_status_model(&model_label);
             ui.emit_session_header(&real_cwd, initial_prompt.is_some());
             if let Some(prompt) = initial_prompt {
                 if is_tty {
@@ -408,7 +407,7 @@ fn run_session(argv: &[String]) -> ExitCode {
                     default_title: title.clone(),
                     tinc_mcp_bin: tinc_mcp_bin.clone(),
                 };
-                tty::run_tty_loop(&ui, &bridge, &ctx, &mut config_opts);
+                tty::run_tty_loop(&ui, &bridge, &ctx);
                 true
             } else {
                 false
