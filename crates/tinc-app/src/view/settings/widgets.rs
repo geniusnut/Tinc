@@ -241,6 +241,23 @@ pub(super) struct ActionRowTail<'a> {
     pub(super) clickable: bool,
 }
 
+/// 在标题右侧与控件左侧之间绘制单行状态副标题（自动截断）。
+fn draw_row_hint(
+    app: &App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    span_x: (f32, f32),
+    hint: (&str, Color),
+    clip: Rect,
+) {
+    let hint_x = span_x.0 + 10.0;
+    let hint_max_w = (span_x.1 - 10.0 - hint_x).max(0.0);
+    if !hint.0.is_empty() && hint_max_w > 12.0 {
+        let shown = truncate_end(frame, hint.0, app.theme_state.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, hint.1, clip);
+    }
+}
+
 /// 绘制设置行的状态副标题（自动截断）与右侧操作按钮。
 pub(super) fn draw_action_row_tail(
     app: &mut App,
@@ -257,12 +274,14 @@ pub(super) fn draw_action_row_tail(
         bw,
         SETTINGS_CONTROL_H,
     );
-    let hint_x = title_end + 10.0;
-    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
-    if !tail.hint.is_empty() && hint_max_w > 12.0 {
-        let shown = truncate_end(frame, tail.hint, app.theme_state.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, tail.hint_color, clip);
-    }
+    draw_row_hint(
+        app,
+        frame,
+        row,
+        (title_end, btn.x),
+        (tail.hint, tail.hint_color),
+        clip,
+    );
     let hovered = app.settings.hover == Some(tail.hit);
     let role = if tail.primary {
         PillButtonRole::Primary
@@ -284,6 +303,72 @@ pub(super) fn draw_action_row_tail(
     if tail.clickable {
         push_clipped_hit(&mut app.settings.hits, btn, clip, tail.hit);
     }
+}
+
+/// 设置行右侧纯图标操作按钮类型。
+pub(super) enum RowActionIcon {
+    Copy { copied: bool },
+    Trash,
+}
+
+/// 带状态副标题与右侧纯图标操作按钮的设置行尾部配置（供复制与卸载行共用）。
+pub(super) struct IconActionRowTail<'a> {
+    pub(super) hint: &'a str,
+    pub(super) hint_color: Color,
+    pub(super) icon: RowActionIcon,
+    pub(super) hit: Hit,
+}
+
+/// 绘制设置行的状态副标题（自动截断）与右侧纯图标操作按钮。
+pub(super) fn draw_icon_action_row_tail(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    title_end: f32,
+    tail: IconActionRowTail<'_>,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let btn_size = (row.h - 10.0).clamp(20.0, BUTTON);
+    let btn = Rect::new(
+        (row.right() - SETTINGS_INSET - btn_size).round(),
+        (row.y + (row.h - btn_size) * 0.5).round(),
+        btn_size,
+        btn_size,
+    );
+    draw_row_hint(
+        app,
+        frame,
+        row,
+        (title_end, btn.x),
+        (tail.hint, tail.hint_color),
+        clip,
+    );
+    let hovered = app.settings.hover == Some(tail.hit);
+    let on = matches!(tail.icon, RowActionIcon::Copy { copied: true });
+    draw_button(frame, p, btn, clip, hovered, on);
+    match tail.icon {
+        RowActionIcon::Copy { copied } => {
+            let icon_color = if copied {
+                p.accent
+            } else if hovered {
+                p.text
+            } else {
+                p.text_dim
+            };
+            if copied {
+                icons::check(frame, center(btn), 10.0, icon_color, clip);
+            } else {
+                icons::copy(frame, center(btn), icon_color, clip);
+            }
+        }
+        RowActionIcon::Trash => {
+            let icon_color = if hovered { p.error } else { p.text_dim };
+            icons::trash(frame, center(btn), icon_color, clip);
+        }
+    }
+    push_clipped_hit(&mut app.settings.hits, btn, clip, tail.hit);
 }
 
 /// 在设置行底部绘制细进度条（供更新检查/下载、`tinc` 命令授权与 Agent 配置共用）：

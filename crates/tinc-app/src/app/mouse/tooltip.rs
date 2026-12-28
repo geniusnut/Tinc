@@ -216,26 +216,16 @@ impl TincApp {
         }
     }
 
-    /// 返回设置页按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
+    /// 返回设置页纯图标按钮对应的工具提示文案与快捷键（所有设置选项与开关均不显示工具提示）。
     pub(super) fn settings_tooltip_spec(
         &self,
         hit: settings::Hit,
     ) -> Option<(&'static str, Option<Cow<'static, str>>)> {
-        Some(match hit {
-            settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
-            settings::Hit::RenameCustomAgent(idx) => (
-                if self.settings.custom_agent_rename_idx == Some(idx) {
-                    tr("保存", "Save")
-                } else {
-                    tr("重命名", "Rename")
-                },
-                None,
-            ),
-            settings::Hit::DeleteCustomAgent(_) => (tr("删除", "Delete"), None),
-            #[cfg(not(target_os = "macos"))]
-            settings::Hit::WinControl(ctrl) => (self.window_control_tooltip(ctrl), None),
-            _ => return None,
-        })
+        #[cfg(not(target_os = "macos"))]
+        if let settings::Hit::WinControl(ctrl) = hit {
+            return Some((self.window_control_tooltip(ctrl), None));
+        }
+        settings_button_tooltip(hit, &self.settings)
     }
 
     /// 返回 Agent 面板内按钮对应的工具提示文案与快捷键。
@@ -285,16 +275,8 @@ impl TincApp {
         if self.settings.open {
             let hit = self.settings.hover?;
             let rect = self.settings.rect_of(hit)?;
-            if let Some((label, shortcut)) = self.settings_tooltip_spec(hit) {
-                return Some((rect, Cow::Borrowed(label), shortcut));
-            }
-            if let Some(desc) = settings::setting_key_for_hit(hit)
-                .filter(|&k| k != settings::SettingKey::AgentAutoDetect)
-                .and_then(crate::view::setting_description)
-            {
-                return Some((rect, Cow::Borrowed(desc), None));
-            }
-            return None;
+            let (label, shortcut) = self.settings_tooltip_spec(hit)?;
+            return Some((rect, Cow::Borrowed(label), shortcut));
         }
         if let Some(hit) = self.tabs_state.agent_panel.hover {
             let (label, shortcut) = self.agent_panel_tooltip_spec(hit)?;
@@ -399,5 +381,139 @@ impl TincApp {
             self.tabs_state.header_state.hover_state.hover_link = None;
         }
         had
+    }
+}
+
+/// 仅返回设置页纯图标按钮（关闭、复制、卸载、自定义 Agent 重命名/删除）的悬停提示；所有选项与开关均返回 `None`。
+fn settings_button_tooltip(
+    hit: settings::Hit,
+    ui: &settings::SettingsUi,
+) -> Option<(&'static str, Option<Cow<'static, str>>)> {
+    Some(match hit {
+        settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
+        settings::Hit::CopyMcpConfig => (
+            if ui.mcp_copied {
+                tr("已复制", "Copied")
+            } else {
+                tr("复制配置", "Copy Config")
+            },
+            None,
+        ),
+        settings::Hit::CopyCommandPreview => (
+            if ui.command_preview_copied {
+                tr("已复制", "Copied")
+            } else {
+                tr("复制", "Copy")
+            },
+            None,
+        ),
+        #[cfg(target_os = "macos")]
+        settings::Hit::ToggleShellCommand
+            if !ui.shell_command_busy
+                && ui.shell_command_status == crate::shell_command::InstallStatus::Installed =>
+        {
+            (tr("卸载", "Uninstall"), None)
+        }
+        settings::Hit::ToggleAgentSkill if !ui.agent_skill_busy && ui.agent_skill_installed => {
+            (tr("卸载", "Uninstall"), None)
+        }
+        settings::Hit::RenameCustomAgent(idx) => (
+            if ui.custom_agent_rename_idx == Some(idx) {
+                tr("保存", "Save")
+            } else {
+                tr("重命名", "Rename")
+            },
+            None,
+        ),
+        settings::Hit::DeleteCustomAgent(_) => (tr("删除", "Delete"), None),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_button_tooltip;
+    use crate::app::settings::prefs::LocalKeepAlive;
+    use crate::app::settings::{AgentAutoDetectMode, Hit, Osc52Policy, SettingKey};
+    use winc_config::TerminalRightClick;
+
+    #[test]
+    fn settings_options_and_switches_have_no_tooltips() {
+        let suppressed = [
+            // 开关
+            Hit::CursorBlinking,
+            Hit::BoldBright,
+            Hit::CopyOnSelect,
+            Hit::ClickToMoveCursor,
+            Hit::ShiftEnterNewline,
+            Hit::WheelZoom,
+            Hit::ShellIntegration,
+            Hit::Prompt,
+            Hit::RestoreSession,
+            Hit::RestoreOutput,
+            Hit::ConfirmClose,
+            Hit::CloseOnCleanExit,
+            Hit::SmoothScrollOutput,
+            Hit::QuickTerminalAnimate,
+            Hit::QuickTerminalHideOnBlur,
+            Hit::InlineAgentEnabled,
+            Hit::InlineAgentContinue,
+            Hit::InlineAgentAttachErrorContext,
+            Hit::AutoCheckUpdates,
+            // 分段选择 / 下拉 / 步进 / 输入 / 恢复默认
+            Hit::RightClick(TerminalRightClick::Menu),
+            Hit::Osc52Write(Osc52Policy::Allow),
+            Hit::LocalKeepAlive(LocalKeepAlive::BusyOnly),
+            Hit::AgentAutoDetect(AgentAutoDetectMode::Osc7501),
+            Hit::DefaultAgentMenu,
+            Hit::SettingMenu(SettingKey::BellMode),
+            Hit::Scrollback(true),
+            Hit::AgentExtraArgsInput,
+            Hit::Reset(SettingKey::ShiftEnterNewline),
+        ];
+        let mut ui = crate::app::settings::SettingsUi::default();
+        for hit in suppressed {
+            assert_eq!(
+                settings_button_tooltip(hit, &ui),
+                None,
+                "unexpected tooltip for {hit:?}"
+            );
+        }
+
+        // 纯图标按钮保留工具提示（复制按钮随复制状态切换文案，卸载按钮仅在已安装且空闲态提示）。
+        assert!(settings_button_tooltip(Hit::Close, &ui).is_some());
+        assert!(settings_button_tooltip(Hit::RenameCustomAgent(0), &ui).is_some());
+        assert!(settings_button_tooltip(Hit::DeleteCustomAgent(0), &ui).is_some());
+
+        let mcp_before = settings_button_tooltip(Hit::CopyMcpConfig, &ui);
+        ui.mcp_copied = true;
+        assert_ne!(mcp_before, settings_button_tooltip(Hit::CopyMcpConfig, &ui));
+
+        let cmd_before = settings_button_tooltip(Hit::CopyCommandPreview, &ui);
+        ui.command_preview_copied = true;
+        assert_ne!(
+            cmd_before,
+            settings_button_tooltip(Hit::CopyCommandPreview, &ui)
+        );
+
+        ui.agent_skill_installed = false;
+        assert_eq!(settings_button_tooltip(Hit::ToggleAgentSkill, &ui), None);
+        ui.agent_skill_installed = true;
+        ui.agent_skill_busy = true;
+        assert_eq!(settings_button_tooltip(Hit::ToggleAgentSkill, &ui), None);
+        ui.agent_skill_busy = false;
+        assert!(settings_button_tooltip(Hit::ToggleAgentSkill, &ui).is_some());
+
+        #[cfg(target_os = "macos")]
+        {
+            use crate::shell_command::InstallStatus;
+            ui.shell_command_status = InstallStatus::NotInstalled;
+            assert_eq!(settings_button_tooltip(Hit::ToggleShellCommand, &ui), None);
+            ui.shell_command_status = InstallStatus::Installed;
+            ui.shell_command_busy = true;
+            assert_eq!(settings_button_tooltip(Hit::ToggleShellCommand, &ui), None);
+            ui.shell_command_busy = false;
+            assert!(settings_button_tooltip(Hit::ToggleShellCommand, &ui).is_some());
+        }
     }
 }

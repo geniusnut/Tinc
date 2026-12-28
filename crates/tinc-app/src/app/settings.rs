@@ -660,8 +660,6 @@ pub(crate) enum Hit {
     ConfirmShortcutPending,
     /// 取消当前快捷键录制态。
     CancelShortcutRecord,
-    /// 设置行级 hover 目标（覆盖标题/说明文字，只展示说明 Tooltip，不产生点击副作用）。
-    Row(SettingKey),
     /// 卡片主体（吞掉点击避免穿透关闭）。
     Card,
 }
@@ -672,7 +670,7 @@ pub(crate) const fn is_keyboard_navigable(hit: Hit) -> bool {
     if matches!(hit, Hit::WinControl(_)) {
         return false;
     }
-    !matches!(hit, Hit::Backdrop | Hit::Card | Hit::Close | Hit::Row(_))
+    !matches!(hit, Hit::Backdrop | Hit::Card | Hit::Close)
 }
 
 /// 搜索态下只在这些正文控件间循环，保证 Tab/↑↓ 直接进入搜索结果而不是先经过导航栏。
@@ -686,7 +684,6 @@ pub(crate) const fn is_keyboard_result_hit(hit: Hit) -> bool {
         Hit::Backdrop
             | Hit::Card
             | Hit::Close
-            | Hit::Row(_)
             | Hit::Search
             | Hit::Page(_)
             | Hit::OpenConfig
@@ -707,61 +704,6 @@ pub(crate) fn step_keyboard_index(
         (Some(i), false) => (i + len - 1) % len,
         (None, true) => 0,
         (None, false) => len - 1,
-    })
-}
-
-/// 把设置页可悬停控件映射到其行所属的设置项；用于补齐被单行截断的完整说明 Tooltip。
-pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
-    Some(match hit {
-        Hit::Row(key) => key,
-        Hit::SettingMenu(key) | Hit::Reset(key) => key,
-        Hit::NamedTheme(..) | Hit::ThemeMode(_) => SettingKey::ThemeMode,
-        Hit::Zoom(_) => SettingKey::Zoom,
-        Hit::UiFontMenu => SettingKey::UiFont,
-        Hit::UiSize(_) => SettingKey::UiSize,
-        Hit::UiFontWeight(_) => SettingKey::UiFontWeight,
-        Hit::TermFontMenu => SettingKey::TermFont,
-        Hit::TermSize(_) => SettingKey::TermSize,
-        Hit::TermFontWeight(_) => SettingKey::TermFontWeight,
-        Hit::CursorBlinking => SettingKey::CursorBlinking,
-        Hit::TermLineHeight(_) => SettingKey::TermLineHeight,
-        Hit::TermPadding(_) => SettingKey::TermPadding,
-        Hit::Scrollback(_) => SettingKey::Scrollback,
-        Hit::SmoothScrollOutput => SettingKey::SmoothScrollOutput,
-        Hit::Contrast(_) => SettingKey::Contrast,
-        Hit::DefaultShellMenu => SettingKey::DefaultShell,
-        Hit::StartFolderMenu => SettingKey::StartFolder,
-        Hit::RightClick(_) => SettingKey::RightClick,
-        Hit::CopyOnSelect => SettingKey::CopyOnSelect,
-        Hit::ClickToMoveCursor => SettingKey::ClickToMoveCursor,
-        Hit::WheelZoom => SettingKey::WheelZoom,
-        Hit::BoldBright => SettingKey::BoldBright,
-        Hit::ShellIntegration => SettingKey::ShellIntegration,
-        Hit::Prompt => SettingKey::Prompt,
-        Hit::RestoreSession => SettingKey::RestoreSession,
-        Hit::RestoreOutput => SettingKey::RestoreOutput,
-        Hit::ConfirmClose => SettingKey::ConfirmClose,
-        Hit::CloseOnCleanExit => SettingKey::CloseOnCleanExit,
-        Hit::LocalKeepAlive(_) => SettingKey::LocalKeepAlive,
-        Hit::WindowOpacity(_) => SettingKey::WindowOpacity,
-        Hit::WindowVibrancy(_) => SettingKey::WindowVibrancy,
-        Hit::CursorStyle(_) => SettingKey::CursorStyle,
-        Hit::Osc52Write(_) => SettingKey::Osc52Write,
-        Hit::InlineAgentPermissionMode(_) => SettingKey::InlineAgentPermissionMode,
-        Hit::AgentNotify(_) => SettingKey::AgentNotify,
-        Hit::SessionHistory(_) => SettingKey::SessionHistory,
-        Hit::AgentAutoDetect(_) => SettingKey::AgentAutoDetect,
-        Hit::QuickTerminalWidth(_) => SettingKey::QuickTerminalWidth,
-        Hit::QuickTerminalHeight(_) => SettingKey::QuickTerminalHeight,
-        Hit::QuickTerminalAnimate => SettingKey::QuickTerminalAnimate,
-        Hit::QuickTerminalHideOnBlur => SettingKey::QuickTerminalHideOnBlur,
-        Hit::InlineAgentEnabled => SettingKey::InlineAgentEnabled,
-        Hit::DefaultAgentMenu => SettingKey::DefaultAgent,
-        Hit::AgentExtraArgsInput => SettingKey::InlineAgentExtraArgs,
-        Hit::InlineAgentContinue => SettingKey::InlineAgentContinue,
-        Hit::InlineAgentAttachErrorContext => SettingKey::InlineAgentAttachErrorContext,
-        Hit::ShiftEnterNewline => SettingKey::ShiftEnterNewline,
-        _ => return None,
     })
 }
 

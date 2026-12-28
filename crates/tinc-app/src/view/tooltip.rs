@@ -60,7 +60,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 绘制单个工具提示卡片：基础单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px
-/// （下方放不下时自动翻到上方）。无快捷键的长文案（如设置说明）自动折行，最多展示 6 行。
+/// （下方放不下时自动翻到上方）。无快捷键的长文案自动折行，最多展示 6 行。
 pub(in crate::view) fn draw_card(
     app: &App,
     frame: &mut Frame<'_>,

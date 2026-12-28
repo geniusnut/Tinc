@@ -534,7 +534,7 @@ fn settings_cursor_icon_keeps_default_on_controls_and_text_on_inputs() {
     use winit::window::CursorIcon;
 
     assert_eq!(
-        settings_cursor_icon(Some(super::Hit::Row(SettingKey::BellMode))),
+        settings_cursor_icon(Some(super::Hit::SettingMenu(SettingKey::BellMode))),
         CursorIcon::Default
     );
     assert_eq!(
@@ -586,23 +586,6 @@ fn keyboard_navigation_skips_modal_chrome_and_cycles_both_ways() {
     assert_eq!(super::step_keyboard_index(Some(2), 3, true), Some(0));
     assert_eq!(super::step_keyboard_index(Some(0), 3, false), Some(2));
     assert_eq!(super::step_keyboard_index(Some(1), 3, true), Some(2));
-}
-
-#[test]
-fn hovered_setting_controls_map_to_their_setting_keys() {
-    assert_eq!(
-        super::setting_key_for_hit(super::Hit::CursorBlinking),
-        Some(SettingKey::CursorBlinking)
-    );
-    assert_eq!(
-        super::setting_key_for_hit(super::Hit::ThemeMode(crate::app::settings::ThemeChoice::Auto)),
-        Some(SettingKey::ThemeMode)
-    );
-    assert_eq!(
-        super::setting_key_for_hit(super::Hit::Reset(SettingKey::Scrollback)),
-        Some(SettingKey::Scrollback)
-    );
-    assert_eq!(super::setting_key_for_hit(super::Hit::ToggleAgentSkill), None);
 }
 
 #[test]

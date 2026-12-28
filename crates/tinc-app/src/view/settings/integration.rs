@@ -292,31 +292,47 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
         }
     };
 
-    let btn_label = if busy {
-        tr("授权中…", "Authorizing…")
+    if !busy && status == InstallStatus::Installed {
+        draw_icon_action_row_tail(
+            app,
+            frame,
+            row,
+            end,
+            IconActionRowTail {
+                hint: &hint,
+                hint_color,
+                icon: RowActionIcon::Trash,
+                hit: Hit::ToggleShellCommand,
+            },
+            clip,
+        );
     } else {
-        match status {
-            InstallStatus::Installed => tr("卸载命令", "Uninstall"),
-            InstallStatus::Outdated => tr("更新 tinc 命令", "Update tinc"),
-            InstallStatus::Occupied => tr("已被占用", "Occupied"),
-            InstallStatus::NotInstalled => tr("安装 tinc 命令", "Install tinc"),
-        }
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint: &hint,
-            hint_color,
-            btn_label,
-            hit: Hit::ToggleShellCommand,
-            primary: !busy && matches!(status, InstallStatus::NotInstalled | InstallStatus::Outdated),
-            clickable: !busy && status != InstallStatus::Occupied,
-        },
-        clip,
-    );
+        let btn_label = if busy {
+            tr("授权中…", "Authorizing…")
+        } else {
+            match status {
+                InstallStatus::Installed => tr("卸载", "Uninstall"),
+                InstallStatus::Outdated => tr("更新", "Update"),
+                InstallStatus::Occupied => tr("已被占用", "Occupied"),
+                InstallStatus::NotInstalled => tr("安装", "Install"),
+            }
+        };
+        draw_action_row_tail(
+            app,
+            frame,
+            row,
+            end,
+            ActionRowTail {
+                hint: &hint,
+                hint_color,
+                btn_label,
+                hit: Hit::ToggleShellCommand,
+                primary: !busy && matches!(status, InstallStatus::NotInstalled | InstallStatus::Outdated),
+                clickable: !busy && status != InstallStatus::Occupied,
+            },
+            clip,
+        );
+    }
     if busy {
         widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
     }
@@ -409,23 +425,18 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
             p.text_dim,
         )
     };
-    let btn_label = if app.settings.mcp_copied {
-        tr("已复制", "Copied")
-    } else {
-        tr("复制配置", "Copy Config")
-    };
-    draw_action_row_tail(
+    draw_icon_action_row_tail(
         app,
         frame,
         row,
         end,
-        ActionRowTail {
+        IconActionRowTail {
             hint,
             hint_color,
-            btn_label,
+            icon: RowActionIcon::Copy {
+                copied: app.settings.mcp_copied,
+            },
             hit: Hit::CopyMcpConfig,
-            primary: false,
-            clickable: true,
         },
         clip,
     );
@@ -452,28 +463,42 @@ fn draw_agent_skill_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: R
     } else {
         ("~/.agents/skills/tinc/SKILL.md", p.text_dim)
     };
-    let btn_label = if busy {
-        tr("处理中…", "Working…")
-    } else if installed {
-        tr("卸载", "Uninstall")
+    if !busy && installed {
+        draw_icon_action_row_tail(
+            app,
+            frame,
+            row,
+            end,
+            IconActionRowTail {
+                hint,
+                hint_color,
+                icon: RowActionIcon::Trash,
+                hit: Hit::ToggleAgentSkill,
+            },
+            clip,
+        );
     } else {
-        tr("安装", "Install")
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint,
-            hint_color,
-            btn_label,
-            hit: Hit::ToggleAgentSkill,
-            primary: !busy && !installed,
-            clickable: !busy,
-        },
-        clip,
-    );
+        let btn_label = if busy {
+            tr("处理中…", "Working…")
+        } else {
+            tr("安装", "Install")
+        };
+        draw_action_row_tail(
+            app,
+            frame,
+            row,
+            end,
+            ActionRowTail {
+                hint,
+                hint_color,
+                btn_label,
+                hit: Hit::ToggleAgentSkill,
+                primary: !busy,
+                clickable: !busy,
+            },
+            clip,
+        );
+    }
     app.settings.agent_skill_notice = notice;
     if busy {
         widgets::draw_settings_row_progress(app, frame, p, row, None, clip);

@@ -372,24 +372,19 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
         p.text_dim,
         clip,
     );
-    let btn_label = if app.settings.command_preview_copied {
-        tr("已复制", "Copied")
-    } else {
-        tr("复制", "Copy")
-    };
     let preview = app.current_inline_agent_preview();
-    draw_action_row_tail(
+    draw_icon_action_row_tail(
         app,
         frame,
         row,
         label_end,
-        ActionRowTail {
+        IconActionRowTail {
             hint: &preview,
             hint_color: p.text_muted,
-            btn_label,
+            icon: RowActionIcon::Copy {
+                copied: app.settings.command_preview_copied,
+            },
             hit: Hit::CopyCommandPreview,
-            primary: false,
-            clickable: true,
         },
         clip,
     );
