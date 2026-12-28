@@ -441,12 +441,12 @@ fn resolve_initial_target_agent_falls_back_when_preferred_missing() {
 #[test]
 fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
     let local_only_claude = AgentKind::Claude.bit();
-    // 远端窗格优先尊重用户配置的默认 Agent，不受本机安装集合限制
+    // 远端窗格优先尊重优先目标 Agent，不受本机安装集合限制
     assert_eq!(
         resolve_remote_target_agent(Some(AgentKind::Codex), local_only_claude),
         AgentKind::Codex
     );
-    // 未指定默认 Agent 时回退到本机首个已安装，再兜底 Claude
+    // 未指定优先目标 Agent 时回退到本机首个已安装，再兜底 Claude
     assert_eq!(
         resolve_remote_target_agent(None, AgentKind::OpenCode.bit()),
         AgentKind::OpenCode

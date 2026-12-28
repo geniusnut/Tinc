@@ -94,6 +94,15 @@ impl TincApp {
         {
             self.commit_custom_agent_rename();
         }
+        let prev_custom_name = match hit {
+            settings::Hit::RenameCustomAgent(idx) | settings::Hit::DeleteCustomAgent(idx) => self
+                .prefs_state
+                .prefs
+                .custom_agents
+                .get(idx)
+                .map(|a| a.name.clone()),
+            _ => None,
+        };
         let effect = settings::apply_hit(
             &mut self.settings,
             hit,
@@ -135,6 +144,19 @@ impl TincApp {
                 self.request_redraw();
             }
             settings::HitEffect::PrefsChanged => {
+                if let Some(old_name) = prev_custom_name {
+                    let new_name = match hit {
+                        settings::Hit::RenameCustomAgent(idx) => self
+                            .prefs_state
+                            .prefs
+                            .custom_agents
+                            .get(idx)
+                            .map(|a| a.name.clone()),
+                        settings::Hit::DeleteCustomAgent(_) => None,
+                        _ => None,
+                    };
+                    self.sync_last_inline_agent_on_custom_change(&old_name, new_name.as_deref());
+                }
                 if matches!(
                     hit,
                     settings::Hit::RenameCustomAgent(_) | settings::Hit::DeleteCustomAgent(_)
@@ -156,7 +178,6 @@ impl TincApp {
             settings::HitEffect::OpenTermFontMenu => self.show_term_font_menu(),
             settings::HitEffect::OpenDefaultShellMenu => self.show_default_shell_menu(),
             settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
-            settings::HitEffect::OpenDefaultAgentMenu => self.show_default_agent_menu(),
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
             #[cfg(target_os = "macos")]
             settings::HitEffect::ToggleDefaultTerminal => {
@@ -182,14 +203,6 @@ impl TincApp {
                 if let Some(cb) = self.clipboard_mut() {
                     let _ = cb.set_text(crate::agent::mcp_json_snippet());
                 }
-                self.request_redraw();
-            }
-            settings::HitEffect::CopyCommandPreview => {
-                let preview = self.current_inline_agent_preview();
-                if let Some(cb) = self.clipboard_mut() {
-                    let _ = cb.set_text(&preview);
-                }
-                self.settings.command_preview_copied = true;
                 self.request_redraw();
             }
             settings::HitEffect::OpenConfig => self.open_config_file(),

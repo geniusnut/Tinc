@@ -3,7 +3,6 @@
 const MESSAGES: &[(&str, [&str; 2])] = &[
     ("cmd-cli-plugin-import-outside", ["不是扩展目录中的文件", "Not a file inside the extension folder"]),
     ("cmd-close-window", ["关闭窗口", "Close Window"]),
-    ("common-cancel", ["取消", "Cancel"]),
     ("common-close", ["关闭", "Close"]),
     ("config-ai-header-invalid", ["{ $name } 不是有效的请求头，已忽略", "{ $name } is not a valid request header; ignored"]),
     ("config-ai-protocol-invalid", ["{ $name } 的值只能是 chatCompletions、responses、messages 或 interactions，已忽略", "{ $name } must be chatCompletions, responses, messages, or interactions; ignored"]),

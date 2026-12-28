@@ -1270,14 +1270,12 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 设置页任意单行输入框文本发生实质修改后的统一联动副作用（重置搜索滚动、清除预览复制标记）。
+    /// 设置页任意单行输入框文本发生实质修改后的统一联动副作用（重置搜索滚动）。
     pub(super) fn on_settings_field_edited(&mut self, field: settings::SettingsTextField) {
         match field {
             settings::SettingsTextField::Search => self.settings.scroll = 0.0,
-            settings::SettingsTextField::AgentExtraArgs => {
-                self.settings.command_preview_copied = false;
-            }
-            settings::SettingsTextField::CustomAgentRename => {}
+            settings::SettingsTextField::AgentExtraArgs
+            | settings::SettingsTextField::CustomAgentRename => {}
         }
     }
 

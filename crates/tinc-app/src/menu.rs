@@ -155,10 +155,6 @@ pub enum MenuCommand {
     ClearSearchHistory,
     /// 从设置项多选下拉菜单选择指定下标的选项。
     SettingChoice(usize),
-    /// 将默认 Agent 设为「自动选择（首个已安装）」。
-    DefaultAgentAuto,
-    /// 将默认 Agent 设为 [`crate::agent::AgentKind::ALL`] 中指定下标的 Agent。
-    DefaultAgent(usize),
     /// 切换行内快捷指令的目标 Agent 为 [`crate::agent::AgentKind::ALL`] 中指定下标的 Agent。
     InlineAgentTarget(usize),
     /// 切换行内快捷指令的目标 Agent 为 `custom_agents` 中指定下标的自定义 Agent。
@@ -204,7 +200,6 @@ mod nsmenu_tags {
     pub(super) const SEARCH_HISTORY_BASE: isize = 1_500_000;
     pub(super) const SETTING_CHOICE_BASE: isize = 1_600_000;
     pub(super) const DUPLICATE_TAB_BASE: isize = 1_700_000;
-    pub(super) const DEFAULT_AGENT_BASE: isize = 1_800_000;
     pub(super) const INLINE_AGENT_BASE: isize = 1_900_000;
     pub(super) const INLINE_CUSTOM_AGENT_BASE: isize = 1_950_000;
     pub(super) const NEW_AGENT_TAB_BASE: isize = 2_000_000;
@@ -275,7 +270,6 @@ impl MenuCommand {
             Self::DefaultShellSystem => 28,
             Self::StartFolderDefault => 29,
             Self::StartFolderChoose => 30,
-            Self::DefaultAgentAuto => 53,
             Self::ConnectHcNew => 54,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
@@ -298,7 +292,6 @@ impl MenuCommand {
             Self::PickSearchHistory(i) => SEARCH_HISTORY_BASE + i as isize,
             Self::SettingChoice(i) => SETTING_CHOICE_BASE + i as isize,
             Self::DuplicateTab(i) => DUPLICATE_TAB_BASE + i as isize,
-            Self::DefaultAgent(i) => DEFAULT_AGENT_BASE + i as isize,
             Self::InlineAgentTarget(i) => INLINE_AGENT_BASE + i as isize,
             Self::InlineCustomAgentTarget(i) => INLINE_CUSTOM_AGENT_BASE + i as isize,
             Self::NewAgentTab(i) => NEW_AGENT_TAB_BASE + i as isize,
@@ -339,8 +332,6 @@ impl MenuCommand {
                 | Self::DefaultShell(_)
                 | Self::StartFolderDefault
                 | Self::StartFolderChoose
-                | Self::DefaultAgentAuto
-                | Self::DefaultAgent(_)
                 | Self::SettingChoice(_)
         )
     }
@@ -370,9 +361,6 @@ impl MenuCommand {
         }
         if tag >= INLINE_AGENT_BASE {
             return Some(Self::InlineAgentTarget((tag - INLINE_AGENT_BASE) as usize));
-        }
-        if tag >= DEFAULT_AGENT_BASE {
-            return Some(Self::DefaultAgent((tag - DEFAULT_AGENT_BASE) as usize));
         }
         if tag >= DUPLICATE_TAB_BASE {
             return Some(Self::DuplicateTab((tag - DUPLICATE_TAB_BASE) as usize));
@@ -492,7 +480,6 @@ impl MenuCommand {
             50 => Self::ReopenClosedTab,
             51 => Self::DetachPane,
             52 => Self::GlobalFind,
-            53 => Self::DefaultAgentAuto,
             54 => Self::ConnectHcNew,
             55 => Self::ReleaseNotes,
             62 => Self::CliManual,

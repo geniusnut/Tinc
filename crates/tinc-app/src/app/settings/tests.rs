@@ -78,24 +78,22 @@ fn settings_sections_cover_all_settings_consistently_on_all_platforms() {
         }
         assert_eq!(SettingKey::QuickTerminalPosition.spec().page, Page::Terminal);
         assert_eq!(SettingKey::AgentNotify.spec().page, Page::Agent);
-        assert_eq!(SettingKey::DefaultAgent.spec().page, Page::Agent);
+        assert_eq!(SettingKey::InlineAgentEnabled.spec().page, Page::Agent);
     }
 }
 
 #[test]
 fn prefs_roundtrips_inline_agent_fields() {
-    use crate::agent::{AgentKind, AgentPermissionMode};
+    use crate::agent::AgentPermissionMode;
 
     let mut prefs = TincPrefs::default();
     assert!(prefs.inline_agent_enabled);
-    assert_eq!(prefs.default_agent, None);
     assert_eq!(prefs.inline_agent_permission, AgentPermissionMode::Safe);
     assert!(prefs.inline_agent_extra_args.is_empty());
     assert!(prefs.inline_agent_attach_error_context);
     assert!(prefs.session_history);
 
     prefs.inline_agent_enabled = false;
-    prefs.default_agent = Some(AgentKind::Agy);
     prefs.inline_agent_permission = AgentPermissionMode::AllowAll;
     prefs.inline_agent_extra_args = "--model gemini-2.5".to_owned();
     prefs.inline_agent_attach_error_context = false;
@@ -103,7 +101,7 @@ fn prefs_roundtrips_inline_agent_fields() {
 
     let json = prefs.to_json_string();
     assert!(json.contains("\"inlineAgentEnabled\": false"));
-    assert!(json.contains("\"defaultAgent\": \"agy\""));
+    assert!(!json.contains("\"defaultAgent\""));
     assert!(!json.contains("\"inlineAgentSplit\""));
     assert!(json.contains("\"inlineAgentPermissionMode\": \"allow_all\""));
     assert!(json.contains("\"inlineAgentExtraArgs\": \"--model gemini-2.5\""));
@@ -113,11 +111,10 @@ fn prefs_roundtrips_inline_agent_fields() {
     let parsed = TincPrefs::from_json_str(&json);
     assert_eq!(parsed, prefs);
 
-    // 兼容旧配置里可能写入的 "gemini" 别名、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
+    // 兼容旧配置里残留的 "defaultAgent"、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
     let legacy = TincPrefs::from_json_str(
         r#"{ "defaultAgent": "gemini", "inlineAgentSplit": true, "inlineAgentAllowWrite": true, "sessionHistory": "off" }"#,
     );
-    assert_eq!(legacy.default_agent, Some(AgentKind::Agy));
     assert!(!legacy.session_history);
     assert_eq!(
         legacy.inline_agent_permission,
@@ -989,4 +986,19 @@ fn smooth_scroll_output_roundtrips_and_resets() {
         HitEffect::PrefsChanged
     );
     assert!(prefs.smooth_scroll_output);
+}
+
+#[test]
+fn custom_agent_help_flags_parse_rpi() {
+    use super::prefs::parse_custom_agent_help_flags;
+
+    let rpi_help = "\
+Options:
+  --print, -p                    Non-interactive: process prompt(s) and exit
+  --continue, -c                 Continue the most recent session
+";
+    assert_eq!(
+        parse_custom_agent_help_flags(rpi_help),
+        ("-p".to_owned(), "--continue".to_owned())
+    );
 }

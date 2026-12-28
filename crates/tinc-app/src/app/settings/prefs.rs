@@ -497,8 +497,6 @@ pub(crate) struct TincPrefs {
     pub local_keep_alive: LocalKeepAlive,
     /// 是否启用终端行首 `?` / `？` 无交互 Agent 快捷指令（默认 `true`）。
     pub inline_agent_enabled: bool,
-    /// 行内快捷指令默认使用的 AI Agent（`None` 表示自动选择首个已安装 Agent）。
-    pub default_agent: Option<crate::agent::AgentKind>,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
     pub inline_agent_permission: crate::agent::AgentPermissionMode,
     /// 行内快捷指令附加给 Agent CLI 的额外参数（默认 `""`）。
@@ -543,7 +541,6 @@ impl Default for TincPrefs {
             auto_check_updates: true,
             local_keep_alive: LocalKeepAlive::BusyOnly,
             inline_agent_enabled: true,
-            default_agent: None,
             inline_agent_permission: crate::agent::AgentPermissionMode::Safe,
             inline_agent_extra_args: String::new(),
             inline_agent_attach_error_context: true,
@@ -706,12 +703,6 @@ impl TincPrefs {
             .get("inlineAgentEnabled")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
-        let default_agent = obj
-            .get("defaultAgent")
-            .and_then(winc_config::Json::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(crate::agent::AgentKind::from_cli_flag);
         let inline_agent_permission = obj
             .get("inlineAgentPermissionMode")
             .and_then(winc_config::Json::as_str)
@@ -854,7 +845,6 @@ impl TincPrefs {
             auto_check_updates,
             local_keep_alive,
             inline_agent_enabled,
-            default_agent,
             inline_agent_permission,
             inline_agent_extra_args,
             inline_agent_attach_error_context,
@@ -953,9 +943,6 @@ impl TincPrefs {
             }
             if self.inline_agent_enabled != def.inline_agent_enabled {
                 w.field_bool("inlineAgentEnabled", self.inline_agent_enabled);
-            }
-            if let Some(agent) = self.default_agent {
-                w.field_str("defaultAgent", agent.cli_flag());
             }
             if self.inline_agent_permission != def.inline_agent_permission {
                 w.field_str(

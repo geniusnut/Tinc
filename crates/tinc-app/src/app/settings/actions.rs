@@ -82,7 +82,6 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
         SettingKey::QuickTerminalAnimate => !prefs.quick_terminal_animate,
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
         SettingKey::InlineAgentEnabled => !prefs.inline_agent_enabled,
-        SettingKey::DefaultAgent => prefs.default_agent.is_some(),
         SettingKey::InlineAgentPermissionMode => {
             prefs.inline_agent_permission != crate::agent::AgentPermissionMode::Safe
         }
@@ -136,7 +135,6 @@ pub(crate) fn apply_hit(
                 ui.clear_custom_agent_rename();
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Agent {
-                    ui.command_preview_copied = false;
                     return HitEffect::RefreshAgents;
                 }
                 if page == Page::Integration {
@@ -422,7 +420,6 @@ pub(crate) fn apply_hit(
             prefs.inline_agent_enabled = !prefs.inline_agent_enabled;
             HitEffect::PrefsChanged
         }
-        Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
         Hit::AgentExtraArgsInput => HitEffect::FocusField(SettingsTextField::AgentExtraArgs),
         Hit::RenameCustomAgent(idx) => {
             if ui.custom_agent_rename_idx == Some(idx) {
@@ -563,10 +560,6 @@ pub(crate) fn apply_hit(
                     prefs.inline_agent_enabled = true;
                     return HitEffect::PrefsChanged;
                 }
-                SettingKey::DefaultAgent => {
-                    prefs.default_agent = None;
-                    return HitEffect::PrefsChanged;
-                }
                 SettingKey::InlineAgentPermissionMode => {
                     prefs.inline_agent_permission = crate::agent::AgentPermissionMode::Safe;
                     return HitEffect::PrefsChanged;
@@ -607,10 +600,6 @@ pub(crate) fn apply_hit(
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;
             HitEffect::CopyMcpConfig
-        }
-        Hit::CopyCommandPreview => {
-            ui.command_preview_copied = true;
-            HitEffect::CopyCommandPreview
         }
         Hit::ShiftEnterNewline => {
             prefs.shift_enter_newline = !prefs.shift_enter_newline;
@@ -768,7 +757,7 @@ pub(crate) fn default_shell_menu_entries(
 }
 
 /// 按展示名称字母序向弹出菜单追加带官方图标的 Agent 选项
-/// （供设置页「默认 Agent」、行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
+/// （供行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
 fn append_agent_menu_entries(
     menu: &mut Vec<PopupEntry>,
     mask: u32,
@@ -797,41 +786,6 @@ fn append_agent_menu_entries(
             .with_agent_icon(kind),
         );
     }
-}
-
-/// 构造「默认 Agent」弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
-pub(crate) fn default_agent_menu_entries(
-    installed: &[crate::agent::AgentKind],
-    current: Option<crate::agent::AgentKind>,
-) -> Vec<PopupEntry> {
-    let mut menu = vec![PopupEntry::checked(
-        tr("自动选择（首个已安装）", "Auto (First Installed)"),
-        MenuCommand::DefaultAgentAuto,
-        true,
-        current.is_none(),
-    )];
-    let mask = crate::agent::installed_agents_mask(installed);
-    let missing_current = current.filter(|c| (mask & c.bit()) == 0);
-    if mask != 0 || missing_current.is_some() {
-        menu.push(PopupEntry::Separator);
-    }
-    if let Some(kind) = missing_current {
-        let title = crate::i18n::tr_fmt!(
-            "{}（未检测到）",
-            "{} (Not Detected)";
-            kind.display_name()
-        );
-        let idx = crate::agent::AgentKind::ALL
-            .iter()
-            .position(|k| *k == kind)
-            .unwrap_or(0);
-        menu.push(
-            PopupEntry::checked(title, MenuCommand::DefaultAgent(idx), false, true)
-                .with_agent_icon(kind),
-        );
-    }
-    append_agent_menu_entries(&mut menu, mask, current, MenuCommand::DefaultAgent);
-    menu
 }
 
 /// 按位掩码构造带官方图标、按名称排序的 Agent 选择菜单
@@ -1187,18 +1141,6 @@ mod tests {
                 ),
             ]
         );
-
-        let installed = vec![AgentKind::OpenCode, AgentKind::Dsh, AgentKind::Claude];
-        let default_entries = default_agent_menu_entries(&installed, Some(AgentKind::Dsh));
-        let titles: Vec<&str> = default_entries
-            .iter()
-            .filter_map(|e| match e {
-                PopupEntry::Item { title, .. } => Some(title.as_ref()),
-                PopupEntry::Separator => Some("---"),
-                PopupEntry::Submenu { .. } => None,
-            })
-            .collect();
-        assert_eq!(&titles[1..], &["---", "Claude Code", "DeepSeek", "OpenCode"]);
     }
 
     #[test]

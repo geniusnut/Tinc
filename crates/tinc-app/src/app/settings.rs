@@ -249,7 +249,6 @@ impl Page {
                 title: SectionTitle::Tr("快捷指令", "Inline Commands"),
                 items: &[
                     K::InlineAgentEnabled,
-                    K::DefaultAgent,
                     K::InlineAgentPermissionMode,
                     K::InlineAgentExtraArgs,
                 ],
@@ -433,8 +432,6 @@ pub(crate) enum SettingKey {
     QuickTerminalHideOnBlur,
     /// 启用终端 `!` / `！` 行内 Agent 快捷指令。
     InlineAgentEnabled,
-    /// 行内快捷指令默认使用的 AI Agent。
-    DefaultAgent,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
     InlineAgentPermissionMode,
     /// 行内快捷指令附加给 Agent CLI 的额外参数。
@@ -497,7 +494,6 @@ pub(crate) const ALL_SETTINGS: &[SettingKey] = &[
     SettingKey::QuickTerminalAnimate,
     SettingKey::QuickTerminalHideOnBlur,
     SettingKey::InlineAgentEnabled,
-    SettingKey::DefaultAgent,
     SettingKey::InlineAgentPermissionMode,
     SettingKey::InlineAgentExtraArgs,
     SettingKey::InlineAgentContinue,
@@ -610,8 +606,6 @@ pub(crate) enum Hit {
     QuickTerminalHideOnBlur,
     /// 切换启用终端 `!` / `！` 快捷指令。
     InlineAgentEnabled,
-    /// 打开「默认 Agent」选择菜单。
-    DefaultAgentMenu,
     /// 点击「附加 CLI 参数」输入框。
     AgentExtraArgsInput,
     /// 切换同窗格同目录自动续接对话。
@@ -630,8 +624,6 @@ pub(crate) enum Hit {
     ToggleAgentSkill,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
     CopyMcpConfig,
-    /// 复制「Agent」页无交互命令模板预览到剪贴板。
-    CopyCommandPreview,
     /// 重命名指定下标的用户自定义 Agent（编辑态下再次点击确认保存）。
     RenameCustomAgent(usize),
     /// 点击「自定义 Agent」行内重命名输入框。
@@ -748,8 +740,6 @@ pub(crate) enum HitEffect {
     OpenDefaultShellMenu,
     /// 点击了「启动目录」选择框，需要弹出原生菜单。
     OpenStartFolderMenu,
-    /// 点击了「默认 Agent」选择框，需要弹出原生菜单。
-    OpenDefaultAgentMenu,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
     OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
@@ -764,8 +754,6 @@ pub(crate) enum HitEffect {
     ToggleAgentSkill,
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
-    /// 点击了「Agent」页命令预览行右侧的「复制」按钮。
-    CopyCommandPreview,
     /// 点击了「打开」打开全局配置文件 `config.json`。
     OpenConfig,
     /// 点击了「关于 → 软件更新」行右侧按钮。
@@ -903,8 +891,6 @@ pub(crate) struct SettingsUi {
     pub agent_skill_notice: Option<(String, bool)>,
     /// MCP Server JSON 配置刚被复制的反馈提示。
     pub mcp_copied: bool,
-    /// 「Agent」页无交互命令预览刚被复制的反馈提示。
-    pub command_preview_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
     /// 后台设置操作（安装/卸载 Skill、切换默认终端）持久化结果发送端（避免并发点击互相覆盖）。
@@ -958,7 +944,6 @@ impl Default for SettingsUi {
             agent_skill_busy: false,
             agent_skill_notice: None,
             mcp_copied: false,
-            command_preview_copied: false,
             probe_rx: None,
             update_state: crate::app::update::UpdateUiState::default(),
             action_tx,
@@ -1080,7 +1065,6 @@ impl SettingsUi {
         self.hover = None;
         self.keyboard_hit = None;
         self.mcp_copied = false;
-        self.command_preview_copied = false;
         if !self.agent_skill_busy {
             self.agent_skill_notice = None;
         }
@@ -1299,7 +1283,6 @@ impl SettingsUi {
         self.about_logo_at = None;
         self.invalidate_backdrop();
         crate::view::clear_about_logo_caches();
-        self.command_preview_copied = false;
         if !self.agent_skill_busy {
             self.agent_skill_notice = None;
         }
@@ -1351,8 +1334,8 @@ mod actions;
 pub(crate) mod prefs;
 
 pub(crate) use actions::{
-    agent_menu_entries, default_agent_menu_entries, default_shell_menu_entries,
-    setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, ui_font_menu_entries,
+    agent_menu_entries, default_shell_menu_entries, setting_menu_entries,
+    start_folder_menu_entries, term_font_menu_entries, ui_font_menu_entries,
 };
 pub(crate) use actions::{
     apply_hit, apply_setting_choice, choose_primary_font, commit_custom_agent_rename_in,

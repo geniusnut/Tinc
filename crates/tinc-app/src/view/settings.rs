@@ -1170,7 +1170,6 @@ fn draw_setting_row(
             app.prefs_state.prefs.inline_agent_enabled,
             Hit::InlineAgentEnabled,
         ),
-        SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
         SettingKey::InlineAgentExtraArgs => draw_agent_extra_args_row(app, frame, row, clip),
         SettingKey::InlineAgentContinue => draw_switch_row(
             app,
@@ -1267,7 +1266,7 @@ mod widgets;
 #[cfg(test)]
 pub(crate) use about::quantize_about_logo_frame;
 use about::draw_about_page;
-use agent::{draw_agent_extra_args_row, draw_agent_page, draw_default_agent_row};
+use agent::{draw_agent_extra_args_row, draw_agent_page};
 use integration::{
     draw_default_shell_row, draw_integration_page, draw_start_folder_row,
 };

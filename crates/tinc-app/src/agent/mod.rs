@@ -15,7 +15,7 @@ use crate::i18n::tr;
 pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
 
 pub(crate) use command::{
-    AgentPermissionMode, extra_args_has_session_flag, headless_command_preview,
+    AgentPermissionMode, extra_args_has_session_flag,
     resolve_agent_tui_shell, resolve_custom_agent_tui_shell, resolve_headless_command,
 };
 pub(crate) use setup::{
@@ -215,7 +215,7 @@ impl AgentKind {
         self.spec().binary_names
     }
 
-    /// 首选默认可执行文件名（零 I/O，供命令预览与兜底使用）。
+    /// 首选默认可执行文件名（零 I/O，供兜底解析使用）。
     pub fn default_binary_name(self) -> &'static str {
         self.binary_names().first().copied().unwrap_or(self.cli_flag())
     }

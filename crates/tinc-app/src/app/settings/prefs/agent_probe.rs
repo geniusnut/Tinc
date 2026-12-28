@@ -99,6 +99,18 @@ fn line_advertises_prompt_short_flag(lower_line: &str) -> bool {
         || lower_line.contains("message")
 }
 
+/// 通过用户交互式登录 Shell（`-lic`）构造安全转义后的回退命令，用于发现不在静态 `search_path_dirs` 中的 CLI（如自定义 `CARGO_HOME`/`GOPATH`/`nvm` 目录）。
+fn login_shell_command(prog: &str, args: &[String]) -> std::process::Command {
+    let mut script = format!("exec {}", crate::paths::shell_quote_path(std::path::Path::new(prog)));
+    for arg in args {
+        script.push(' ');
+        script.push_str(&crate::paths::shell_quote_single(arg));
+    }
+    let mut cmd = std::process::Command::new(crate::agent::command::resolve_login_shell(None));
+    cmd.args(["-lic", &script]);
+    cmd
+}
+
 /// 解析探测目标可执行文件路径，并构造补充了常见安装目录与可执行文件所在目录的 `PATH` 列表。
 fn resolve_probe_binary(prog: &str) -> Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> {
     use std::path::{Path, PathBuf};
@@ -149,18 +161,22 @@ fn run_cli_help_probe(command: &str) -> Option<String> {
     const MAX_HELP_BYTES: usize = 256 * 1024;
     const HELP_TIMEOUT: Duration = Duration::from_secs(8);
 
-    let (prog, args) = crate::app::terminal::command_words(command.trim())?;
-    let (resolved, path_dirs) = resolve_probe_binary(&prog)?;
-
-    let mut cmd = Command::new(&resolved);
-    cmd.args(&args)
-        .arg("--help")
-        .stdin(Stdio::null())
+    let (prog, mut args) = crate::app::terminal::command_words(command.trim())?;
+    let mut cmd = if let Some((resolved, path_dirs)) = resolve_probe_binary(&prog) {
+        let mut c = Command::new(&resolved);
+        c.args(&args);
+        if let Ok(joined) = std::env::join_paths(&path_dirs) {
+            c.env("PATH", joined);
+        }
+        c.arg("--help");
+        c
+    } else {
+        args.push("--help".to_owned());
+        login_shell_command(&prog, &args)
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Ok(joined) = std::env::join_paths(&path_dirs) {
-        cmd.env("PATH", joined);
-    }
 
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take();
@@ -277,19 +293,29 @@ fn run_acp_handshake_probe(acp_command: &str) -> bool {
     let Some((prog, args)) = crate::app::terminal::command_words(acp_command.trim()) else {
         return false;
     };
-    let Some((resolved, path_dirs)) = resolve_probe_binary(&prog) else {
-        return false;
+    let mut cmd = if let Some((resolved, path_dirs)) = resolve_probe_binary(&prog) {
+        let mut c = Command::new(&acp_tty);
+        c.args(["probe", "--timeout", "3", "--cmd"])
+            .arg(&resolved)
+            .args(&args);
+        if let Ok(joined) = std::env::join_paths(&path_dirs) {
+            c.env("PATH", joined);
+        }
+        c
+    } else {
+        let mut probe_args = vec![
+            "probe".to_owned(),
+            "--timeout".to_owned(),
+            "3".to_owned(),
+            "--cmd".to_owned(),
+            prog,
+        ];
+        probe_args.extend(args);
+        login_shell_command(&acp_tty.to_string_lossy(), &probe_args)
     };
-    let mut cmd = Command::new(&acp_tty);
-    cmd.args(["probe", "--timeout", "3", "--cmd"])
-        .arg(&resolved)
-        .args(&args)
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Ok(joined) = std::env::join_paths(&path_dirs) {
-        cmd.env("PATH", joined);
-    }
     let Ok(mut child) = cmd.spawn() else {
         return false;
     };

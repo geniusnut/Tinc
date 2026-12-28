@@ -227,6 +227,7 @@ impl TincShell {
             slot.app.tabs_state.search_state.shared_history.recent_ssh_targets = merged_shared.recent_ssh_targets.clone();
             slot.app.tabs_state.search_state.shared_history.last_update_check_secs = merged_shared.last_update_check_secs;
             slot.app.tabs_state.search_state.shared_history.agent_setup_prompted = merged_shared.agent_setup_prompted;
+            slot.app.tabs_state.search_state.shared_history.last_inline_agent = merged_shared.last_inline_agent.clone();
             slot.app.record_settings_synced(
                 new_rev,
                 &merged_config,
@@ -385,6 +386,7 @@ pub(super) fn build_state_for_save(
         existing.recent_ssh_targets = shared_state.recent_ssh_targets;
         existing.last_update_check_secs = shared_state.last_update_check_secs;
         existing.agent_setup_prompted = shared_state.agent_setup_prompted;
+        existing.last_inline_agent = shared_state.last_inline_agent;
         if settings_view.is_some() {
             existing.settings_view = settings_view;
         }
@@ -399,6 +401,7 @@ pub(super) fn build_state_for_save(
         recent_ssh_targets: shared_state.recent_ssh_targets,
         last_update_check_secs: shared_state.last_update_check_secs,
         agent_setup_prompted: shared_state.agent_setup_prompted,
+        last_inline_agent: shared_state.last_inline_agent,
         settings_view,
         quick_terminal: quick,
     })

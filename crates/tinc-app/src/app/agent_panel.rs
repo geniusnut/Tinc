@@ -1083,6 +1083,13 @@ impl TincApp {
             &config.name,
             &config.command,
         ) {
+            if config.supports_inline() {
+                self.tabs_state
+                    .search_state
+                    .shared_history
+                    .last_inline_agent =
+                    Some(super::inline_agent::InlineAgentTarget::Custom(config.name.clone()));
+            }
             self.prefs_state.prefs.custom_agents.push(config);
             self.apply_prefs_change(true);
             self.tabs_state.agent_panel.snapshots_dirty = true;

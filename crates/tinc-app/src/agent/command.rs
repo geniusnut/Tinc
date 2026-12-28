@@ -94,7 +94,7 @@ pub fn extra_args_has_session_flag(extra_args: &str) -> bool {
     })
 }
 
-fn resolve_login_shell(user_shell: Option<&str>) -> String {
+pub(crate) fn resolve_login_shell(user_shell: Option<&str>) -> String {
     let is_supported_shell = |s: &str| {
         let name = Path::new(s)
             .file_name()
@@ -323,22 +323,6 @@ pub fn resolve_headless_command(
         resolve_local_command_bin(kind)
     };
     build_headless_command(kind, &bin, prompt, permission, extra_args, continue_session)
-}
-
-/// 生成供设置页展示的无交互命令模板预览（零文件系统 I/O）。
-pub fn headless_command_preview(
-    kind: AgentKind,
-    permission: AgentPermissionMode,
-    extra_args: &str,
-) -> String {
-    build_headless_command(
-        kind,
-        kind.default_binary_name(),
-        "<prompt>",
-        permission,
-        extra_args,
-        false,
-    )
 }
 
 #[cfg(test)]
@@ -587,14 +571,6 @@ mod tests {
         assert_eq!(
             cmd,
             r#"'/opt/my bin/claude' --allowedTools "Read,Edit,Bash" --model sonnet --max-turns 5 -p 'don'\''t run $(rm -rf /) `ls`'"#
-        );
-        assert_eq!(
-            headless_command_preview(
-                AgentKind::OpenCode,
-                AgentPermissionMode::WorkspaceWrite,
-                "--model sonnet"
-            ),
-            "opencode run --auto --model sonnet '<prompt>'"
         );
     }
 }

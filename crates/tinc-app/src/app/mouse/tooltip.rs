@@ -399,14 +399,6 @@ fn settings_button_tooltip(
             },
             None,
         ),
-        settings::Hit::CopyCommandPreview => (
-            if ui.command_preview_copied {
-                tr("已复制", "Copied")
-            } else {
-                tr("复制", "Copy")
-            },
-            None,
-        ),
         #[cfg(target_os = "macos")]
         settings::Hit::ToggleShellCommand
             if !ui.shell_command_busy
@@ -465,7 +457,6 @@ mod tests {
             Hit::Osc52Write(Osc52Policy::Allow),
             Hit::LocalKeepAlive(LocalKeepAlive::BusyOnly),
             Hit::AgentAutoDetect(AgentAutoDetectMode::Osc7501),
-            Hit::DefaultAgentMenu,
             Hit::SettingMenu(SettingKey::BellMode),
             Hit::Scrollback(true),
             Hit::AgentExtraArgsInput,
@@ -488,13 +479,6 @@ mod tests {
         let mcp_before = settings_button_tooltip(Hit::CopyMcpConfig, &ui);
         ui.mcp_copied = true;
         assert_ne!(mcp_before, settings_button_tooltip(Hit::CopyMcpConfig, &ui));
-
-        let cmd_before = settings_button_tooltip(Hit::CopyCommandPreview, &ui);
-        ui.command_preview_copied = true;
-        assert_ne!(
-            cmd_before,
-            settings_button_tooltip(Hit::CopyCommandPreview, &ui)
-        );
 
         ui.agent_skill_installed = false;
         assert_eq!(settings_button_tooltip(Hit::ToggleAgentSkill, &ui), None);

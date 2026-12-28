@@ -296,9 +296,6 @@ impl TincApp {
         let padding_changed = self.prefs_state.prefs.terminal_padding != prefs.terminal_padding;
         let shortcuts_changed = self.prefs_state.prefs.shortcuts != prefs.shortcuts
             || self.prefs_state.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
-        let preview_prefs_changed = self.prefs_state.prefs.default_agent != prefs.default_agent
-            || self.prefs_state.prefs.inline_agent_permission != prefs.inline_agent_permission
-            || self.prefs_state.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
         let custom_agents_changed = self.prefs_state.prefs.custom_agents != prefs.custom_agents;
         let keep_alive_changed = self.prefs_state.prefs.local_keep_alive != prefs.local_keep_alive;
         let session_history_off = !prefs.session_history;
@@ -324,9 +321,6 @@ impl TincApp {
                     self.set_focus(Focus::Terminal);
                 }
             }
-        }
-        if preview_prefs_changed {
-            self.settings.command_preview_copied = false;
         }
         if self.focus != Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
             self.settings
@@ -532,9 +526,8 @@ impl TincApp {
         )
     }
 
-    /// 统一应用 Tinc 独立偏好变更：重置命令预览复制态、防抖保存、按需刷新布局外观并跨窗口广播。
+    /// 统一应用 Tinc 独立偏好变更：防抖保存、按需刷新布局外观并跨窗口广播。
     pub(super) fn apply_prefs_change(&mut self, refresh_appearance: bool) {
-        self.settings.command_preview_copied = false;
         if self.prefs_state.prefs.custom_agents != self.prefs_state.settings_sync.base_prefs.custom_agents {
             self.runtime_caches.remote_collab.cache.clear();
             self.resync_stale_custom_inline_targets();
@@ -572,10 +565,26 @@ impl TincApp {
 
     /// 提交设置页自定义 Agent 行内重命名并同步刷新偏好与边栏快照。
     pub(super) fn commit_custom_agent_rename(&mut self) {
+        let rename_target = self.settings.custom_agent_rename_idx.and_then(|idx| {
+            self.prefs_state
+                .prefs
+                .custom_agents
+                .get(idx)
+                .map(|a| (idx, a.name.clone()))
+        });
         if settings::commit_custom_agent_rename_in(
             &mut self.settings,
             &mut self.prefs_state.prefs,
         ) {
+            if let Some((idx, old_name)) = rename_target {
+                let new_name = self
+                    .prefs_state
+                    .prefs
+                    .custom_agents
+                    .get(idx)
+                    .map(|a| a.name.clone());
+                self.sync_last_inline_agent_on_custom_change(&old_name, new_name.as_deref());
+            }
             self.invalidate_agent_panel_cache();
             self.apply_prefs_change(true);
         }
@@ -598,9 +607,6 @@ impl TincApp {
 
     /// 取消设置页「附加 CLI 参数」编辑并还原为当前已保存的值。
     pub(super) fn cancel_agent_extra_args_edit(&mut self) {
-        if self.settings.agent_extra_args.text() != self.prefs_state.prefs.inline_agent_extra_args {
-            self.settings.command_preview_copied = false;
-        }
         self.settings
             .agent_extra_args
             .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
@@ -632,6 +638,7 @@ impl TincApp {
                 recent_ssh_targets: self.tabs_state.search_state.shared_history.recent_ssh_targets.clone(),
                 last_update_check_secs: self.tabs_state.search_state.shared_history.last_update_check_secs,
                 agent_setup_prompted: self.tabs_state.search_state.shared_history.agent_setup_prompted,
+                last_inline_agent: self.tabs_state.search_state.shared_history.last_inline_agent.clone(),
             },
             base_shared_history: self.prefs_state.settings_sync.base_shared_history.clone(),
             installed_agents: self.settings.installed_agents.clone(),
@@ -662,6 +669,7 @@ impl TincApp {
                 || shared.recent_ssh_targets != sync.base_shared_history.recent_ssh_targets
                 || shared.last_update_check_secs != sync.base_shared_history.last_update_check_secs
                 || shared.agent_setup_prompted != sync.base_shared_history.agent_setup_prompted
+                || shared.last_inline_agent != sync.base_shared_history.last_inline_agent
         };
         dirty.then(|| Box::new(self.build_settings_change()))
     }

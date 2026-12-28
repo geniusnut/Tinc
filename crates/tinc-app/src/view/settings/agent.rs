@@ -1,13 +1,9 @@
 //! 设置页「Agent」页面：终端 `?` / `？` 快捷指令、上下文与通知、以及自定义 Agent 列表。
 
 use super::*;
-use crate::agent::AgentKind;
-
-/// 「快捷指令」分组底部紧凑命令模板预览行高度（逻辑像素）。
-const PREVIEW_ROW_H: f32 = 34.0;
 
 /// 绘制独立「Agent」设置页：
-/// 1. 快捷指令（`?` / `？`）+ 命令模板预览；
+/// 1. 快捷指令（`?` / `？`）；
 /// 2. 上下文与通知；
 /// 3. 自定义 Agent（自动发现一键添加的轻量开源/自研 CLI Agent）。
 pub(super) fn draw_agent_page(
@@ -18,42 +14,15 @@ pub(super) fn draw_agent_page(
     w: f32,
     y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-
-    // 1. 快捷指令分组 + 底部紧凑命令模板预览行。
-    let y = draw_heading(
+    // 1. 快捷指令分组（直接复用 `Page::Agent.sections()`）。
+    let inline_items = crate::app::settings::Page::Agent.sections()[0].items;
+    let y = draw_setting_group(
         app,
         frame,
-        x,
-        y,
-        w,
+        GroupLayout::new(clip, x, w, y),
         tr("快捷指令", "Inline Commands"),
-        clip,
+        inline_items,
     );
-    let keys = [
-        SettingKey::InlineAgentEnabled,
-        SettingKey::DefaultAgent,
-        SettingKey::InlineAgentPermissionMode,
-        SettingKey::InlineAgentExtraArgs,
-    ];
-    let rows_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
-    let group1 = Rect::new(x, y, w, rows_h + PREVIEW_ROW_H);
-    frame.rect_clipped(group1, RADIUS_CARD, p.group_bg, clip);
-    let mut ry = y;
-    for (i, &key) in keys.iter().enumerate() {
-        let h = setting_row_height(key);
-        let row = Rect::new(x, ry, w, h);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
-        }
-        draw_setting_row(app, frame, row, key, clip);
-        ry += h;
-    }
-    draw_separator(frame, p, x, ry, w, clip);
-    let preview_row = Rect::new(x, ry, w, PREVIEW_ROW_H);
-    draw_command_preview_row(app, frame, preview_row, clip);
-    let y = group1.bottom();
 
     // 2. 上下文与通知分组（直接复用 `Page::Agent.sections()`，避免双处维护平台条件列表）。
     let y = y + SETTINGS_GROUP_GAP;
@@ -246,94 +215,6 @@ fn draw_custom_agent_item_row(
     *app.runtime_caches.render_cache.scratch.text.borrow_mut() = name_buf;
 }
 
-/// 绘制「默认 Agent」原生下拉选择行（选中具体 Agent 时在名称前同步展示官方徽标）。
-pub(super) fn draw_default_agent_row(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    clip: Rect,
-) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let size = app.theme_state.fonts.ui;
-    let (selected_kind, main, more): (Option<AgentKind>, &str, &str) = match app.prefs_state.prefs.default_agent {
-        None => (None, tr("自动选择（首个已安装）", "Auto (First Installed)"), ""),
-        Some(kind) => {
-            let probing_initial = (!app.runtime_caches.probes.agents_probed || app.runtime_caches.probes.agents_probe_started_at.is_some())
-                && app.settings.installed_agents.is_empty()
-                && app.runtime_caches.probes.installed_agents_mask == 0;
-            let installed = probing_initial || app.is_agent_locally_installed(kind);
-            if installed {
-                (Some(kind), kind.display_name(), "")
-            } else {
-                (Some(kind), kind.display_name(), tr("（未检测到）", " (Not Detected)"))
-            }
-        }
-    };
-    let icon_size = 14.0;
-    let icon_gap = if selected_kind.is_some() { icon_size + 6.0 } else { 0.0 };
-    let arrow_w = 16.0;
-    let chrome_w = 10.0 + SETTINGS_GLYPH_PAD + arrow_w;
-    let main_w = frame.measure(Font::ui(size), main);
-    let more_w = frame.measure(Font::ui(size), more);
-    let max_ctrl_w = 220.0_f32.min((row.w * 0.44).max(110.0));
-    let ctrl_w = (icon_gap + main_w + more_w + chrome_w).ceil().clamp(64.0, max_ctrl_w);
-    let rect = Rect::new(
-        row.right() - SETTINGS_INSET + SETTINGS_GLYPH_PAD - ctrl_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        ctrl_w,
-        SETTINGS_CONTROL_H,
-    );
-    draw_label_with_reset(
-        app,
-        frame,
-        RowMeta::new(
-            row,
-            clip,
-            SettingKey::DefaultAgent.spec().title,
-            Some(SettingKey::DefaultAgent),
-        ),
-        rect.x,
-    );
-    if app.settings.hover == Some(Hit::DefaultAgentMenu) {
-        frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
-    }
-
-    let area = Rect::new(
-        rect.x + 10.0,
-        rect.y,
-        (rect.w - chrome_w).max(0.0),
-        rect.h,
-    );
-    let room = (area.w - more_w - icon_gap).max(0.0);
-    let shown = truncate_end(frame, main, size, room);
-    let text_w = frame.measure(Font::ui(size), &shown) + more_w;
-    let content_x = area.right() - text_w - icon_gap;
-    let text_clip = area.intersect(clip);
-    if let Some(kind) = selected_kind {
-        let icon_rect = Rect::new(
-            content_x.round(),
-            (area.y + (area.h - icon_size) * 0.5).round(),
-            icon_size,
-            icon_size,
-        );
-        agent_icons::draw(frame, kind, icon_rect, p.text, text_clip);
-    }
-    let tx = content_x + icon_gap;
-    let end = ui_text(frame, app, tx, area, &shown, p.text_muted, text_clip);
-    if !more.is_empty() {
-        ui_text(frame, app, end, area, more, p.text_dim, text_clip);
-    }
-
-    let arrows = (
-        rect.right() - SETTINGS_GLYPH_PAD - 3.0,
-        rect.y + rect.h / 2.0,
-    );
-    icons::up_down(frame, arrows, p.text_dim, clip);
-
-    push_clipped_hit(&mut app.settings.hits, rect, clip, Hit::DefaultAgentMenu);
-}
-
 /// 绘制「附加 CLI 参数」单行输入框（位于 `Box<SettingsUi>` 内，Enter 或失焦自动保存）。
 pub(super) fn draw_agent_extra_args_row(
     app: &mut App,
@@ -355,37 +236,5 @@ pub(super) fn draw_agent_extra_args_row(
             width_ratio: 0.48,
             min_w: 120.0,
         },
-    );
-}
-
-/// 绘制紧凑无交互命令模板预览行（随默认 Agent、权限模式与附加参数实时联动，右侧提供一键复制按钮）。
-fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let label = tr("命令预览", "Preview");
-    let label_end = ui_text_small(
-        frame,
-        app,
-        row.x + SETTINGS_INSET,
-        row,
-        label,
-        p.text_dim,
-        clip,
-    );
-    let preview = app.current_inline_agent_preview();
-    draw_icon_action_row_tail(
-        app,
-        frame,
-        row,
-        label_end,
-        IconActionRowTail {
-            hint: &preview,
-            hint_color: p.text_muted,
-            icon: RowActionIcon::Copy {
-                copied: app.settings.command_preview_copied,
-            },
-            hit: Hit::CopyCommandPreview,
-        },
-        clip,
     );
 }

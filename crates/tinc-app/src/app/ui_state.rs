@@ -519,6 +519,8 @@ pub(crate) struct SharedHistory {
     pub(crate) last_update_check_secs: u64,
     /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
     pub(crate) agent_setup_prompted: bool,
+    /// 全局最近使用或新添加的快捷指令目标 Agent。
+    pub(crate) last_inline_agent: Option<crate::app::inline_agent::InlineAgentTarget>,
 }
 
 

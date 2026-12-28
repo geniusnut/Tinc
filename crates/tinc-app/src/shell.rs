@@ -467,6 +467,7 @@ impl TincShell {
             recent_ssh_targets: state.recent_ssh_targets,
             last_update_check_secs: state.last_update_check_secs,
             agent_setup_prompted: state.agent_setup_prompted,
+            last_inline_agent: state.last_inline_agent,
         };
         // 暂存后台启动清理与孤儿会话对账参数，延后到首窗显示完成后再触发，
         // 避免冷启动瞬间与 `spawn_pty_prewarm` 争抢 `SpawnLockGuard` 及磁盘 I/O。

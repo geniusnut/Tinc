@@ -266,20 +266,6 @@ impl TincApp {
                 self.save_config();
             }
             MenuCommand::StartFolderChoose => self.choose_start_folder(),
-            MenuCommand::DefaultAgentAuto => {
-                if self.prefs_state.prefs.default_agent.is_some() {
-                    self.prefs_state.prefs.default_agent = None;
-                    self.apply_prefs_change(false);
-                }
-            }
-            MenuCommand::DefaultAgent(i) => {
-                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i)
-                    && self.prefs_state.prefs.default_agent != Some(kind)
-                {
-                    self.prefs_state.prefs.default_agent = Some(kind);
-                    self.apply_prefs_change(false);
-                }
-            }
             MenuCommand::InlineAgentTarget(i) => {
                 if let Some(&kind) = crate::agent::AgentKind::ALL.get(i) {
                     self.set_inline_agent_target(super::inline_agent::InlineAgentTarget::Builtin(kind));
@@ -944,18 +930,6 @@ impl TincApp {
         };
         let entries =
             settings::start_folder_menu_entries(self.config.terminal_start_folder.as_deref());
-        self.popup_menu_below_right(rect, &entries);
-    }
-
-    pub(super) fn show_default_agent_menu(&mut self) {
-        self.ensure_installed_agents_probed();
-        let Some(rect) = self.settings.rect_of(settings::Hit::DefaultAgentMenu) else {
-            return;
-        };
-        let entries = settings::default_agent_menu_entries(
-            &self.settings.installed_agents,
-            self.prefs_state.prefs.default_agent,
-        );
         self.popup_menu_below_right(rect, &entries);
     }
 

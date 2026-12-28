@@ -107,6 +107,8 @@ pub(crate) struct SharedUiState {
     pub last_update_check_secs: u64,
     /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
     pub agent_setup_prompted: bool,
+    /// 全局最近使用或新添加的快捷指令目标 Agent（持久化到 `state.json`）。
+    pub last_inline_agent: Option<crate::app::inline_agent::InlineAgentTarget>,
 }
 
 /// Tinc 独立多窗口会话状态。
@@ -124,6 +126,8 @@ pub(crate) struct TincState {
     pub last_update_check_secs: u64,
     /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
     pub agent_setup_prompted: bool,
+    /// 全局最近使用或新添加的快捷指令目标 Agent。
+    pub last_inline_agent: Option<crate::app::inline_agent::InlineAgentTarget>,
     /// 上次关闭设置窗口时停留的分类页与滚动位置。
     pub settings_view: Option<SettingsView>,
     /// 最后聚焦的窗口在 `windows` 中的下标。
@@ -233,6 +237,34 @@ pub(crate) fn merge_shared_ui_state(
             .last_update_check_secs
             .max(target.last_update_check_secs),
         agent_setup_prompted: current.agent_setup_prompted || target.agent_setup_prompted,
+        last_inline_agent: if current.last_inline_agent != base.last_inline_agent {
+            current.last_inline_agent.clone()
+        } else {
+            target.last_inline_agent.clone()
+        },
+    }
+}
+
+/// 从 `state.json` 解析快捷指令目标 Agent 字符串（内置优先按 `cli_flag` 解析，其余视为自定义名称）。
+fn parse_inline_agent_target(s: &str) -> Option<crate::app::inline_agent::InlineAgentTarget> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(match crate::agent::AgentKind::from_cli_flag(trimmed) {
+        Some(kind) => crate::app::inline_agent::InlineAgentTarget::Builtin(kind),
+        None => crate::app::inline_agent::InlineAgentTarget::Custom(trimmed.to_owned()),
+    })
+}
+
+/// 将快捷指令目标 Agent 编码为 `state.json` 字段值。
+fn inline_agent_target_str(target: &crate::app::inline_agent::InlineAgentTarget) -> Option<&str> {
+    match target {
+        crate::app::inline_agent::InlineAgentTarget::Builtin(kind) => Some(kind.cli_flag()),
+        crate::app::inline_agent::InlineAgentTarget::Custom(name) => {
+            let trimmed = name.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
     }
 }
 
@@ -334,6 +366,10 @@ impl TincState {
             .get("agentSetupPrompted")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        let last_inline_agent = obj
+            .get("lastInlineAgent")
+            .and_then(Json::as_str)
+            .and_then(parse_inline_agent_target);
         let settings_view = obj
             .get("settingsView")
             .and_then(Json::as_object)
@@ -365,6 +401,7 @@ impl TincState {
                 recent_ssh_targets,
                 last_update_check_secs,
                 agent_setup_prompted,
+                last_inline_agent,
                 settings_view,
                 focused,
                 windows,
@@ -385,6 +422,7 @@ impl TincState {
             recent_ssh_targets,
             last_update_check_secs,
             agent_setup_prompted,
+            last_inline_agent,
             settings_view,
             focused: 0,
             windows,
@@ -430,6 +468,13 @@ impl TincState {
         }
         if self.agent_setup_prompted {
             out.push_str("  \"agentSetupPrompted\": true,\n");
+        }
+        if let Some(target) = self
+            .last_inline_agent
+            .as_ref()
+            .and_then(inline_agent_target_str)
+        {
+            out.push_str(&format!("  \"lastInlineAgent\": {},\n", json_string(target)));
         }
         write_string_list_json(&mut out, "searchHistory", &self.search_history, MAX_SEARCH_HISTORY);
         write_string_list_json(&mut out, "recentRemotes", &self.recent_remotes, MAX_RECENT_REMOTES);
@@ -940,6 +985,9 @@ mod tests {
             recent_ssh_targets: vec!["deploy@10.0.0.8".to_owned()],
             last_update_check_secs: 1_798_363_809,
             agent_setup_prompted: true,
+            last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Custom(
+                "rpi".to_owned(),
+            )),
             settings_view: Some(SettingsView {
                 page: "agent".to_owned(),
                 scroll: 142.5,
@@ -1029,6 +1077,12 @@ mod tests {
         assert_eq!(parsed.recent_ssh_targets, vec!["deploy@10.0.0.8"]);
         assert_eq!(parsed.last_update_check_secs, 1_798_363_809);
         assert!(parsed.agent_setup_prompted);
+        assert_eq!(
+            parsed.last_inline_agent,
+            Some(crate::app::inline_agent::InlineAgentTarget::Custom(
+                "rpi".to_owned(),
+            ))
+        );
         assert_eq!(parsed.settings_view, state.settings_view);
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
@@ -1189,6 +1243,7 @@ mod tests {
             recent_ssh_targets: Vec::new(),
             last_update_check_secs: 0,
             agent_setup_prompted: false,
+            last_inline_agent: None,
             settings_view: None,
             focused: 0,
             windows: vec![SavedWindow {
@@ -1290,6 +1345,9 @@ mod tests {
             recent_ssh_targets: vec!["deploy@source".to_owned()],
             last_update_check_secs: 100,
             agent_setup_prompted: true,
+            last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Custom(
+                "rpi".to_owned(),
+            )),
         };
         let target = SharedUiState {
             search_history: vec!["target-query".to_owned()],
@@ -1297,6 +1355,9 @@ mod tests {
             recent_ssh_targets: vec!["deploy@target".to_owned()],
             last_update_check_secs: 250,
             agent_setup_prompted: false,
+            last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Builtin(
+                crate::agent::AgentKind::Claude,
+            )),
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["source-query", "target-query"]);
@@ -1307,6 +1368,27 @@ mod tests {
         );
         assert_eq!(merged.last_update_check_secs, 250);
         assert!(merged.agent_setup_prompted);
+        assert_eq!(
+            merged.last_inline_agent,
+            Some(crate::app::inline_agent::InlineAgentTarget::Custom(
+                "rpi".to_owned(),
+            ))
+        );
+
+        let builtin_json = TincState {
+            last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Builtin(
+                crate::agent::AgentKind::Agy,
+            )),
+            ..Default::default()
+        }
+        .to_json_string();
+        assert!(builtin_json.contains("\"lastInlineAgent\": \"agy\""));
+        assert_eq!(
+            TincState::parse_str(&builtin_json).last_inline_agent,
+            Some(crate::app::inline_agent::InlineAgentTarget::Builtin(
+                crate::agent::AgentKind::Agy,
+            ))
+        );
     }
 
     #[test]

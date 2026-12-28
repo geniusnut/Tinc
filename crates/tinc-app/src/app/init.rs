@@ -30,6 +30,7 @@ impl TincApp {
             recent_ssh_targets,
             last_update_check_secs,
             agent_setup_prompted,
+            last_inline_agent,
         } = shared_state;
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
@@ -101,6 +102,7 @@ impl TincApp {
             recent_ssh_targets: recent_ssh_targets.clone(),
             last_update_check_secs,
             agent_setup_prompted,
+            last_inline_agent: last_inline_agent.clone(),
         };
         Self {
             window_host: Box::new(WindowHost {
@@ -238,6 +240,7 @@ impl TincApp {
                         recent_ssh_targets,
                         last_update_check_secs,
                         agent_setup_prompted,
+                        last_inline_agent,
                     }),
                 }),
                 agent_panel,

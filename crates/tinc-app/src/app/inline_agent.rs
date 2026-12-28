@@ -460,7 +460,7 @@ pub(crate) fn classify_vi_esc_key(
 /// 远端 SSH/容器窗格允许切换的内置 CLI Agent 全量位掩码。
 const REMOTE_AGENTS_MASK: u32 = (1u32 << AgentKind::ALL.len()) - 1;
 
-/// 根据用户配置的默认 Agent 与本机已安装位掩码解析本地窗格初始目标 Agent。
+/// 根据优先目标 Agent 与本机已安装位掩码解析本地窗格初始目标 Agent。
 pub(crate) fn resolve_initial_target_agent(
     preferred: Option<AgentKind>,
     installed_mask: u32,
@@ -495,7 +495,7 @@ pub(crate) fn resolve_remote_target_agent_with_probe(
 }
 
 /// 解析远端 SSH/容器窗格的初始目标 Agent（未探测到远端安装集合时的兜底解析）：
-/// 优先尊重用户配置的默认 Agent，其次回退本机首个已安装 CLI Agent，最后兜底 `Claude`。
+/// 优先尊重优先目标 Agent，其次回退本机首个已安装 CLI Agent，最后兜底 `Claude`。
 pub(crate) fn resolve_remote_target_agent(
     preferred: Option<AgentKind>,
     installed_mask: u32,
@@ -901,12 +901,6 @@ pub(crate) fn should_open_inline_agent_via_shortcut(
 }
 
 impl TincApp {
-    /// 判断指定 Agent 在本机是否已安装（合并位掩码缓存与设置页探测列表）。
-    pub(crate) fn is_agent_locally_installed(&self, kind: AgentKind) -> bool {
-        (self.runtime_caches.probes.installed_agents_mask & kind.bit()) != 0
-            || self.settings.installed_agents.contains(&kind)
-    }
-
     /// 返回当前已知的本机已安装 Agent 位掩码（兼顾设置页最新探测列表）。
     pub(crate) fn effective_installed_agents_mask(&self) -> u32 {
         self.runtime_caches.probes.installed_agents_mask
@@ -1091,10 +1085,11 @@ impl TincApp {
             .cloned()
             .or_else(|| self.tabs_state.agent_panel.inline_agent.pane_agent(pane_id))
             .or_else(|| {
-                self.prefs_state
-                    .prefs
-                    .default_agent
-                    .map(InlineAgentTarget::Builtin)
+                self.tabs_state
+                    .search_state
+                    .shared_history
+                    .last_inline_agent
+                    .clone()
             });
         if let Some(InlineAgentTarget::Custom(name)) = &preferred
             && let Some(&idx) = available_custom.iter().find(|&&i| {
@@ -1479,6 +1474,42 @@ impl TincApp {
         self.effective_installed_agents_mask()
     }
 
+    /// 记录全局最近使用或选择的快捷指令目标 Agent 并同步至其他窗口与 `state.json`。
+    fn record_last_inline_agent(&mut self, target: InlineAgentTarget) {
+        let changed = self
+            .tabs_state
+            .search_state
+            .shared_history
+            .last_inline_agent
+            .as_ref()
+            .is_none_or(|cur| !cur.matches(&target));
+        if changed {
+            self.tabs_state
+                .search_state
+                .shared_history
+                .last_inline_agent = Some(target);
+            self.notify_settings_changed();
+        }
+    }
+
+    /// 自定义 Agent 重命名或删除后，同步更新 `shared_history.last_inline_agent`。
+    pub(super) fn sync_last_inline_agent_on_custom_change(
+        &mut self,
+        old_name: &str,
+        new_name: Option<&str>,
+    ) {
+        let matches_old = matches!(
+            &self.tabs_state.search_state.shared_history.last_inline_agent,
+            Some(InlineAgentTarget::Custom(cur)) if cur.eq_ignore_ascii_case(old_name)
+        );
+        if matches_old {
+            self.tabs_state
+                .search_state
+                .shared_history
+                .last_inline_agent = new_name.map(|n| InlineAgentTarget::Custom(n.to_owned()));
+        }
+    }
+
     /// 将当前活动行内快捷指令的目标 Agent 切换为 `next`，并按新 Agent 重算续接切换状态。
     pub(crate) fn set_inline_agent_target(&mut self, next: InlineAgentTarget) {
         let Some(pane_id) = self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| p.pane_id) else {
@@ -1494,6 +1525,7 @@ impl TincApp {
             .agent_panel
             .inline_agent
             .record_pane_agent(pane_id, next.clone());
+        self.record_last_inline_agent(next.clone());
         if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
             prompt.target_agent = Some(next);
             prompt.continue_available = avail;
@@ -1557,25 +1589,6 @@ impl TincApp {
                 self.request_redraw();
             }
         }
-    }
-
-    /// 生成当前「Agent」设置页实时展示的无交互命令模板预览（供视图绘制与一键复制共用）。
-    pub(crate) fn current_inline_agent_preview(&self) -> String {
-        let mask = self.effective_installed_agents_mask();
-        let kind = resolve_initial_target_agent(self.prefs_state.prefs.default_agent, mask)
-            .unwrap_or(AgentKind::Claude);
-        let extra = if self.focus
-            == Focus::SettingsField(super::settings::SettingsTextField::AgentExtraArgs)
-        {
-            self.settings.agent_extra_args.text()
-        } else {
-            self.prefs_state.prefs.inline_agent_extra_args.as_str()
-        };
-        crate::agent::headless_command_preview(
-            kind,
-            self.prefs_state.prefs.inline_agent_permission,
-            extra,
-        )
     }
 
     /// 将非空指令记入历史，按需附带上一条 OSC 133 失败命令上下文，解析 Agent 可执行文件并定向发送至绑定窗格执行。
@@ -1690,6 +1703,7 @@ impl TincApp {
                 .agent_panel
                 .inline_agent
                 .record_pane_agent(pane_id, resolved_target.clone());
+            self.record_last_inline_agent(resolved_target.clone());
             if record_session {
                 self.tabs_state
                     .agent_panel
