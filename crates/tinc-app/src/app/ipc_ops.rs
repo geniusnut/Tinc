@@ -1026,6 +1026,27 @@ fn allow_title_fallback(tab: &TermTab) -> bool {
     is_remote_or_container_pane(tab) || concrete_local_command_name(tab).is_none()
 }
 
+fn is_unknown_agent_bin_candidate(
+    raw: &str,
+    extra_name: Option<&str>,
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    let extra = extra_name.unwrap_or(raw);
+    raw.len() >= 2
+        && raw.len() <= 32
+        && raw.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && crate::agent::AgentKind::from_name(&lower).is_none()
+        && crate::agent::AgentKind::from_name(extra).is_none()
+        && !has_custom_agent(custom_agents, extra, raw)
+        && !super::settings::prefs::is_generic_runner_bin(&lower)
+        && !is_remote_or_container_process(&lower)
+        && !matches!(lower.as_str(), "tinc" | "tinc-pty" | "acp-tty")
+}
+
 /// 当窗格主动发出携带 `app` 字段的 OSC 7501 状态且该 Agent 尚未内置或配置时，返回 `(command, osc_app)`。
 /// 仅依赖 OSC 7501 `app` 字段识别自定义 Agent（`OSC 9;4` 与普通 TUI/REPL 不会触发）。
 pub(crate) fn osc7501_unknown_agent_candidate(
@@ -1043,23 +1064,73 @@ pub(crate) fn osc7501_unknown_agent_candidate(
         .filter(|s| !s.is_empty())?;
     // 优先使用真实可执行命令名（避免 OSC 7501 `app` 携带含空格或大小写不同的展示名时导致 `--help` 探测失败）。
     let raw = concrete_local_command_name(tab).unwrap_or(osc_app);
-    let lower = raw.to_ascii_lowercase();
-    if raw.len() < 2
-        || raw.len() > 32
-        || !raw.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        || crate::agent::AgentKind::from_name(&lower).is_some()
-        || crate::agent::AgentKind::from_name(osc_app).is_some()
-        || has_custom_agent(custom_agents, osc_app, raw)
-        || super::settings::prefs::is_generic_runner_bin(&lower)
-        || is_remote_or_container_process(&lower)
-        || matches!(lower.as_str(), "tinc" | "tinc-pty" | "acp-tty")
-    {
+    if !is_unknown_agent_bin_candidate(raw, Some(osc_app), custom_agents) {
         return None;
     }
     Some((raw.to_owned(), osc_app.to_owned()))
+}
+
+/// 返回未发出 OSC 7501 的本机未知前台命令候选（排除常见非 Agent 交互工具，供驻留门控后执行 ACP 探测）。
+pub(crate) fn acp_unknown_agent_candidate(
+    tab: &TermTab,
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+) -> Option<String> {
+    if is_idle_shell_prompt(tab)
+        || tab.ended.is_some()
+        || tab
+            .status
+            .as_ref()
+            .and_then(|s| s.app.as_deref())
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return None;
+    }
+    let raw = concrete_local_command_name(tab)?;
+    let lower = raw.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "vim"
+            | "nvim"
+            | "vi"
+            | "nano"
+            | "emacs"
+            | "less"
+            | "more"
+            | "man"
+            | "top"
+            | "htop"
+            | "btop"
+            | "git"
+            | "lazygit"
+            | "tig"
+            | "tmux"
+            | "screen"
+            | "psql"
+            | "mysql"
+            | "sqlite3"
+            | "redis-cli"
+            | "mongosh"
+            | "gdb"
+            | "lldb"
+            | "make"
+            | "cmake"
+            | "rg"
+            | "fd"
+            | "fzf"
+            | "watch"
+            | "tail"
+            | "cat"
+            | "ping"
+            | "curl"
+            | "wget"
+            | "rsync"
+            | "tar"
+            | "zip"
+            | "unzip"
+    ) {
+        return None;
+    }
+    is_unknown_agent_bin_candidate(raw, None, custom_agents).then(|| raw.to_owned())
 }
 
 /// 根据前台进程名、OSC 133 运行中命令、窗口标题或远程屏幕特征轻量识别当前运行中的常见 AI Agent CLI
@@ -1219,7 +1290,17 @@ pub(crate) fn pane_agent_info_with_custom<'a>(
 ) -> Option<(Option<crate::agent::AgentKind>, &'a str)> {
     let raw = pane_agent_name_with_custom(pane, custom_agents)?;
     let kind = crate::agent::AgentKind::from_name(raw);
-    let display = kind.map_or(raw, |k| k.display_name());
+    let display = if let Some(k) = kind {
+        k.display_name()
+    } else if let Some(custom) = custom_agents.iter().find(|a| {
+        a.name.eq_ignore_ascii_case(raw)
+            || a.probe_binary_name()
+                .is_some_and(|bin| bin.eq_ignore_ascii_case(raw))
+    }) {
+        custom.name.as_str()
+    } else {
+        raw
+    };
     Some((kind, display))
 }
 
@@ -1608,6 +1689,7 @@ mod tests {
         let custom = [super::super::settings::prefs::CustomAgentConfig {
             name: "Killi".to_owned(),
             command: "killi".to_owned(),
+            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         }];
@@ -1668,6 +1750,7 @@ mod tests {
         let custom = [super::super::settings::prefs::CustomAgentConfig {
             name: "Killi".to_owned(),
             command: "killi".to_owned(),
+            acp_command: String::new(),
             inline_args: String::new(),
             continue_args: String::new(),
         }];
@@ -1818,5 +1901,57 @@ mod tests {
         assert_eq!(st.state, StatusState::Working);
         assert_eq!(st.progress, Some(50));
         assert_eq!(st.app.as_deref(), Some("Killi"));
+    }
+
+    #[test]
+    fn acp_unknown_agent_candidate_filters_noise_and_maps_renamed_custom_agent() {
+        use crate::app::terminal::TermTab;
+        use winc_pty::protocol::{ProgramStatus, Size, StatusState};
+
+        let mut tab = TermTab::new(
+            1,
+            Size {
+                cols: 80,
+                rows: 24,
+                width: 0,
+                height: 0,
+            },
+        );
+        tab.process = "kiro-cli".to_owned();
+        assert_eq!(
+            super::acp_unknown_agent_candidate(&tab, &[]),
+            Some("kiro-cli".to_owned())
+        );
+
+        // 常见非 Agent 交互工具与通用解释器不进入 ACP 探测
+        for ignored in ["vim", "htop", "lazygit", "psql", "node", "python3", "acp-tty"] {
+            tab.process = ignored.to_owned();
+            assert_eq!(super::acp_unknown_agent_candidate(&tab, &[]), None);
+        }
+
+        // 发出 OSC 7501 app 的进程交由 OSC 7501 分支处理，不走非 OSC ACP 探测
+        tab.process = "kiro-cli".to_owned();
+        tab.status = Some(ProgramStatus {
+            state: StatusState::Idle,
+            kind: None,
+            progress: None,
+            app: Some("kiro-cli".to_owned()),
+            title: None,
+            msg: None,
+        });
+        assert_eq!(super::acp_unknown_agent_candidate(&tab, &[]), None);
+
+        // `acp-tty --app kiro-cli` 启动后，即使用户重命名自定义 Agent，也能映射回自定义展示名
+        let custom = [super::super::settings::prefs::CustomAgentConfig {
+            name: "Kiro Custom".to_owned(),
+            command: "kiro-cli".to_owned(),
+            acp_command: "kiro-cli acp".to_owned(),
+            inline_args: String::new(),
+            continue_args: String::new(),
+        }];
+        assert_eq!(
+            super::pane_agent_info_with_custom(&tab, &custom),
+            Some((None, "Kiro Custom"))
+        );
     }
 }

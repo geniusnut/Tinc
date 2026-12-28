@@ -386,7 +386,7 @@ fn add_setting_row_hover_targets(app: &mut App, body: Rect, x: f32, w: f32) {
     let content_right = x + w - SETTINGS_INSET;
     let mut aliases: Vec<(Rect, Hit)> = Vec::new();
     for &key in ALL_SETTINGS {
-        if setting_desc(key).is_none() {
+        if key == SettingKey::AgentAutoDetect || setting_desc(key).is_none() {
             continue;
         }
         // 同一行可能有多枚控件命中（分段/步进等），用它们共同的纵向中心还原行带。
@@ -498,6 +498,23 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                 "Keep all local terminals alive across restarts",
             ))),
         },
+        SettingKey::AgentAutoDetect => {
+            use crate::app::settings::AgentAutoDetectMode;
+            match app.prefs_state.prefs.agent_auto_detect {
+                AgentAutoDetectMode::Off => Some(Cow::Borrowed(tr(
+                    "不自动发现未知 Agent",
+                    "Disable auto-discovery",
+                ))),
+                AgentAutoDetectMode::Osc7501 => Some(Cow::Borrowed(tr(
+                    "仅检测上报 OSC 7501 的未知 Agent",
+                    "Detect unknown Agents emitting OSC 7501",
+                ))),
+                AgentAutoDetectMode::AcpProxy => Some(Cow::Borrowed(tr(
+                    "额外探测支持 ACP 协议的未知 Agent",
+                    "Also probe unknown CLIs for ACP support",
+                ))),
+            }
+        }
         _ => setting_desc(key).map(Cow::Borrowed),
     }
 }
@@ -815,6 +832,22 @@ fn draw_setting_row(
                 app.prefs_state.prefs.agent_notify,
                 &choices,
                 Hit::AgentNotify,
+            );
+        }
+        SettingKey::AgentAutoDetect => {
+            use crate::app::settings::AgentAutoDetectMode;
+            let choices = [
+                (AgentAutoDetectMode::Off, tr("关闭", "Off")),
+                (AgentAutoDetectMode::Osc7501, "OSC 7501"),
+                (AgentAutoDetectMode::AcpProxy, tr("可 ACP 代理", "ACP Proxy")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                meta,
+                app.prefs_state.prefs.agent_auto_detect,
+                &choices,
+                Hit::AgentAutoDetect,
             );
         }
         SettingKey::Zoom => {

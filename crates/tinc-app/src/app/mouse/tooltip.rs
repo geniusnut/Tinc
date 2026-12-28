@@ -289,6 +289,7 @@ impl TincApp {
                 return Some((rect, Cow::Borrowed(label), shortcut));
             }
             if let Some(desc) = settings::setting_key_for_hit(hit)
+                .filter(|&k| k != settings::SettingKey::AgentAutoDetect)
                 .and_then(crate::view::setting_description)
             {
                 return Some((rect, Cow::Borrowed(desc), None));

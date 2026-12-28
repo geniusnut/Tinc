@@ -263,6 +263,10 @@ impl Page {
                     K::AgentNotifySound,
                 ],
             },
+            SettingSection {
+                title: SectionTitle::Tr("自定义 Agent", "Custom Agents"),
+                items: &[K::AgentAutoDetect],
+            },
         ];
 
         const INTEGRATION_SECTIONS: &[SettingSection] = &[
@@ -440,6 +444,8 @@ pub(crate) enum SettingKey {
     AgentNotify,
     /// Agent 终端右侧会话历史跳转竖条（不显示 / 可跳转时）。
     SessionHistory,
+    /// 自动检测未知本机 Agent 的策略（关闭 / OSC 7501 / 可 ACP 代理）。
+    AgentAutoDetect,
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
@@ -494,6 +500,7 @@ pub(crate) const ALL_SETTINGS: &[SettingKey] = &[
     SettingKey::InlineAgentAttachErrorContext,
     SettingKey::SessionHistory,
     SettingKey::AgentNotify,
+    SettingKey::AgentAutoDetect,
 ];
 
 /// 设置浮层内可点击部件。
@@ -585,6 +592,8 @@ pub(crate) enum Hit {
     AgentNotify(AgentNotifyMode),
     /// 切换 Agent 终端右侧会话历史跳转竖条（不显示 / 可跳转时）。
     SessionHistory(bool),
+    /// 切换自动检测未知本机 Agent 的策略（关闭 / OSC 7501 / 可 ACP 代理）。
+    AgentAutoDetect(AgentAutoDetectMode),
     /// 调节下拉终端宽度 `-` / `+`。
     QuickTerminalWidth(bool),
     /// 调节下拉终端高度 `-` / `+`。
@@ -734,6 +743,7 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
         Hit::InlineAgentPermissionMode(_) => SettingKey::InlineAgentPermissionMode,
         Hit::AgentNotify(_) => SettingKey::AgentNotify,
         Hit::SessionHistory(_) => SettingKey::SessionHistory,
+        Hit::AgentAutoDetect(_) => SettingKey::AgentAutoDetect,
         Hit::QuickTerminalWidth(_) => SettingKey::QuickTerminalWidth,
         Hit::QuickTerminalHeight(_) => SettingKey::QuickTerminalHeight,
         Hit::QuickTerminalAnimate => SettingKey::QuickTerminalAnimate,
@@ -1401,8 +1411,8 @@ pub(crate) use actions::{
     toggle_fallback_font,
 };
 pub(crate) use prefs::{
-    AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,
-    WindowVibrancyMode,
+    AgentAutoDetectMode, AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey,
+    QuickTerminalPosition, TincPrefs, WindowVibrancyMode,
 };
 
 #[cfg(test)]

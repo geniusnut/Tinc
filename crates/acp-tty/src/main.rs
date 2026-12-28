@@ -188,6 +188,7 @@ USAGE:
   acp-tty <COMMAND> [ARGS]
 
 COMMANDS:
+  probe --cmd <program> [args...]           Probe ACP initialize handshake and exit
   md-render [--auto | --force]              Stream Markdown from stdin to ANSI styles & Unicode tables
   help [md-render]                          Show general or subcommand help
   version                                   Show version
@@ -506,6 +507,130 @@ fn wait_worker_or_signal(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProbeArgs {
+    cmd_parts: Vec<String>,
+    cwd: PathBuf,
+    timeout_secs: u64,
+    show_help: bool,
+}
+
+fn parse_probe_args(argv: &[String]) -> Result<ProbeArgs, String> {
+    let mut args = ProbeArgs {
+        cmd_parts: Vec::new(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        timeout_secs: 3,
+        show_help: false,
+    };
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "-h" | "--help" => {
+                args.show_help = true;
+                return Ok(args);
+            }
+            "--cmd" => {
+                i += 1;
+                let first = argv
+                    .get(i)
+                    .ok_or_else(|| "--cmd requires a program name".to_owned())?
+                    .clone();
+                args.cmd_parts.push(first);
+                while let Some(next) = argv.get(i + 1) {
+                    if matches!(next.as_str(), "--" | "--cwd" | "--timeout" | "-h" | "--help") {
+                        break;
+                    }
+                    i += 1;
+                    args.cmd_parts.push(next.clone());
+                }
+            }
+            "--cwd" => {
+                i += 1;
+                args.cwd = PathBuf::from(
+                    argv.get(i)
+                        .ok_or_else(|| "--cwd requires a value".to_owned())?,
+                );
+            }
+            "--timeout" => {
+                i += 1;
+                let raw = argv
+                    .get(i)
+                    .ok_or_else(|| "--timeout requires seconds".to_owned())?;
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --timeout value: {raw}"))?;
+                args.timeout_secs = secs.clamp(1, 15);
+            }
+            "--" => {}
+            other => {
+                return Err(format!("unknown option: {other}"));
+            }
+        }
+        i += 1;
+    }
+    if !args.show_help && args.cmd_parts.is_empty() {
+        return Err("--cmd <program> [args...] is required".to_owned());
+    }
+    Ok(args)
+}
+
+fn cmd_probe(argv: &[String]) -> ExitCode {
+    let args = match parse_probe_args(argv) {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if args.show_help {
+        println!(
+            "USAGE:\n  acp-tty probe --cmd <program> [args...] [--cwd <dir>] [--timeout <secs>]"
+        );
+        return ExitCode::SUCCESS;
+    }
+    if !args.cwd.is_dir() {
+        eprintln!("error: cwd is not a directory: {}", args.cwd.display());
+        return ExitCode::FAILURE;
+    }
+    let real_cwd = std::fs::canonicalize(&args.cwd).unwrap_or_else(|_| args.cwd.clone());
+    let spec = match build_custom_cmd_spec(&args.cmd_parts, None) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ui = match TerminalUI::new(spec.app_name.clone(), true, false, true, false) {
+        Ok(u) => Arc::new(u),
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (bridge, mut child) =
+        match AcpBridge::spawn(&spec, &real_cwd, true, Arc::clone(&ui)) {
+            Ok(pair) => pair,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let ok = acp::send_initialize(&bridge, Duration::from_secs(args.timeout_secs)).is_ok_and(|res| {
+        res.as_object().is_some_and(|obj| {
+            obj.contains_key("protocolVersion") || obj.contains_key("agentCapabilities")
+        })
+    });
+    ui.stop.store(true, Ordering::SeqCst);
+    bridge.close_stdin();
+    terminate_child(&mut child, Duration::from_millis(300));
+    bridge.mark_eof();
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn cmd_help(argv: &[String]) -> ExitCode {
     match argv.first().map(String::as_str) {
         Some("md-render") => md_render::run_md_render_cli(&["--help".to_owned()]),
@@ -523,6 +648,7 @@ fn cmd_help(argv: &[String]) -> ExitCode {
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
+        Some("probe") => cmd_probe(&argv[1..]),
         Some("md-render") => md_render::run_md_render_cli(&argv[1..]),
         Some("help") => cmd_help(&argv[1..]),
         Some("version") => {
@@ -569,5 +695,23 @@ mod tests {
         assert!(parsed.once);
         assert!(parsed.quiet);
         assert_eq!(parsed.prompt.as_deref(), Some("fix bug"));
+    }
+
+    #[test]
+    fn parse_probe_args_parses_cmd_and_timeout() {
+        let argv: Vec<String> = ["--cmd", "kiro-cli", "acp", "--timeout", "30"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parsed = parse_probe_args(&argv).unwrap();
+        assert_eq!(parsed.cmd_parts, vec!["kiro-cli", "acp"]);
+        assert_eq!(parsed.timeout_secs, 15);
+        assert!(!parsed.show_help);
+
+        let missing: Vec<String> = Vec::new();
+        assert!(parse_probe_args(&missing).is_err());
+
+        let help: Vec<String> = ["--help"].into_iter().map(str::to_owned).collect();
+        assert!(parse_probe_args(&help).unwrap().show_help);
     }
 }

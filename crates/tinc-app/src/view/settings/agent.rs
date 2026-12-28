@@ -82,12 +82,17 @@ fn draw_custom_agents_section(
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let y = draw_heading(app, frame, x, y, w, tr("自定义 Agent", "Custom Agents"), clip);
+    let detect_h = setting_row_height(SettingKey::AgentAutoDetect);
     let count = app.prefs_state.prefs.custom_agents.len();
     let total_rows = count.max(1);
-    let card = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
+    let card = Rect::new(x, y, w, detect_h + SETTINGS_ROW * total_rows as f32);
     frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
 
-    let mut ry = y;
+    let detect_row = Rect::new(x, y, w, detect_h);
+    draw_setting_row(app, frame, detect_row, SettingKey::AgentAutoDetect, clip);
+
+    let mut ry = y + detect_h;
+    draw_separator(frame, p, x, ry, w, clip);
     if count == 0 {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
         ui_text(
@@ -225,7 +230,12 @@ fn draw_custom_agent_item_row(
 
     name_buf.clear();
     if let Some(agent) = app.prefs_state.prefs.custom_agents.get(idx) {
-        name_buf.push_str(&agent.command);
+        let acp = agent.acp_command.trim();
+        if !acp.is_empty() {
+            name_buf.push_str(acp);
+        } else {
+            name_buf.push_str(&agent.command);
+        }
     }
     let detail_x = name_end + 10.0;
     let detail_w = (max_right - detail_x).max(0.0);

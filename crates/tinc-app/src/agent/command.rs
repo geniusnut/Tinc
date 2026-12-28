@@ -162,12 +162,34 @@ pub fn resolve_agent_tui_shell(
     build_agent_tui_shell(kind, &bin, user_shell)
 }
 
-/// 按本机环境解析用户自定义 CLI Agent 的交互式终端启动参数。
+/// 按本机环境解析用户自定义 CLI / ACP Agent 的交互式终端启动参数。
+/// 当配置了安全的 `acp_command` 时，统一经内置 `acp-tty --app <app> --cmd <prog> <args...>` 桥接。
 pub fn resolve_custom_agent_tui_shell(
     agent: &crate::app::settings::prefs::CustomAgentConfig,
     user_shell: Option<&str>,
 ) -> (String, Vec<String>) {
-    let exec_cmd = format!("exec {}", agent.command.trim());
+    let acp = agent.acp_command.trim();
+    let exec_cmd = if agent.has_acp_command()
+        && crate::app::settings::prefs::CustomAgentConfig::is_safe_acp_command(acp)
+        && let Some((prog, args)) = crate::app::terminal::command_words(acp)
+    {
+        let acp_bin = super::resolve_acp_tty_binary()
+            .map(|p| crate::paths::shell_quote_path(&p))
+            .unwrap_or_else(|| "acp-tty".to_owned());
+        let app_raw = agent
+            .probe_binary_name()
+            .unwrap_or_else(|| agent.name.trim());
+        let app_token = crate::paths::shell_quote_single(app_raw);
+        let prog_token = crate::paths::shell_quote_path(Path::new(&prog));
+        let mut cmd = format!("exec {acp_bin} --app {app_token} --cmd {prog_token}");
+        for arg in args {
+            cmd.push(' ');
+            cmd.push_str(&crate::paths::shell_quote_single(&arg));
+        }
+        cmd
+    } else {
+        format!("exec {}", agent.command.trim())
+    };
     (
         resolve_login_shell(user_shell),
         vec!["-lic".to_owned(), exec_cmd],

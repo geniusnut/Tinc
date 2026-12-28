@@ -90,6 +90,7 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
         SettingKey::InlineAgentContinue => !prefs.inline_agent_continue,
         SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
         SettingKey::SessionHistory => !prefs.session_history,
+        SettingKey::AgentAutoDetect => prefs.agent_auto_detect != AgentAutoDetectMode::Osc7501,
     }
 }
 
@@ -379,6 +380,13 @@ pub(crate) fn apply_hit(
             prefs.session_history = enabled;
             HitEffect::PrefsChanged
         }
+        Hit::AgentAutoDetect(mode) => {
+            if prefs.agent_auto_detect == mode {
+                return HitEffect::None;
+            }
+            prefs.agent_auto_detect = mode;
+            HitEffect::PrefsChanged
+        }
         Hit::QuickTerminalWidth(inc) => {
             let cur = prefs.quick_terminal_width;
             prefs.quick_terminal_width = if inc {
@@ -573,6 +581,10 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::SessionHistory => {
                     prefs.session_history = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::AgentAutoDetect => {
+                    prefs.agent_auto_detect = AgentAutoDetectMode::Osc7501;
                     return HitEffect::PrefsChanged;
                 }
             }
@@ -1188,6 +1200,7 @@ mod tests {
         prefs.custom_agents.push(prefs::CustomAgentConfig {
             name: "Forge".to_owned(),
             command: "forge".to_owned(),
+            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         });
@@ -1224,12 +1237,14 @@ mod tests {
         prefs.custom_agents.push(prefs::CustomAgentConfig {
             name: "Killi".to_owned(),
             command: "killi".to_owned(),
+            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         });
         prefs.custom_agents.push(prefs::CustomAgentConfig {
             name: "Zerostack".to_owned(),
             command: "zerostack".to_owned(),
+            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         });

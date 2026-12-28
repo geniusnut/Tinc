@@ -1090,7 +1090,7 @@ fn apply_config_option_response(
 }
 
 /// 发送标准 ACP `initialize` 握手请求并返回其 `result` 对象（供会话启动与探活共用）。
-fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<Json, String> {
+pub(super) fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<Json, String> {
     let resp = bridge.request(
         "initialize",
         |w| {

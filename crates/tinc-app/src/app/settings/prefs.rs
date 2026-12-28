@@ -149,13 +149,15 @@ const GENERIC_RUNNER_BINS: &[&str] = &[
     "cargo", "env", "ruby", "perl", "php", "java", "go", "dotnet", "exec", "sudo", "doas", "ssh",
 ];
 
-/// 自动发现或配置中的自定义 CLI Agent 配置。
+/// 自动发现或配置中的自定义 CLI / ACP Agent 配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CustomAgentConfig {
     /// 展示名称（非空，最多 32 字符，忽略大小写去重）。
     pub name: String,
-    /// 交互式启动命令（如 `forge` 或 `my-agent --tui`）。
+    /// 交互式启动命令（如 `forge` 或 `my-agent --tui`），也是行内 `?` 原生命令前缀与进程匹配来源。
     pub command: String,
+    /// 可选，ACP 启动命令（如 `kiro-cli acp` 或 `qwen --acp`）；非空时交互式新建标签页经 `acp-tty --cmd` 桥接。
+    pub acp_command: String,
     /// 可选，`?` 快捷运行参数（如 `-p`、`--prompt=`、`run`），执行时自动拼接为 `<command> <args> '<prompt>'`。
     pub inline_args: String,
     /// 可选，`?` 快捷运行续接上一轮对话参数（如 `--continue`、`--resume`），续接时自动拼接在快捷运行参数之前。
@@ -170,13 +172,9 @@ pub(crate) fn is_generic_runner_bin(base: &str) -> bool {
 }
 
 impl CustomAgentConfig {
-    /// 提取 `command` 首词 basename 作为可安全用于本机/远端 `command -v` 与前台进程匹配的二进制名。
-    ///
-    /// 仅允许安全 ASCII 文件名字符（`[A-Za-z0-9._-]`），且排除 `sh`/`python3`/`npx`/`cargo` 等
-    /// 通用解释器或 runner，防止探测假阳性与 Shell 注入。
-    pub(crate) fn probe_binary_name(&self) -> Option<&str> {
-        let first = self.command.split_whitespace().next()?;
-        if first.bytes().any(|b| {
+    /// 校验单个可执行文件 token 的 basename 是否安全且非通用解释器/runner。
+    fn safe_binary_basename(token: &str) -> Option<&str> {
+        if token.bytes().any(|b| {
             matches!(
                 b,
                 b';' | b'\'' | b'"' | b'`' | b'$' | b'|' | b'&' | b'(' | b')' | b'<' | b'>' | b'\\'
@@ -184,20 +182,64 @@ impl CustomAgentConfig {
         }) {
             return None;
         }
-        let base = first.rsplit('/').next()?;
+        let base = token.rsplit('/').next()?;
         if base.is_empty()
             || matches!(base, "." | "..")
             || base.len() > 64
             || !base
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            || is_generic_runner_bin(base)
         {
             return None;
         }
-        if is_generic_runner_bin(base) {
-            return None;
-        }
         Some(base)
+    }
+
+    /// 提取 `command` 首词 basename 作为可安全用于本机/远端 `command -v` 与前台进程匹配的二进制名。
+    ///
+    /// 仅允许安全 ASCII 文件名字符（`[A-Za-z0-9._-]`），且排除 `sh`/`python3`/`npx`/`cargo` 等
+    /// 通用解释器或 runner，防止探测假阳性与 Shell 注入。
+    pub(crate) fn probe_binary_name(&self) -> Option<&str> {
+        let first = self.command.split_whitespace().next()?;
+        Self::safe_binary_basename(first)
+    }
+
+    /// 是否配置了 ACP 启动命令（非空时新建标签页走 `acp-tty --cmd` 桥接）。
+    pub(crate) fn has_acp_command(&self) -> bool {
+        !self.acp_command.trim().is_empty()
+    }
+
+    /// 校验 `acp_command` 是否可安全拆词并传给 `acp-tty --cmd`（无 Shell 元字符与控制字符，首词非通用 runner）。
+    pub(crate) fn is_safe_acp_command(cmd: &str) -> bool {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() || trimmed.len() > 160 {
+            return false;
+        }
+        if trimmed.chars().any(char::is_control)
+            || trimmed.bytes().any(|b| {
+                matches!(
+                    b,
+                    b';' | b'\''
+                        | b'"'
+                        | b'`'
+                        | b'$'
+                        | b'|'
+                        | b'&'
+                        | b'('
+                        | b')'
+                        | b'<'
+                        | b'>'
+                        | b'\\'
+                )
+            })
+        {
+            return false;
+        }
+        let Some((prog, _)) = crate::app::terminal::command_words(trimmed) else {
+            return false;
+        };
+        Self::safe_binary_basename(&prog).is_some()
     }
 
     /// 是否支持在终端行内 `?` 快捷指令中使用（配置了快捷运行参数）。
@@ -231,6 +273,37 @@ impl CustomAgentConfig {
         }
         out.push_str(&quoted_prompt);
         out
+    }
+}
+
+/// 自动检测未知本机 Agent 的策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentAutoDetectMode {
+    /// 关闭自动检测。
+    Off,
+    /// 仅自动发现主动上报 OSC 7501 状态的未知 Agent（默认）。
+    Osc7501,
+    /// 除 OSC 7501 外，静默探测支持 ACP 协议的未知 CLI 并提示按 ACP 代理添加。
+    AcpProxy,
+}
+
+impl AgentAutoDetectMode {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Osc7501 => "osc7501",
+            Self::AcpProxy => "acp",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Self::Off,
+            "acp" | "acp_proxy" | "acp-proxy" | "all" => Self::AcpProxy,
+            _ => Self::Osc7501,
+        }
     }
 }
 
@@ -396,6 +469,8 @@ pub(crate) struct TincPrefs {
     pub quick_terminal_hide_on_blur: bool,
     /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
     pub agent_notify: AgentNotifyMode,
+    /// 自动检测未知本机 Agent 的策略（关闭 / OSC 7501 / 可 ACP 代理，默认 `Osc7501`）。
+    pub agent_auto_detect: AgentAutoDetectMode,
     /// 可跳转的 Agent 窗格右侧是否显示会话历史跳转竖条（默认开启）。
     pub session_history: bool,
     /// OSC 52 写入系统剪贴板权限策略（默认询问）。
@@ -452,6 +527,7 @@ impl Default for TincPrefs {
             quick_terminal_animate: true,
             quick_terminal_hide_on_blur: true,
             agent_notify: AgentNotifyMode::Sound,
+            agent_auto_detect: AgentAutoDetectMode::Osc7501,
             session_history: true,
             osc52_write: Osc52Policy::Ask,
             bell_mode: BellMode::Visual,
@@ -554,6 +630,12 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(AgentNotifyMode::parse)
             .unwrap_or(AgentNotifyMode::Sound);
+        let agent_auto_detect = obj
+            .get("agentAutoDetect")
+            .or_else(|| obj.get("agent_auto_detect"))
+            .and_then(winc_config::Json::as_str)
+            .map(AgentAutoDetectMode::parse)
+            .unwrap_or(AgentAutoDetectMode::Osc7501);
         let session_history = obj
             .get("sessionHistory")
             .and_then(|v| {
@@ -687,6 +769,14 @@ impl TincPrefs {
                 {
                     continue;
                 }
+                let acp_command = map
+                    .get("acp_command")
+                    .or_else(|| map.get("acpCommand"))
+                    .and_then(winc_config::Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| CustomAgentConfig::is_safe_acp_command(s))
+                    .map(str::to_owned)
+                    .unwrap_or_default();
                 let inline_args = map
                     .get("inline_args")
                     .or_else(|| map.get("inlineArgs"))
@@ -702,6 +792,7 @@ impl TincPrefs {
                 custom_agents.push(CustomAgentConfig {
                     name,
                     command: command.to_owned(),
+                    acp_command,
                     inline_args,
                     continue_args,
                 });
@@ -742,6 +833,7 @@ impl TincPrefs {
             quick_terminal_animate,
             quick_terminal_hide_on_blur,
             agent_notify,
+            agent_auto_detect,
             session_history,
             osc52_write,
             bell_mode,
@@ -808,6 +900,9 @@ impl TincPrefs {
             }
             if self.agent_notify != def.agent_notify {
                 w.field_str("agentNotify", self.agent_notify.as_str());
+            }
+            if self.agent_auto_detect != def.agent_auto_detect {
+                w.field_str("agentAutoDetect", self.agent_auto_detect.as_str());
             }
             if self.session_history != def.session_history {
                 w.field_bool("sessionHistory", self.session_history);
@@ -886,6 +981,10 @@ impl TincPrefs {
                         w.object(|w| {
                             w.field_str("name", &name);
                             w.field_str("command", command);
+                            let acp = agent.acp_command.trim();
+                            if !acp.is_empty() && CustomAgentConfig::is_safe_acp_command(acp) {
+                                w.field_str("acp_command", acp);
+                            }
                             let args = agent.inline_args.trim();
                             if !args.is_empty() {
                                 w.field_str("inline_args", args);

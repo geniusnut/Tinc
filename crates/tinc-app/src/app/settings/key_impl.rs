@@ -361,6 +361,15 @@ impl SettingKey {
                 None,
                 "agent notify notification sound alert mcp skill 通知 提醒 状态 提示音 系统通知 不通知 集成",
             ),
+            SettingKey::AgentAutoDetect => (
+                Page::Agent,
+                tr("自动检测 Agent", "Auto-Detect Agents"),
+                Some(tr(
+                    "仅检测上报 OSC 7501 的未知 Agent",
+                    "Detect unknown Agents emitting OSC 7501",
+                )),
+                "agent auto detect discover osc 7501 acp proxy 自动 检测 发现 代理 自定义",
+            ),
         };
         SettingSpec {
             page,
