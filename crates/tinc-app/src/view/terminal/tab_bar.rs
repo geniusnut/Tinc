@@ -516,9 +516,15 @@ pub(in crate::view) struct AgentAnim {
 
 impl AgentAnim {
     pub(in crate::view) fn from_app(app: &App) -> Self {
+        let animated = crate::app::agent_panel::AGENT_STATUS_DOT_BREATHING
+            && app.animations_enabled();
         Self {
-            phase_secs: app.agent_status_anim_phase(),
-            animated: app.animations_enabled(),
+            phase_secs: if animated {
+                app.agent_status_anim_phase()
+            } else {
+                0.0
+            },
+            animated,
         }
     }
 }

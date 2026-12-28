@@ -56,7 +56,7 @@ impl TincApp {
         let Some(window) = &self.window_host.window else {
             return;
         };
-        // 任何新的重绘请求都可能改变局部脏区之外的内容：清除仅限平滑滚动帧的脏区提示。
+        // 任何新的重绘请求都可能改变局部脏区之外的内容：清除局部脏区提示。
         self.runtime_caches.timers.frame_damage = None;
         let was_dirty = self.window_host.flags.dirty;
         if !blink_only {
@@ -485,7 +485,7 @@ impl TincApp {
     pub(super) fn schedule_pty_redraw(&mut self) {
         let now = Instant::now();
         if self.window_host.flags.dirty {
-            // PTY 输出可能改变顶栏标题/侧栏状态，不能沿用仅 body 的局部脏区提示。
+            // PTY 输出可能改变顶栏标题/侧栏状态，不能沿用局部脏区提示。
             self.runtime_caches.timers.frame_damage = None;
             self.settings.invalidate_backdrop_pty(now);
             return;
@@ -589,13 +589,12 @@ impl TincApp {
         } else {
             self.blink.only_redraw = false;
             self.blink.rects.borrow_mut().clear();
-            let body_damage = frame_damage
-                .filter(|_| !pty_tick)
-                .or_else(|| {
-                    (display_link_animation_tick && self.can_damage_body_only_for_smooth_scroll())
-                        .then(|| self.body_rect())
-                });
-            let damage_rect = body_damage.or_else(|| self.settings_card_only_damage_rect(renderer.scale()));
+            let frame_damage = frame_damage.filter(|_| !pty_tick);
+            let damage_rect = frame_damage.or_else(|| {
+                (display_link_animation_tick && self.can_damage_body_only_for_smooth_scroll())
+                    .then(|| self.body_rect())
+            });
+            let damage_rect = damage_rect.or_else(|| self.settings_card_only_damage_rect(renderer.scale()));
             if let Some(rect) = damage_rect
                 && rect.w > 0.0
                 && rect.h > 0.0

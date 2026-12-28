@@ -22,6 +22,11 @@ pub(crate) const SIDEBAR_ANIM: Duration = Duration::from_millis(160);
 pub(crate) const POPUP_IN: Duration = Duration::from_millis(150);
 /// 浮层原地淡出动画时长（对齐 Winc `POPUP_OUT`）。
 pub(crate) const POPUP_OUT: Duration = Duration::from_millis(110);
+/// 是否播放状态小圆点呼吸动画。
+///
+/// 暂时全局关闭：一个圆点呼吸过去会驱动整条顶栏/侧栏的持续重绘（静止窗口也维持 20/10 FPS 唤醒）。
+/// 待圆点级 damage 与 `view::draw` 的 `frame.damaged` 区域守门落地后再评估恢复。
+pub(crate) const AGENT_STATUS_DOT_BREATHING: bool = false;
 /// Agent 状态图标动画（`Working` 旋转环 / `Blocked` 呼吸波纹）聚焦节流帧间隔（~20fps，兼顾流畅与低 CPU）。
 pub(crate) const AGENT_STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(50);
 /// Agent 状态图标动画失焦节流帧间隔（~10fps，后台可见窗口省电降温）。
@@ -518,6 +523,9 @@ impl TincApp {
 
     /// 是否存在需要驱动小圆点动画的状态（`Working`、`Blocked` 或非 Agent 普通终端 `Busy`）。
     pub(crate) fn has_animated_agent_status(&self) -> bool {
+        if !AGENT_STATUS_DOT_BREATHING {
+            return false;
+        }
         has_animated_snapshot(self.tabs_state.agent_panel.cached_snapshots.values())
             || self.tabs_state.tabs.iter().any(|group| {
                 group.panes().any(|pane| {
@@ -531,6 +539,9 @@ impl TincApp {
 
     /// 当前帧里是否真的能看到带动画的状态点；不可见的后台标签不驱动整窗重绘。
     pub(crate) fn has_visible_animated_agent_status(&self) -> bool {
+        if !AGENT_STATUS_DOT_BREATHING {
+            return false;
+        }
         if self.window_host.flags.is_settings_window || self.settings.open {
             return false;
         }
