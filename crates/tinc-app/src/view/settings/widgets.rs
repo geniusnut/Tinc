@@ -15,12 +15,10 @@ pub(super) fn draw_popup_row(
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let size = app.theme_state.fonts.ui;
-    let arrow_w = 16.0;
-    let chrome_w = 10.0 + SETTINGS_GLYPH_PAD + arrow_w;
     let main_w = measure_cached(app, frame, size, main);
     let more_w = measure_cached(app, frame, size, more);
     let max_ctrl_w = 180.0_f32.min((row.w * 0.36).max(96.0));
-    let ctrl_w = (main_w + more_w + chrome_w).ceil().clamp(56.0, max_ctrl_w);
+    let ctrl_w = controls::popup_width(main_w + more_w, max_ctrl_w).max(56.0);
     let rect = Rect::new(
         row.right() - SETTINGS_INSET + SETTINGS_GLYPH_PAD - ctrl_w,
         row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
@@ -49,7 +47,7 @@ pub(super) fn draw_popup_row(
     let area = Rect::new(
         rect.x + 10.0,
         rect.y,
-        (rect.w - chrome_w).max(0.0),
+        controls::popup_text_width(rect.w),
         rect.h,
     );
     let room = (area.w - more_w).max(0.0);

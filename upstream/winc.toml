@@ -3,7 +3,7 @@
 
 repo = "https://github.com/DEEIX-AI/Winc"
 branch = "main"
-last_reviewed = "e9d5ecd83c02a314e4cb4dc0d1fb1ba8da83a496"
+last_reviewed = "67a7405424e5766e139d5b67ca379071d56313e7"
 
 [groups.terminal]
 priority = "high"

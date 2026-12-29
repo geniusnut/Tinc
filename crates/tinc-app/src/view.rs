@@ -58,14 +58,21 @@ pub(in crate::view) mod editor {
     /// 标签连字方括号内最多的字符数（如 `[INFO]`、`[FIXME]`）。
     const LIGATURE_TAG: usize = 7;
 
-    /// 返回从 `col` 起的一段连字的末尾（不含），供零拷贝挂载的 `terminal/grid.rs` 调用。
+    /// 返回从 `col` 起的一段连字的末尾（不含），供内化的 `terminal/grid.rs` 调用。
     pub(in crate::view) fn ligature_at(
         chars: &[char],
         col: usize,
         (limit, symbol_limit): (usize, usize),
+        shaped_until: &mut usize,
     ) -> Option<usize> {
-        ligature_tag(chars, col, limit)
-            .or_else(|| ligature_run(chars, col, limit.min(symbol_limit)))
+        // 整段未形成连字也不能再单独尝试它的后缀，否则会丢失字体用来禁止连字的前文。
+        if col < *shaped_until {
+            return None;
+        }
+        let end = ligature_tag(chars, col, limit)
+            .or_else(|| ligature_run(chars, col, limit.min(symbol_limit)))?;
+        *shaped_until = end;
+        Some(end)
     }
 
     fn ligature_run(chars: &[char], col: usize, limit: usize) -> Option<usize> {

@@ -52,6 +52,10 @@ impl Clipboard {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            #[cfg(all(target_os = "linux", not(test)))]
+            if crate::wayland::copy_text(text.as_ref()) {
+                return Ok(());
+            }
             self.inner.set_text(text.as_ref().to_owned()).map_err(|_| ())
         }
         #[cfg(not(unix))]

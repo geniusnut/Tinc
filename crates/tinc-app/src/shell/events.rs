@@ -564,7 +564,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 let forwarded = false;
                 if !forwarded {
                     #[cfg(target_os = "macos")]
-                    let event = crate::macos::with_inserted_text(event);
+                    if let Some((event, modifiers)) = crate::macos::with_inserted_text(event) {
+                        if let Some(state) = modifiers {
+                            app.on_modifiers_changed(state);
+                        }
+                        app.on_key(&event);
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     app.on_key(&event);
                 }
             }
