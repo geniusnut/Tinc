@@ -594,6 +594,8 @@ impl TincApp {
                     self.prefs_state.prefs.quick_terminal_animate,
                 );
             }
+            #[cfg(target_os = "macos")]
+            self.set_quick_hidden(true);
             return;
         }
         // `herdr-core` 与内置 `pty-daemon` 托管的窗格在关闭窗口时仅断开附加，进程会在后台继续保活，
@@ -655,6 +657,8 @@ impl TincApp {
                         self.prefs_state.prefs.quick_terminal_animate,
                     );
                 }
+                #[cfg(target_os = "macos")]
+                self.set_quick_hidden(true);
             } else {
                 self.window_host.flags.should_close = true;
             }
@@ -779,6 +783,8 @@ impl TincApp {
                     self.prefs_state.prefs.quick_terminal_animate,
                 );
             }
+            #[cfg(target_os = "macos")]
+            self.set_quick_hidden(true);
             self.new_tab(Vec::new());
         } else {
             self.transport_state.client = None;

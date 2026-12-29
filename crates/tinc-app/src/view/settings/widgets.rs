@@ -17,8 +17,8 @@ pub(super) fn draw_popup_row(
     let size = app.theme_state.fonts.ui;
     let arrow_w = 16.0;
     let chrome_w = 10.0 + SETTINGS_GLYPH_PAD + arrow_w;
-    let main_w = frame.measure(Font::ui(size), main);
-    let more_w = frame.measure(Font::ui(size), more);
+    let main_w = measure_cached(app, frame, size, main);
+    let more_w = measure_cached(app, frame, size, more);
     let max_ctrl_w = 180.0_f32.min((row.w * 0.36).max(96.0));
     let ctrl_w = (main_w + more_w + chrome_w).ceil().clamp(56.0, max_ctrl_w);
     let rect = Rect::new(
@@ -164,8 +164,8 @@ pub(super) fn draw_theme_section(
 
         let name = Rect::new(tile.x, thumb.bottom() + 4.0, tile.w, THEME_NAME_H - 4.0);
         let color = if selected { p.text } else { p.text_muted };
-        let label = truncate_end(frame, theme.name(), app.theme_state.fonts.ui_small, name.w);
-        let lw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &label);
+        let label = truncate_end_cached(app, frame, theme.name(), app.theme_state.fonts.ui_small, name.w);
+        let lw = measure_cached(app, frame, app.theme_state.fonts.ui_small, &label);
         let lx = (name.x + (name.w - lw) / 2.0).round();
         ui_text_small(frame, app, lx, name, &label, color, name.intersect(clip));
 

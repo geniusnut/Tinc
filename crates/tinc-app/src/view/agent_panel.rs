@@ -25,9 +25,12 @@ const PANE_GRID_PAD: f32 = 5.0;
 const PANE_GRID_GAP: f32 = 4.0;
 const PANE_CELL_RADIUS: f32 = 5.0;
 
-/// 绘制左侧 Agent 面板边栏，并更新边栏命中列表。
+/// 绘制左侧 Agent 面板边栏，并在非局部重绘帧更新边栏命中列表。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    app.tabs_state.agent_panel.hits.clear();
+    let partial = app.is_partial_frame();
+    if !partial {
+        app.tabs_state.agent_panel.hits.clear();
+    }
     let visible_w = app.agent_sidebar_visible_w();
     if visible_w <= 0.0 {
         return;
@@ -51,7 +54,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     // 优先注册右边缘 6px 拖拽热区，确保调宽手感与 Winc 一致。
-    if let Some(splitter) = app.agent_sidebar_splitter() {
+    if !partial && let Some(splitter) = app.agent_sidebar_splitter() {
         app.tabs_state.agent_panel.hits.push((splitter, AgentPanelHit::Resize));
     }
 
@@ -78,7 +81,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 false,
             );
             icons::close(frame, center(close), 6.5, p.text_muted, header.intersect(clip));
-            push_clipped_hit(&mut app.tabs_state.agent_panel.hits, close, clip, AgentPanelHit::Close);
+            if !partial {
+                push_clipped_hit(&mut app.tabs_state.agent_panel.hits, close, clip, AgentPanelHit::Close);
+            }
             let right_x = close.x - 6.0;
             let title_clip = Rect::new(
                 header.x + PAD_X,
@@ -181,10 +186,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     });
 
-    app.tabs_state.agent_panel.hits.append(&mut list_hits);
-
-    // 边栏主体兜底命中（阻止点击穿透到终端）。
-    app.tabs_state.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));
+    if !partial {
+        app.tabs_state.agent_panel.hits.append(&mut list_hits);
+        // 边栏主体兜底命中（阻止点击穿透到终端）。
+        app.tabs_state.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));
+    } else {
+        list_hits.clear();
+    }
     app.tabs_state.agent_panel.cached_entries = entries;
     app.runtime_caches.render_cache.scratch.agent_panel_hits = list_hits;
 }
@@ -594,7 +602,11 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         if bridge_hit.w > 0.0 && bridge_hit.h > 0.0 {
             hits.push((bridge_hit, AgentPanelHit::Popover(tab_idx)));
         }
-        app.tabs_state.agent_panel.hits.splice(0..0, hits.drain(..));
+        if !app.is_partial_frame() {
+            app.tabs_state.agent_panel.hits.splice(0..0, hits.drain(..));
+        } else {
+            hits.clear();
+        }
     }
     app.runtime_caches.render_cache.scratch.agent_popover_hits = hits;
 }

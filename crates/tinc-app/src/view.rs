@@ -195,8 +195,17 @@ pub(in crate::view) mod editor {
 /// 绘制一帧 Tinc 窗口：独立设置窗口只绘制设置界面；主窗口绘制左侧 Agent 边栏、顶栏标签、终端窗格、查找条及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
-    app.ime.cursor = None;
-    app.runtime_caches.render_cache.scrollbars.begin_frame();
+    // 由 `Renderer::base_next_frame` 预声明的窗格底色必须作为帧首绘制；匹配时立即返回，
+    // 否则由 `Frame::base` 在当前裁剪区域内补画一次，保证与纯视图层渲染结果一致。
+    if !app.runtime_caches.render_cache.scratch.base_surfaces.is_empty() {
+        let base = std::mem::take(&mut app.runtime_caches.render_cache.scratch.base_surfaces);
+        frame.base(&base);
+        app.runtime_caches.render_cache.scratch.base_surfaces = base;
+    }
+    if !app.is_partial_frame() {
+        app.ime.cursor = None;
+        app.runtime_caches.render_cache.scrollbars.begin_frame();
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     let clip_radius = if app.uses_wayland_rounded_corners() {
         crate::wayland_shadow::WAYLAND_CORNER_RADIUS / app.ui_zoom_factor()
@@ -283,7 +292,10 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     }
     app.settings.invalidate_backdrop();
     draw_window_chrome_bg(app, frame, full);
-    agent_panel::draw(app, frame);
+    let partial = app.is_partial_frame();
+    if !partial || app.agent_sidebar_card_rect().is_some_and(|r| frame.damaged(r)) {
+        agent_panel::draw(app, frame);
+    }
     terminal::draw(app, frame);
     if !app.settings.open && app.window_host.confirm.is_none() {
         agent_panel::draw_popover(app, frame);
@@ -333,11 +345,17 @@ fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect, clip_radius:
 }
 
 /// 绘制窗口外框底色：
+/// - 不透明 renderer 已由 `cpui-render` 在绘制回调前铺满背景，这里不再整窗重复填色；
 /// - 逐像素透明模式下仅绘制 `body_rect()` 四周的外框条带，避免默认「外框」模式下的大面积背景二次覆写
 ///   （Overdraw）以及「整窗」模式下的二次 Alpha 叠加；
-/// - 纯不透明模式直接铺满整个窗口。
+/// - Wayland 圆角裁剪等透明 renderer 但 `per_pixel_transparent()` 为假的模式铺满窗口底色。
 fn draw_window_chrome_bg(app: &App, frame: &mut Frame<'_>, full: Rect) {
     let chrome_bg = app.chrome_frame_bg();
+    if !app.renderer_is_transparent() {
+        // 不透明 renderer 在进入用户绘制回调前已用相同 `frame_bg` 铺满背景（或 base 层），
+        // 这里不再重复整窗 surface，避免每帧一次满窗 Overdraw。
+        return;
+    }
     if !app.per_pixel_transparent() {
         frame.surface(full, chrome_bg);
         return;
@@ -719,13 +737,15 @@ pub(in crate::view) fn draw_scrollbar_thumb(
         winc_theme::SCROLLBAR_HIT,
         track.h,
     );
-    app.runtime_caches.render_cache.scrollbars.record(crate::app::geometry::ScrollbarTrack {
-        target,
-        track,
-        hit,
-        thumb,
-        max_scroll,
-    });
+    if !app.is_partial_frame() {
+        app.runtime_caches.render_cache.scrollbars.record(crate::app::geometry::ScrollbarTrack {
+            target,
+            track,
+            hit,
+            thumb,
+            max_scroll,
+        });
+    }
     let (opacity, heat) = app.scrollbar_look(target, scroll);
     if opacity <= 0.005 {
         return;

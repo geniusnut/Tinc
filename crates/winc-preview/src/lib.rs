@@ -65,10 +65,26 @@ pub mod image {
         non_macos::resize(src, dst_w, dst_h)
     }
 
+    /// 使用 `cpui-render` 的 alpha 加权面积/双线性缩放统一 RGBA8 直通位图。
+    fn scale_straight(src: &Pixels, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
+        let expected = (src.width as usize)
+            .saturating_mul(src.height as usize)
+            .saturating_mul(4);
+        if src.width == 0 || src.height == 0 || src.rgba.len() < expected {
+            return None;
+        }
+        Some(cpui_render::scale_rgba(
+            &src.rgba,
+            src.width,
+            (0, 0, src.width, src.height),
+            (dst_w, dst_h),
+        ))
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[allow(unsafe_code)]
     mod non_macos {
-        use super::{KEEP_MAX, PIXELS_MAX, Pixels};
+        use super::{KEEP_MAX, PIXELS_MAX, Pixels, scale_straight};
 
         #[cfg(unix)]
         mod gdk_pixbuf {
@@ -395,9 +411,9 @@ pub mod image {
         pub(super) fn resize(src: &Pixels, dst_w: u32, dst_h: u32) -> Pixels {
             let dst_w = dst_w.max(1);
             let dst_h = dst_h.max(1);
-            let sw = src.width as usize;
-            let sh = src.height as usize;
-            let expected = sw.saturating_mul(sh).saturating_mul(4);
+            let expected = (src.width as usize)
+                .saturating_mul(src.height as usize)
+                .saturating_mul(4);
             if src.width == 0
                 || src.height == 0
                 || (src.width == dst_w && src.height == dst_h)
@@ -405,41 +421,11 @@ pub mod image {
             {
                 return src.clone();
             }
-            let dw = dst_w as usize;
-            let dh = dst_h as usize;
-            let mut out = vec![0u8; dw.saturating_mul(dh).saturating_mul(4)];
-            let sx_ratio = sw as f32 / dw as f32;
-            let sy_ratio = sh as f32 / dh as f32;
-            for y in 0..dh {
-                let fy = ((y as f32 + 0.5) * sy_ratio - 0.5).clamp(0.0, (sh - 1) as f32);
-                let y0 = fy.floor() as usize;
-                let y1 = (y0 + 1).min(sh - 1);
-                let wy = fy - y0 as f32;
-                for x in 0..dw {
-                    let fx = ((x as f32 + 0.5) * sx_ratio - 0.5).clamp(0.0, (sw - 1) as f32);
-                    let x0 = fx.floor() as usize;
-                    let x1 = (x0 + 1).min(sw - 1);
-                    let wx = fx - x0 as f32;
-                    let p00 = (y0 * sw + x0) * 4;
-                    let p10 = (y0 * sw + x1) * 4;
-                    let p01 = (y1 * sw + x0) * 4;
-                    let p11 = (y1 * sw + x1) * 4;
-                    let dst = (y * dw + x) * 4;
-                    for c in 0..4 {
-                        let v00 = f32::from(src.rgba[p00 + c]);
-                        let v10 = f32::from(src.rgba[p10 + c]);
-                        let v01 = f32::from(src.rgba[p01 + c]);
-                        let v11 = f32::from(src.rgba[p11 + c]);
-                        let top = v00 + (v10 - v00) * wx;
-                        let bot = v01 + (v11 - v01) * wx;
-                        out[dst + c] = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
-                    }
-                }
-            }
+            let rgba = scale_straight(src, dst_w, dst_h).unwrap_or_default();
             Pixels {
                 width: dst_w,
                 height: dst_h,
-                rgba: out,
+                rgba,
             }
         }
     }
@@ -457,7 +443,7 @@ pub mod image {
             CGImageAlphaInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
         };
 
-        use super::{KEEP_MAX, PIXELS_MAX, Pixels};
+        use super::{KEEP_MAX, PIXELS_MAX, Pixels, scale_straight};
 
         #[link(name = "ImageIO", kind = "framework")]
         unsafe extern "C" {
@@ -528,32 +514,16 @@ pub mod image {
             if src.width == dst_w && src.height == dst_h {
                 return src.clone();
             }
-            resize_via_cg(src, dst_w as usize, dst_h as usize)
-                .unwrap_or_else(|| resize_nearest(src, dst_w, dst_h))
-        }
-
-        fn resize_nearest(src: &Pixels, dst_w: u32, dst_h: u32) -> Pixels {
-            let sw = src.width.max(1) as usize;
-            let sh = src.height.max(1) as usize;
-            let dw = dst_w.max(1) as usize;
-            let dh = dst_h.max(1) as usize;
-            let mut rgba = vec![0u8; dw * dh * 4];
-            if src.rgba.len() >= sw * sh * 4 {
-                for y in 0..dh {
-                    let sy = y * sh / dh;
-                    for x in 0..dw {
-                        let sx = x * sw / dw;
-                        let s_off = (sy * sw + sx) * 4;
-                        let d_off = (y * dw + x) * 4;
-                        rgba[d_off..d_off + 4].copy_from_slice(&src.rgba[s_off..s_off + 4]);
-                    }
+            resize_via_cg(src, dst_w as usize, dst_h as usize).unwrap_or_else(|| {
+                let rgba = scale_straight(src, dst_w, dst_h).unwrap_or_else(|| {
+                    vec![0u8; (dst_w as usize).saturating_mul(dst_h as usize).saturating_mul(4)]
+                });
+                Pixels {
+                    width: dst_w,
+                    height: dst_h,
+                    rgba,
                 }
-            }
-            Pixels {
-                width: dst_w,
-                height: dst_h,
-                rgba,
-            }
+            })
         }
 
         fn resize_via_cg(src: &Pixels, dst_w: usize, dst_h: usize) -> Option<Pixels> {

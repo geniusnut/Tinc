@@ -153,6 +153,14 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 当前渲染器是否以透明画布绘制（逐像素透明或 Wayland 圆角裁剪；尚未创建渲染器时回退到偏好判断）。
+    pub(crate) fn renderer_is_transparent(&self) -> bool {
+        self.window_host
+            .renderer
+            .as_ref()
+            .map_or_else(|| self.per_pixel_transparent(), |renderer| renderer.is_transparent())
+    }
+
     /// 当前窗口是否启用逐像素背景透明合成（双端统一逻辑）：
     /// 仅当「毛玻璃背景 / 背景透明」不为 `Off` 且不透明度 `< 100%` 时生效（Linux 仅限 Wayland）。
     pub(crate) fn per_pixel_transparent(&self) -> bool {

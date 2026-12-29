@@ -70,8 +70,10 @@ pub(crate) struct RuntimeTimers {
     pub(crate) pty_redraw_at: Option<Instant>,
     /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
     pub(crate) pty_pending_redraw: bool,
-    /// 仅限本次重绘的局部脏区（`None` 表示整窗重绘）；任何新的重绘请求都会清除。
-    pub(crate) frame_damage: Option<Rect>,
+    /// 当前帧待提交的局部脏区集合（默认 `None` 表示整帧；任何非局部重绘请求会升级为 `Full`）。
+    pub(crate) frame_damage: super::frame_damage::FrameDamage,
+    /// 上次 `renderer.draw` 返回 `false`（呈现缓冲忙）后安排的重试重绘时刻。
+    pub(crate) retry_redraw_at: Option<Instant>,
 }
 
 /// 鼠标指针、拖动、连击判定与滚轮/捏合缩放的运行时状态。
@@ -268,6 +270,10 @@ pub(crate) struct WindowCache {
     pub(crate) occluded: bool,
     /// 上一次执行 `redraw` 的时刻。
     pub(crate) last_draw: Option<Instant>,
+    /// 已同步给 `Renderer::set_occluded` 的隐藏状态。
+    pub(crate) renderer_occluded: bool,
+    /// 已同步给 `Renderer::set_foreground` 的前台状态（`None` 表示尚未同步）。
+    pub(crate) renderer_foreground: Option<bool>,
 }
 
 /// 后台检查更新、下载安装与更新日志的异步结果通道。
@@ -427,6 +433,8 @@ pub(crate) struct WindowFlags {
     pub(crate) prewarm_pending: bool,
     /// 窗口是否持有键盘焦点。
     pub(crate) focused: bool,
+    /// 全局下拉终端是否处于隐藏状态（用于停帧与渲染器 occluded 同步）。
+    pub(crate) quick_hidden: bool,
 }
 
 
@@ -479,6 +487,8 @@ pub(crate) struct RenderCache {
     pub(crate) scratch: Box<ScratchState>,
     /// 窗口内所有滚动条的每帧轨道登记与过渡状态。
     pub(crate) scrollbars: geometry::ScrollbarUiState,
+    /// 当前正在绘制的帧是否为局部重绘（供 `view::draw` 守门与命中表复用）。
+    pub(crate) partial_frame: bool,
     /// 按需启用的渲染性能采样器（`TINC_PERF`）。
     pub(crate) perf: Option<Box<perf::PerfStats>>,
 }

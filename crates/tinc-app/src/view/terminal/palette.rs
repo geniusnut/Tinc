@@ -91,13 +91,15 @@ pub(super) fn draw_command_palette(app: &mut App, frame: &mut Frame<'_>) {
     pal.motion = motion;
     app.tabs_state.search_state.command_palette = Some(pal);
 
-    let mut hits = Vec::with_capacity(6 + row_hits.len());
-    hits.extend(opt_hits);
-    hits.push((field_box_rect, HeaderHit::PaletteField));
-    hits.extend(row_hits);
-    hits.push((card, HeaderHit::PaletteCard));
-    hits.push((full, HeaderHit::PaletteBackdrop));
-    app.tabs_state.header_state.header_hits.splice(0..0, hits);
+    if !app.is_partial_frame() {
+        let mut hits = Vec::with_capacity(6 + row_hits.len());
+        hits.extend(opt_hits);
+        hits.push((field_box_rect, HeaderHit::PaletteField));
+        hits.extend(row_hits);
+        hits.push((card, HeaderHit::PaletteCard));
+        hits.push((full, HeaderHit::PaletteBackdrop));
+        app.tabs_state.header_state.header_hits.splice(0..0, hits);
+    }
 }
 
 /// 绘制统一命令面板卡片主体（无全屏暗色遮罩，配色对齐 Winc `draw_picker_card` + `draw_palette_rows`）。

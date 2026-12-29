@@ -47,6 +47,7 @@ mod clipboard;
 pub(crate) use clipboard::Clipboard;
 pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit, ManualRow, ManualRowKind, ManualTab};
 pub(crate) mod find;
+pub(crate) mod frame_damage;
 pub(crate) mod geometry;
 mod render_loop;
 mod init;
@@ -223,8 +224,12 @@ pub(crate) struct ScratchState {
     pub(crate) agent_panel_hits: Vec<(cpui_render::Rect, crate::app::agent_panel::AgentPanelHit)>,
     /// 绘制 Agent 浮窗时复用的命中区域临时缓冲。
     pub(crate) agent_popover_hits: Vec<(cpui_render::Rect, crate::app::agent_panel::AgentPanelHit)>,
+    /// 局部重绘帧绘制顶栏时丢弃命中区域的复用缓冲（保留上一帧 `header_hits` 不变且零分配）。
+    pub(crate) header_hits_discard: Vec<(cpui_render::Rect, HeaderHit)>,
     /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
     pub(crate) marks: Vec<(usize, usize, cpui_render::Color)>,
+    /// 当前帧声明给 `Renderer::base_next_frame` / `Frame::base` 的不透明窗格底色列表。
+    pub(crate) base_surfaces: Vec<(cpui_render::Rect, cpui_render::Color)>,
 }
 
 /// 输入法单行输入框组字状态（字段名对齐 `winc-app` 供零拷贝挂载的 `view/fields.rs` 直接访问）。
@@ -1079,6 +1084,7 @@ impl TincApp {
     pub fn on_focus(&mut self, focused: bool) {
         self.window_host.flags.focused = focused;
         self.refresh_minimized();
+        self.sync_renderer_visibility();
         self.settings.invalidate_backdrop();
         if !focused {
             self.cancel_shortcut_recording();

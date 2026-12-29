@@ -129,6 +129,7 @@ impl TincApp {
                     should_close: false,
                     prewarm_pending,
                     focused: true,
+                    quick_hidden: false,
                 }),
             }),
             config: Box::new(config.clone()),
@@ -295,6 +296,8 @@ impl TincApp {
                         minimized: false,
                         occluded: false,
                         last_draw: None,
+                        renderer_occluded: false,
+                        renderer_foreground: None,
                     }),
                     text_cache: std::cell::RefCell::new(crate::view::TextLayoutCache::default()),
                     scratch: Box::new(ScratchState {
@@ -302,6 +305,7 @@ impl TincApp {
                         ..Default::default()
                     }),
                     scrollbars: geometry::ScrollbarUiState::default(),
+                    partial_frame: false,
                     perf: perf::PerfStats::from_env(window_key).map(Box::new),
                 }),
                 remote_collab: Box::default(),
@@ -360,6 +364,7 @@ impl TincApp {
             }
         }
         self.window_host.window = Some(window.clone());
+        self.sync_renderer_visibility();
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             self.window_host.platform_state.wayland_shadow =
@@ -406,6 +411,9 @@ impl TincApp {
                 let _ = show_background;
                 window.set_visible(true);
             }
+        }
+        if let Some(renderer) = &mut self.window_host.renderer {
+            renderer.window_changed();
         }
     }
 }

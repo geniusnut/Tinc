@@ -1,6 +1,7 @@
 //! 终端查找条、跨窗格全局查找浮层、滚动条命中标记与 Toast 提示浮层绘制。
 
 use super::*;
+use crate::view::{measure_cached, truncate_end_cached};
 
 /// 查找匹配刻度使用的单次折叠行映射快照（避免每条刻度重复调用 `tab.display_of` 重建折叠表）。
 pub(super) struct FindMarkLayout {
@@ -96,6 +97,10 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     let Some(bar) = app.find_bar_rect() else {
         return;
     };
+    let partial = app.is_partial_frame();
+    if partial && !frame.damaged(bar) {
+        return;
+    }
     let Some(mut find) = app.tabs_state.search_state.find.take() else {
         return;
     };
@@ -207,7 +212,7 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         previous.x - 6.0
     };
-    let count_x = right - frame.measure(Font::ui(app.theme_state.fonts.ui_small), count);
+    let count_x = right - measure_cached(app, frame, app.theme_state.fonts.ui_small, count);
     ui_text_small(frame, app, count_x, bar, count, count_color, bar);
     let text_right = if count.is_empty() {
         right
@@ -218,25 +223,27 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     let left = history.right() + 4.0;
     let field_rect = Rect::new(left, bar.y, (text_right - left).max(0.0), bar.h);
     let caret = draw_bar_field(app, frame, field_rect, &mut find.field, tr("查找", "Find"), focused);
-    if focused && caret.is_some() {
+    if !partial && focused && caret.is_some() {
         app.ime.cursor = caret;
     }
     app.tabs_state.search_state.find = Some(find);
 
-    // 排在命中列表最前，覆盖下方内容。
-    let mut hits: Vec<(Rect, HeaderHit)> = options
-        .into_iter()
-        .filter(|_| show_options)
-        .map(|(rect, _, hit)| (rect, hit))
-        .collect();
-    hits.extend([
-        (history, HeaderHit::FindHistory),
-        (previous, HeaderHit::FindPrev),
-        (next, HeaderHit::FindNext),
-        (close, HeaderHit::FindClose),
-        (bar, HeaderHit::FindBar),
-    ]);
-    app.tabs_state.header_state.header_hits.splice(0..0, hits);
+    if !partial {
+        // 排在命中列表最前，覆盖下方内容。
+        let mut hits: Vec<(Rect, HeaderHit)> = options
+            .into_iter()
+            .filter(|_| show_options)
+            .map(|(rect, _, hit)| (rect, hit))
+            .collect();
+        hits.extend([
+            (history, HeaderHit::FindHistory),
+            (previous, HeaderHit::FindPrev),
+            (next, HeaderHit::FindNext),
+            (close, HeaderHit::FindClose),
+            (bar, HeaderHit::FindBar),
+        ]);
+        app.tabs_state.header_state.header_hits.splice(0..0, hits);
+    }
 }
 
 const NOTICE_MARGIN: f32 = 8.0;
@@ -298,11 +305,10 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     let close_w = BUTTON_SMALL + 6.0;
     let pad = NOTICE_TEXT_X + 16.0;
     let max_room = (body.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - close_w).clamp(120.0, 480.0);
-    let title = truncate_end(frame, &raw_title, size, max_room);
-    let detail = truncate_end(frame, &raw_detail, small, max_room);
-    let text_w = frame
-        .measure(Font::ui(size), &title)
-        .max(frame.measure(Font::ui(small), &detail));
+    let title = truncate_end_cached(app, frame, &raw_title, size, max_room);
+    let detail = truncate_end_cached(app, frame, &raw_detail, small, max_room);
+    let text_w = measure_cached(app, frame, size, &title)
+        .max(measure_cached(app, frame, small, &detail));
     let max_w = (body.w - 2.0 * NOTICE_MARGIN).max(160.0);
     let width = (text_w + pad + close_w).ceil().clamp(220.0_f32.min(max_w), max_w);
     let detail_h = (small * NOTICE_LINE_HEIGHT_RATIO).round();
@@ -351,11 +357,13 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
             close,
         );
     });
-    // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
-    app.tabs_state.header_state.header_hits.splice(
-        0..0,
-        [(close, HeaderHit::CancelUpload), (rect, HeaderHit::Toast)],
-    );
+    if !app.is_partial_frame() {
+        // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
+        app.tabs_state.header_state.header_hits.splice(
+            0..0,
+            [(close, HeaderHit::CancelUpload), (rect, HeaderHit::Toast)],
+        );
+    }
     Some(Rect::new(x, top.round(), width, height))
 }
 
@@ -408,12 +416,12 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
     let pad = NOTICE_TEXT_X + 16.0;
     let max_toast_w = (body.w - 2.0 * NOTICE_MARGIN).max(120.0);
     let max_room = (max_toast_w - 20.0 - pad - close_w - action_slot_w).clamp(40.0, 480.0);
-    let message = truncate_end(frame, raw_msg, size, max_room);
-    let detail = raw_detail.map(|d| truncate_end(frame, d, small, max_room));
-    let text_w = frame.measure(Font::ui(size), &message).max(
+    let message = truncate_end_cached(app, frame, raw_msg, size, max_room);
+    let detail = raw_detail.map(|d| truncate_end_cached(app, frame, d, small, max_room));
+    let text_w = measure_cached(app, frame, size, &message).max(
         detail
             .as_ref()
-            .map_or(0.0, |d| frame.measure(Font::ui(small), d)),
+            .map_or(0.0, |d| measure_cached(app, frame, small, d)),
     );
     let width = (text_w + pad + action_slot_w + close_w)
         .ceil()
@@ -534,7 +542,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
             close,
         );
     });
-    if leaving_at.is_none() {
+    if leaving_at.is_none() && !app.is_partial_frame() {
         // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
         let mut hits = Vec::with_capacity(3);
         if let Some(btn) = action_btn_rect {

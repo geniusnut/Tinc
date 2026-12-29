@@ -526,7 +526,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                         self.prefs.quick_terminal_position,
                         self.prefs.quick_terminal_animate,
                     );
-                    app.release_offscreen_caches();
+                    app.set_quick_hidden(true);
                     if self.focused_key == Some(key) {
                         self.focused_key = None;
                     }

@@ -56,9 +56,20 @@ pub(super) fn spinner_turn(app: &App) -> f32 {
 
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    app.tabs_state.header_state.header_hits.clear();
-    app.tabs_state.agent_panel.session_history.begin_frame();
-    draw_header(app, frame);
+    let partial = app.is_partial_frame();
+    if !partial {
+        app.tabs_state.header_state.header_hits.clear();
+        app.tabs_state.agent_panel.session_history.begin_frame();
+    }
+    let header_strip = Rect::new(
+        0.0,
+        0.0,
+        app.window_host.window_geometry.window_size.0,
+        HEADER_HEIGHT,
+    );
+    if !partial || frame.damaged(header_strip) {
+        draw_header(app, frame);
+    }
     let frame_bg = app.chrome_frame_bg();
     let per_pixel_alpha = app.per_pixel_transparent();
     with_terminal_palette(app, |app| {
@@ -119,9 +130,13 @@ fn paint_pane_island(
 
 /// 绘制当前标签的全部拆分窗格及分隔线。
 fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_alpha: bool) {
+    let partial = app.is_partial_frame();
+    let body = app.body_rect();
+    if partial && !frame.damaged(body) {
+        return;
+    }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let body = app.body_rect();
     let pane_bg = app.pane_surface_bg(p.editor_bg);
     if app.tabs_state.tabs.is_empty() {
         if let Some(err) = app.tabs_state.header_state.toast.error.clone() {
@@ -211,18 +226,31 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         let Some(rect) = rects.get(i).copied().flatten() else {
             continue;
         };
+        if partial && !frame.damaged(rect) {
+            continue;
+        }
         let is_active_pane = i == focused_at;
         let pane_focused = app.window_host.flags.focused && is_active_pane && app.focus == Focus::Terminal;
         let corners = app.island_corners(rect);
+        let base_painted = !per_pixel_alpha
+            && app
+                .runtime_caches
+                .render_cache
+                .scratch
+                .base_surfaces
+                .iter()
+                .any(|&(r, c)| r == rect && c == pane_bg);
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
         paint_pane_island(frame, rect, corners, frame_bg, per_pixel_alpha, |frame| {
-            frame.surface_clipped(rect, 0.0, pane_bg, rect);
+            if !base_painted {
+                frame.surface_clipped(rect, 0.0, pane_bg, rect);
+            }
             let pane_draw =
                 draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
-            if is_active_pane && pane_draw.ime_cursor.is_some() {
+            if !partial && is_active_pane && pane_draw.ime_cursor.is_some() {
                 app.ime.cursor = pane_draw.ime_cursor;
             }
-            if let Some(button) = pane_draw.restart_hit {
+            if !partial && let Some(button) = pane_draw.restart_hit {
                 app.tabs_state.header_state.header_hits.push((button, HeaderHit::Restart));
             }
             let inline_card = pane_draw
@@ -339,7 +367,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             if flash_alpha > 0.01 {
                 let badge_h = 20.0;
                 let text = tr("Agent 写入", "Agent Write");
-                let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), text);
+                let tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, text);
                 let bw = (tw + 14.0).ceil();
                 let badge = Rect::new(badge_right - bw, overlay_cy - badge_h / 2.0, bw, badge_h);
                 let badge_bg = over(p.editor_bg.alpha(1.0), p.accent.alpha(0.24));
@@ -380,54 +408,6 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     app.runtime_caches.render_cache.scratch.marks = marks;
     pane_ids.clear();
     app.runtime_caches.render_cache.scratch.pane_ids = pane_ids;
-}
-
-/// 普通/默认样式的纯 ASCII 行快速绘制路径：与 vendor `grid::draw_line` 的 ASCII 分支语义一致，
-/// 但直接用单个样式绘制并跳过其每行 `segments`/`styles` 两个临时 `Vec` 分配。
-///
-/// 不满足快速路径条件（含多种样式、非 ASCII、连字、背景/下划线/删除线等）时回退到 vendor 实现。
-#[allow(clippy::too_many_arguments)]
-fn draw_line_or_fast(
-    app: &App,
-    frame: &mut Frame<'_>,
-    colors: &Colors<'_>,
-    line: &Line,
-    row: Rect,
-    baseline: f32,
-    marks: &[(usize, usize, Color)],
-    clip: Rect,
-) {
-    let default_style = Style::default();
-    let plain = line.runs.is_empty()
-        || (line.runs.len() == 1 && line.runs[0].start == 0 && line.runs[0].style == default_style);
-    let bytes = line.text.as_bytes();
-    let ascii = bytes.iter().all(|b| (0x20..=0x7e).contains(b));
-    let ligatures = app.config.editor_font_ligatures == Some(true);
-    if plain && ascii && !(ligatures && bytes.iter().any(|b| b.is_ascii_punctuation())) {
-        let cell = app.metrics.terminal_cell;
-        let size = app.fonts.terminal;
-        for &(start, end, color) in marks {
-            // 与 vendor 一致：选区内异常值最多舖 10000 格，避免画到屏幕外。
-            let end = end.min(start + 10_000).max(start);
-            if end > start {
-                let rect = Rect::new(
-                    row.x + start as f32 * cell,
-                    row.y,
-                    (end - start) as f32 * cell,
-                    row.h,
-                );
-                frame.rect_clipped(rect, 0.0, color, clip);
-            }
-        }
-        if line.text.is_empty() {
-            return;
-        }
-        let paint = colors.style(&default_style);
-        let font = Font::new(TERMINAL_FONT, size);
-        frame.cell_ascii_run(font, (row.x, baseline), cell, &line.text, paint.fg, clip);
-        return;
-    }
-    draw_line(app, frame, colors, line, row, baseline, marks, clip);
 }
 
 /// 两个矩形是否有正面积重叠（用于检测浮动工具栏是否覆盖终端光标）。
@@ -583,7 +563,7 @@ fn draw_pane_toolbar(
                     _ => {}
                 }
             }
-            if interactive && !disabled {
+            if interactive && !disabled && !app.is_partial_frame() {
                 let hit_rect = btn_rect.intersect(pane_rect);
                 if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
                     app.tabs_state.header_state.header_hits.push((hit_rect, hit_kind));
@@ -684,15 +664,28 @@ fn draw_pane(
         draw_images(frame, tab, view, view, (cell, lh), (first, origin), true);
     }
 
+    let partial = app.is_partial_frame();
     for (r, view_row) in tab.rows_from(first, count).into_iter().enumerate() {
         let y = origin + r as f32 * lh;
         if y >= view.bottom() {
             break;
         }
+        let row_damaged = !partial || frame.damaged(Rect::new(card.x, y, card.w, lh));
         let row = Rect::new(view.x, y, view.w, lh);
         let (number, block_index) = match view_row {
-            ViewRow::Line(number) => (number, tab.block_at(number)),
+            ViewRow::Line(number) => {
+                if number == tab.history.1 + u64::from(tab.cursor.row) {
+                    cursor_y = Some(y);
+                }
+                if !row_damaged {
+                    continue;
+                }
+                (number, tab.block_at(number))
+            }
             ViewRow::Fold(block, hidden) => {
+                if !row_damaged {
+                    continue;
+                }
                 draw_band(
                     app,
                     frame,
@@ -723,9 +716,6 @@ fn draw_pane(
                 content_end,
             },
         );
-        if number == tab.history.1 + u64::from(tab.cursor.row) {
-            cursor_y = Some(y);
-        }
         let Some(line) = tab.line(number) else {
             continue;
         };
@@ -774,7 +764,7 @@ fn draw_pane(
         }
 
         let baseline = baseline_in(row, ascent, descent);
-        draw_line_or_fast(app, frame, &colors, line, row, baseline, marks, view);
+        draw_line(app, frame, &colors, line, row, baseline, marks, view);
 
         // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
         if let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
@@ -984,7 +974,7 @@ fn draw_inline_agent_capsule(
         };
         let toggle_tag = if prompt.continue_session { "↩" } else { "+" };
         let toggle_btn_w = if prompt.continue_available {
-            let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), toggle_tag);
+            let tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, toggle_tag);
             (tw + 6.0).ceil().max(btn_h)
         } else {
             0.0
@@ -1047,7 +1037,9 @@ fn draw_inline_agent_capsule(
             );
             frame.rect_clipped(dot, dot_r, p.warning, pane_rect);
         }
-        push_inline_hit(&mut app.tabs_state.header_state.header_hits, badge, HeaderHit::InlineAgentCycle);
+        if !app.is_partial_frame() {
+            push_inline_hit(&mut app.tabs_state.header_state.header_hits, badge, HeaderHit::InlineAgentCycle);
+        }
 
         // 2. 会话切换按钮（当前 Agent 支持无交互续接且无附加参数冲突时常显单色「↩ / +」）。
         if prompt.continue_available {
@@ -1077,7 +1069,8 @@ fn draw_inline_agent_capsule(
                     fg: toggle_fg,
                 },
                 pane_rect,
-            ) {
+            ) && !app.is_partial_frame()
+            {
                 push_inline_hit(&mut app.tabs_state.header_state.header_hits, hit, HeaderHit::InlineAgentContinue);
             }
         }
@@ -1105,10 +1098,12 @@ fn draw_inline_agent_capsule(
             placeholder.push_str(tr(" 要做什么…", " what to do…"));
             let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
             *app.runtime_caches.render_cache.scratch.text.borrow_mut() = placeholder;
-            if caret.is_some() {
-                app.ime.cursor = caret;
+            if !app.is_partial_frame() {
+                if caret.is_some() {
+                    app.ime.cursor = caret;
+                }
+                push_inline_hit(&mut app.tabs_state.header_state.header_hits, field_rect, HeaderHit::InlineAgentField);
             }
-            push_inline_hit(&mut app.tabs_state.header_state.header_hits, field_rect, HeaderHit::InlineAgentField);
         }
     } else if app.runtime_caches.probes.agents_probe_started_at.is_some() {
         // 首次按需异步检测本机已安装 Agent 进行中：在左侧绘制转菊花，探测完成后自动切换为输入框。
@@ -1134,7 +1129,9 @@ fn draw_inline_agent_capsule(
         ui_text_small(frame, app, text_rect.x, text_rect, &shown, p.text_muted, card);
     }
 
-    push_inline_hit(&mut app.tabs_state.header_state.header_hits, bounds, HeaderHit::InlineAgentCard);
+    if !app.is_partial_frame() {
+        push_inline_hit(&mut app.tabs_state.header_state.header_hits, bounds, HeaderHit::InlineAgentCard);
+    }
     app.tabs_state.agent_panel.inline_agent.active = Some(prompt);
     Some(bounds)
 }
@@ -1161,7 +1158,7 @@ fn draw_link_hint_pill(
     lh: f32,
 ) {
     let p = &*app.theme_state.palette;
-    let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &hint.label);
+    let tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, &hint.label);
     let pw = (tw + 8.0).max(cell * hint.label.len() as f32 + 4.0);
     let ph = (lh - 2.0).max(14.0);
     let px = (view.x + hint.start_col as f32 * cell)
@@ -1246,7 +1243,7 @@ fn draw_fold(
     let count = group_digits(hidden);
     let parts = ["⋯", count.as_str(), tr("行", "lines")];
     let gaps = [6.0, 3.0, 0.0];
-    let widths = parts.map(|part| frame.measure(Font::ui(app.theme_state.fonts.ui), part));
+    let widths = parts.map(|part| measure_cached(app, frame, app.theme_state.fonts.ui, part));
     let pad = 8.0;
     let w = pad * 2.0 + widths.iter().sum::<f32>() + gaps.iter().sum::<f32>();
     let pill = Rect::new(row.x, row.y + 2.0, w, (row.h - 4.0).max(1.0));
@@ -1292,7 +1289,7 @@ fn draw_outcome(
         return;
     }
     let code = (exit != 0).then(|| exit.to_string());
-    let measure = |frame: &mut Frame<'_>, s: &str| frame.measure(Font::ui(app.theme_state.fonts.ui), s);
+    let measure = |frame: &mut Frame<'_>, s: &str| measure_cached(app, frame, app.theme_state.fonts.ui, s);
     let icon = 10.0;
     let code_w = code.as_deref().map_or(0.0, |c| measure(frame, c) + 4.0);
     let time_w = duration.as_deref().map_or(0.0, |d| measure(frame, d) + 8.0);
@@ -1358,7 +1355,7 @@ fn draw_sticky(
     );
     match tab.sticky_line(index) {
         Some(line) => {
-            draw_line_or_fast(app, frame, colors, line, row, baseline, &[], clip);
+            draw_line(app, frame, colors, line, row, baseline, &[], clip);
             draw_outcome(app, frame, block, line, row, clip);
         }
         None => {
@@ -1391,13 +1388,13 @@ fn draw_end_notice(
     };
     frame.surface_clipped(row, 0.0, app.pane_surface_bg(p.editor_bg), clip);
     let label = tr("重新启动", "Restart");
-    let label_w = frame.measure(Font::ui(app.theme_state.fonts.ui), label);
+    let label_w = measure_cached(app, frame, app.theme_state.fonts.ui, label);
     let btn_w = label_w + RESTART_ICON + 12.0;
     let note_max_w = (row.w - btn_w - 14.0).max(0.0);
-    let shown_note = truncate_end(frame, &note, app.theme_state.fonts.ui, note_max_w);
+    let shown_note = truncate_end_cached(app, frame, &note, app.theme_state.fonts.ui, note_max_w);
     let note_w = if note_max_w > 12.0 {
         ui_text(frame, app, row.x, row, &shown_note, color, clip);
-        frame.measure(Font::ui(app.theme_state.fonts.ui), &shown_note) + 10.0
+        measure_cached(app, frame, app.theme_state.fonts.ui, &shown_note) + 10.0
     } else {
         0.0
     };

@@ -95,9 +95,16 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 
 ### 渲染热路径（零 I/O、零逐帧堆分配）
 - 禁止在 `view::draw` 链路执行磁盘 I/O、子进程调用或全量重算。
-- 禁止在 `view::draw` 热路径或逐行/逐格循环中直接 `format!()` 或构造临时 `Vec<String>::join()`；复用 `TincApp.scratch_text`（注意及时释放借用）或小栈缓冲。
+- 禁止在 `view::draw` 热路径或逐行/逐格循环中直接 `format!()` 或构造临时 `Vec<String>::join()`；复用 `ScratchState.text`（注意及时释放借用）或小栈缓冲。
 - 文本截断使用 `view::fit()` 的 `O(log N)` 二分与单缓冲复用；图标按 `(agent, color, px)` 缓存；Agent 面板条目缓存且对高频 `Frame` 采用 150ms 节流失效 + 5ms 消费时间片预算。
-- 无背景动画时设置页复用静帧 `backdrop`；`Page::sections()` 返回静态切片；纯光标闪烁帧通过 `note_blink_rect` + `damage_next_frame` 走局部脏区重绘。
+- 无背景动画时设置页复用静帧 `backdrop`（仅光栅层裁剪卡片，不冻结视图层交互状态）；`Page::sections()` 返回静态切片；局部动画与光标闪烁统一经 `app/frame_damage.rs`（`FrameDamage` 安全合并）+ `frame.damaged(rect)` 区域/逐行守门 + `partial_frame` 命中表复用降低 CPU 开销。
+
+### 新增控件 / 浮层 / 动画接入规范
+- **帧节拍归类**：严禁绕过 `render_loop` 自建高频定时器或直接连续调用 `request_redraw()`。短时过渡/退场动画须接入 `has_active_transition_animation()` + `prepare_frame(now)`（退场清理统一放入 `expire_finished_leaving()`）；持续转菊花/不确定态进度条须登记到 `spinner_targets()`（约 30fps，无过渡动画时独立驱动）。所有动画须尊重 `animations_enabled()`，并在窗口最小化/完全遮挡时停止唤醒（0 FPS）。
+- **局部脏区与安全退化**：持续微动画优先通过 `FrameDamage` / `request_damage_rects()` 申报最小受损矩形（严禁粗暴包围盒合并 L 形区域；总面积 > 60% 或矩形数 > 3 自动退回 `Full`）。**任何新增的跨区浮层、弹窗、遮罩或进出场动画**，必须同步登记到 `has_blocking_overlay_for_partial_damage()`（若遮挡/改变设置页背景还须同步 `settings_overlay_bg_animating()`）；新增顶层区域或长列表须在 `view::draw` 中使用 `if partial && !frame.damaged(rect) { return/continue; }` 守门。
+- **命中表与交互状态解耦**：`app.is_partial_frame()` 为真时，严禁清空、覆写或重复追加任何命中表（`header_hits`、`agent_panel.hits`、`rail_hits`）、滚动条轨道或 `app.ime.cursor`；局部绘制期间若需临时收集容器，须复用 `ScratchState`（如 `header_hits_discard`）并保持零堆分配；凡涉及几何尺寸、增删项、滚动位置或显隐变化的交互帧一律走 `Full` 帧全量重建命中表。
+- **组件与缓冲复用**：文本测量/截断复用 `measure_cached` / `ellipsize_cached` / `ScratchState`；进度条统一复用 `draw_progress_bar` / `draw_settings_row_progress`；滚动条统一复用 `draw_thin_scrollbar` / `draw_scrollbar_thumb`。新增控件的冷状态须装箱并确保 `std::mem::size_of::<TincApp>() <= 4096 B`。
+- **`TINC_PERF` 量化核验**：带动画、高频刷新或大面积重绘的新控件上线前，须以 `TINC_PERF=1` 实测确认：静止时 0 FPS、微动画期间高 `partial` 占比、`slow = 0` / `skip = 0`、窗口最小化/遮挡时彻底停帧。
 
 ### 内存紧凑度与启动优化
 - 冷状态装箱保持 `std::mem::size_of::<TincApp>() <= 4096 B`（由单测 `tinc_app_size_stays_compact` 守卫）；IPC/MCP 序列化统一使用 `ipc::JsonWriter`。

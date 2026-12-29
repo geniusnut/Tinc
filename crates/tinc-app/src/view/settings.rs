@@ -103,7 +103,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         } else {
             p.group_bg
         };
-        frame.surface(right, right_bg);
+        if app.renderer_is_transparent() || right_bg != p.editor_bg {
+            frame.surface(right, right_bg);
+        }
         frame.surface(nav, nav_bg);
         frame.rect(
             Rect::new(nav.right() - 1.0, nav.y, 1.0, nav.h),

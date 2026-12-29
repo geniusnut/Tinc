@@ -64,8 +64,16 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tabs_state.header_state.tab_area = area;
 
-    let mut hits = std::mem::take(&mut app.tabs_state.header_state.header_hits);
-    hits.clear();
+    let partial = app.is_partial_frame();
+    let mut hits = if partial {
+        let mut hits = std::mem::take(&mut app.runtime_caches.render_cache.scratch.header_hits_discard);
+        hits.clear();
+        hits
+    } else {
+        let mut hits = std::mem::take(&mut app.tabs_state.header_state.header_hits);
+        hits.clear();
+        hits
+    };
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
 
     if let Some((pill, text)) = broadcast_pill {
@@ -178,7 +186,12 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
 
-    app.tabs_state.header_state.header_hits = hits;
+    if partial {
+        hits.clear();
+        app.runtime_caches.render_cache.scratch.header_hits_discard = hits;
+    } else {
+        app.tabs_state.header_state.header_hits = hits;
+    }
 }
 
 /// 顶栏图标按钮的布局与状态参数。

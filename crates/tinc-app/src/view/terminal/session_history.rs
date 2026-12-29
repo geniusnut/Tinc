@@ -65,16 +65,18 @@ pub(super) fn draw_session_history_rail(
         RAIL_HIT_W,
         (rail_h + 12.0).min(view.h),
     );
-    app.tabs_state
-        .agent_panel
-        .session_history
-        .rail_hits
-        .push(crate::app::session_history::RailHit {
-            pane_id,
-            hit_rect,
-            ticks_y: rail_y,
-            ticks_h: rail_h,
-        });
+    if !app.is_partial_frame() {
+        app.tabs_state
+            .agent_panel
+            .session_history
+            .rail_hits
+            .push(crate::app::session_history::RailHit {
+                pane_id,
+                hit_rect,
+                ticks_y: rail_y,
+                ticks_h: rail_h,
+            });
+    }
 
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;

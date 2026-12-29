@@ -1,13 +1,13 @@
 //! 窗口内弹出菜单绘制（直接沿用上游 `winc-app/src/view/popup_menu.rs` 的视觉尺寸、排版与多级子菜单定位规则）。
 
-use cpui_render::{Color, Font, Frame, Rect};
+use cpui_render::{Color, Frame, Rect};
 
 use crate::app::App;
 use crate::app::popup_menu::{CHECK_COLUMN, ICON_COLUMN, POPUP_PAD, PopupLevel, PopupRow};
 use crate::icons::{self, Direction};
 use crate::theme::{RADIUS_CARD, RADIUS_ROW};
 
-use super::{agent_icons, draw_card_surface, ellipsize, ui_text, ui_text_small};
+use super::{agent_icons, draw_card_surface, ellipsize_cached, measure_cached, ui_text, ui_text_small};
 
 /// 一行的高度（逻辑像素，对齐 Winc `ROW`）。
 const ROW: f32 = 24.0;
@@ -144,22 +144,22 @@ fn measure(app: &App, frame: &mut Frame<'_>, rows: &[PopupRow], check: f32) -> (
                 icon,
                 ..
             } => {
-                let title_w = frame.measure(Font::ui(size), title);
+                let title_w = measure_cached(app, frame, size, title);
                 let sub_w = subtitle
                     .as_deref()
-                    .map_or(0.0, |s| frame.measure(Font::ui(small), s));
+                    .map_or(0.0, |s| measure_cached(app, frame, small, s));
                 let key_w = if key.is_empty() {
                     0.0
                 } else {
-                    KEY_GAP + frame.measure(Font::ui(small), key)
+                    KEY_GAP + measure_cached(app, frame, small, key)
                 };
                 let icon_w = if icon.is_some() { ICON_COLUMN } else { 0.0 };
                 (check + icon_w, title_w.max(sub_w) + key_w)
             }
             PopupRow::Submenu { title, .. } => {
-                (check, frame.measure(Font::ui(size), title) + KEY_GAP)
+                (check, measure_cached(app, frame, size, title) + KEY_GAP)
             }
-            PopupRow::Query(query) => (check, frame.measure(Font::ui(size), query) + KEY_GAP),
+            PopupRow::Query(query) => (check, measure_cached(app, frame, size, query) + KEY_GAP),
         };
         w = w.max(row_lead + text + RIGHT_PAD);
     }
@@ -263,7 +263,7 @@ fn draw_level(app: &App, frame: &mut Frame<'_>, level: &PopupLevel, check: f32) 
         let mut room = (right - text_x).max(0.0);
 
         if !key.is_empty() {
-            let kw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), key);
+            let kw = measure_cached(app, frame, app.theme_state.fonts.ui_small, key);
             ui_text_small(frame, app, right - kw, title_row, key, dim, clip);
             room = (room - kw - KEY_GAP / 2.0).max(0.0);
         }
@@ -272,11 +272,11 @@ fn draw_level(app: &App, frame: &mut Frame<'_>, level: &PopupLevel, check: f32) 
             room = (room - KEY_GAP / 2.0).max(0.0);
         }
 
-        let label = ellipsize(frame, title, app.theme_state.fonts.ui, room);
+        let label = ellipsize_cached(app, frame, title, app.theme_state.fonts.ui, room);
         ui_text(frame, app, text_x, title_row, &label, ink, clip);
         if let Some(sub) = subtitle {
             let sub_row = Rect::new(rect.x, rect.y + ROW - 6.0, rect.w, ROW - 4.0);
-            let sub_label = ellipsize(frame, sub, app.theme_state.fonts.ui_small, room);
+            let sub_label = ellipsize_cached(app, frame, sub, app.theme_state.fonts.ui_small, room);
             ui_text_small(frame, app, text_x, sub_row, &sub_label, dim, clip);
         }
     }

@@ -35,7 +35,7 @@ extern "C-unwind" fn frame(this: *mut AnyObject, _cmd: Sel, _link: *mut AnyObjec
 
 /// `CAFrameRateRange`：最低、最高和期望的刷新率（Hz）。
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct FrameRateRange {
     /// 最低刷新率（Hz）。
     minimum: f32,
@@ -43,6 +43,29 @@ struct FrameRateRange {
     maximum: f32,
     /// 期望的刷新率（Hz）。
     preferred: f32,
+}
+
+/// 根据显示器刷新率（毫赫兹）计算 `CADisplayLink` 的期望帧率范围。
+///
+/// 保持 `minimum = 60` 与 `maximum >= 120` 以确保 `ProMotion` 屏不默认降档；
+/// 外接高刷屏（如 144Hz / 240Hz）则自动放开上限至显示器原生刷新率。
+fn preferred_frame_rate_range(mhz: Option<u32>) -> FrameRateRange {
+    let max = mhz
+        .filter(|&v| v >= 30_000)
+        .map_or(120.0, |v| (v as f32 / 1000.0).clamp(30.0, 240.0).max(120.0));
+    FrameRateRange {
+        minimum: 60.0,
+        maximum: max,
+        preferred: max,
+    }
+}
+
+/// 读取窗口所在显示器的刷新率并计算期望帧率范围。
+fn window_frame_rate_range(window: &Window) -> FrameRateRange {
+    let mhz = window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz());
+    preferred_frame_rate_range(mhz)
 }
 
 // SAFETY: 编码与 QuartzCore 中 `CAFrameRateRange` 的定义一致，即三个 `float`；本结构体为
@@ -90,13 +113,8 @@ impl DisplayLink {
             let key = Retained::as_ptr(&target) as usize;
             TICKS.lock().ok()?.push((key, Arc::new(tick)));
 
-            // ProMotion 屏幕默认不一定使用最高刷新率，因此声明期望的范围：60 到 120 Hz，期望
-            // 120 Hz。
-            let range = FrameRateRange {
-                minimum: 60.0,
-                maximum: 120.0,
-                preferred: 120.0,
-            };
+            // 按窗口所在显示器刷新率声明期望范围（最低 60Hz，上限至少 120Hz 并兼容 144/240Hz 外接屏）。
+            let range = window_frame_rate_range(window);
             let _: () = msg_send![&*link, setPreferredFrameRateRange: range];
             let _: () = msg_send![&*link, setPaused: Bool::YES];
 
@@ -108,6 +126,16 @@ impl DisplayLink {
                 target: key,
                 running: false,
             })
+        }
+    }
+
+    /// 窗口移动到另一块屏幕或显示器刷新率变更后，更新期望帧率范围。
+    pub fn update_refresh_rate(&mut self, window: &Window) {
+        let range = window_frame_rate_range(window);
+        // SAFETY: `self.link` 是有效的 `CADisplayLink`；`setPreferredFrameRateRange:` 是其公开方法，
+        // 调用方在主线程上调用。
+        unsafe {
+            let _: () = msg_send![&*self.link, setPreferredFrameRateRange: range];
         }
     }
 
@@ -174,4 +202,56 @@ unsafe extern "C" {
     /// 运行循环按指针识别该常量；若另外创建一个内容相同的字符串
     /// 作为模式，加入的显示链接永远不会被调用。
     static NSRunLoopCommonModes: &'static AnyObject;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FrameRateRange, preferred_frame_rate_range};
+
+    #[test]
+    fn preferred_frame_rate_range_follows_high_refresh_monitors() {
+        assert_eq!(
+            preferred_frame_rate_range(None),
+            FrameRateRange {
+                minimum: 60.0,
+                maximum: 120.0,
+                preferred: 120.0,
+            }
+        );
+        assert_eq!(
+            preferred_frame_rate_range(Some(60_000)),
+            FrameRateRange {
+                minimum: 60.0,
+                maximum: 120.0,
+                preferred: 120.0,
+            }
+        );
+        assert_eq!(
+            preferred_frame_rate_range(Some(120_000)),
+            FrameRateRange {
+                minimum: 60.0,
+                maximum: 120.0,
+                preferred: 120.0,
+            }
+        );
+        assert_eq!(
+            preferred_frame_rate_range(Some(144_000)),
+            FrameRateRange {
+                minimum: 60.0,
+                maximum: 144.0,
+                preferred: 144.0,
+            }
+        );
+        assert_eq!(
+            preferred_frame_rate_range(Some(240_000)),
+            FrameRateRange {
+                minimum: 60.0,
+                maximum: 240.0,
+                preferred: 240.0,
+            }
+        );
+        // 超出上限夹到 240Hz，低于 30Hz 回退 120Hz。
+        assert_eq!(preferred_frame_rate_range(Some(360_000)).maximum, 240.0);
+        assert_eq!(preferred_frame_rate_range(Some(15_000)).maximum, 120.0);
+    }
 }

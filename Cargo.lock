@@ -2391,6 +2391,7 @@ dependencies = [
 name = "tinc-stub-preview"
 version = "0.0.0"
 dependencies = [
+ "cpui-render",
  "libc",
  "miniz_oxide 0.9.1",
  "objc2-core-foundation",

@@ -528,7 +528,7 @@ impl TincShell {
                 self.prefs.quick_terminal_animate,
             );
             if let Some(slot) = self.slot_mut(qkey) {
-                slot.app.release_offscreen_caches();
+                slot.app.set_quick_hidden(true);
             }
             if !other_visible {
                 crate::view::agent_icons::clear_rgba_cache();
@@ -556,6 +556,9 @@ impl TincShell {
                 self.prefs.quick_terminal_height,
                 self.prefs.quick_terminal_animate,
             );
+            if let Some(slot) = self.slot_mut(qkey) {
+                slot.app.set_quick_hidden(false);
+            }
             self.focused_key = Some(qkey);
         }
     }

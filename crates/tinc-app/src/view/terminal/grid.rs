@@ -174,6 +174,7 @@ fn blend(fg: Color, bg: Color, t: f32) -> Color {
 }
 
 /// 一行里的一段：从第几格到第几格，文字和样式。
+#[derive(Clone, Copy)]
 pub(super) struct Segment<'a> {
     /// 起始格（从 0 起）。
     pub(super) start: usize,
@@ -185,8 +186,11 @@ pub(super) struct Segment<'a> {
     style: Style,
 }
 
-/// 按样式段把一行切开。
-pub(super) fn segments(line: &Line) -> Vec<Segment<'_>> {
+/// 一行最多可无堆分配地切出的样式段数（多数终端行远少于此数）。
+const MAX_STACK_SEGMENTS: usize = 8;
+
+/// 按顺序访问 `line` 的样式段；访问函数返回 `false` 时提前中止并返回 `false`。
+fn visit_segments<'a>(line: &'a Line, mut visit: impl FnMut(Segment<'a>) -> bool) -> bool {
     let default = [winc_pty::protocol::Run {
         start: 0,
         style: Style::default(),
@@ -196,8 +200,6 @@ pub(super) fn segments(line: &Line) -> Vec<Segment<'_>> {
     } else {
         &line.runs[..]
     };
-
-    let mut out = Vec::with_capacity(runs.len());
     let (mut col, mut byte) = (0, 0);
     let mut chars = cells(&line.text).peekable();
     for (i, run) in runs.iter().enumerate() {
@@ -212,13 +214,39 @@ pub(super) fn segments(line: &Line) -> Vec<Segment<'_>> {
             byte += c.len_utf8();
             chars.next();
         }
-        out.push(Segment {
+        if !visit(Segment {
             start,
             end: col,
             text: &line.text[from..byte],
             style: run.style,
-        });
+        }) {
+            return false;
+        }
     }
+    true
+}
+
+/// 把 `line` 的样式段写入 `out`，返回写入数量；超过 `out` 容量时返回 `None`。
+fn segments_into<'a>(line: &'a Line, out: &mut [Segment<'a>]) -> Option<usize> {
+    let mut count = 0;
+    visit_segments(line, |segment| {
+        if count >= out.len() {
+            return false;
+        }
+        out[count] = segment;
+        count += 1;
+        true
+    })
+    .then_some(count)
+}
+
+/// 按样式段把一行切开（仅供非热路径与测试使用）。
+pub(super) fn segments(line: &Line) -> Vec<Segment<'_>> {
+    let mut out = Vec::with_capacity(line.runs.len().max(1));
+    let _ = visit_segments(line, |segment| {
+        out.push(segment);
+        true
+    });
     out
 }
 
@@ -237,11 +265,64 @@ pub(super) fn draw_line(
     clip: Rect,
 ) {
     let (cell, size) = (app.metrics.terminal_cell, app.fonts.terminal);
-    let parts = segments(line);
-    let styles: Vec<Paint> = parts.iter().map(|p| colors.style(&p.style)).collect();
+    let default_style = Style::default();
+    let plain = line.runs.is_empty()
+        || (line.runs.len() == 1 && line.runs[0].start == 0 && line.runs[0].style == default_style);
+    let bytes = line.text.as_bytes();
+    let ascii = bytes.iter().all(|b| (0x20..=0x7e).contains(b));
+    let ligatures = app.config.editor_font_ligatures == Some(true);
     let x_of = |col: usize| row.x + col as f32 * cell;
+    if plain && ascii && !(ligatures && bytes.iter().any(|b| b.is_ascii_punctuation())) {
+        for &(start, end, color) in marks {
+            let end = end.min(start + 10_000).max(start);
+            if end > start {
+                let rect = Rect::new(x_of(start), row.y, (end - start) as f32 * cell, row.h);
+                frame.rect_clipped(rect, 0.0, color, clip);
+            }
+        }
+        if line.text.is_empty() {
+            return;
+        }
+        let paint = colors.style(&default_style);
+        frame.cell_ascii_run(Font::new(TERMINAL_FONT, size), (row.x, baseline), cell, &line.text, paint.fg, clip);
+        return;
+    }
+    let mut seg_stack = [Segment {
+        start: 0,
+        end: 0,
+        text: "",
+        style: Style::default(),
+    }; MAX_STACK_SEGMENTS];
+    let mut fallback_parts: Vec<Segment<'_>> = Vec::new();
+    let parts_len = match segments_into(line, &mut seg_stack) {
+        Some(n) => n,
+        None => {
+            fallback_parts = segments(line);
+            fallback_parts.len()
+        }
+    };
+    let parts: &[Segment<'_>] = if fallback_parts.is_empty() {
+        &seg_stack[..parts_len]
+    } else {
+        &fallback_parts
+    };
+    let mut paint_stack = [Paint {
+        fg: Color::hex(0),
+        shape: Color::hex(0),
+        bg: None,
+    }; MAX_STACK_SEGMENTS];
+    let fallback_styles: Vec<Paint>;
+    let styles: &[Paint] = if parts_len <= paint_stack.len() {
+        for (i, part) in parts.iter().enumerate() {
+            paint_stack[i] = colors.style(&part.style);
+        }
+        &paint_stack[..parts_len]
+    } else {
+        fallback_styles = parts.iter().map(|p| colors.style(&p.style)).collect();
+        &fallback_styles
+    };
 
-    for (part, paint) in parts.iter().zip(&styles) {
+    for (part, paint) in parts.iter().zip(styles) {
         if let Some(bg) = paint.bg
             && part.end > part.start
         {
@@ -262,9 +343,8 @@ pub(super) fn draw_line(
         frame.rect_clipped(rect, 0.0, color, clip);
     }
 
-    let ligatures = app.config.editor_font_ligatures == Some(true);
     let mut chars: Vec<char> = Vec::new();
-    for (part_idx, (part, &Paint { fg, shape, .. })) in parts.iter().zip(&styles).enumerate() {
+    for (part_idx, (part, &Paint { fg, shape, .. })) in parts.iter().zip(styles).enumerate() {
         let attrs = part.style.attrs;
         let mut font = Font::new(TERMINAL_FONT, size);
         if attrs.has(Attrs::BOLD) {
@@ -352,8 +432,8 @@ pub(super) fn draw_line(
                             col,
                             part_idx,
                             &part.text[offset..],
-                            &parts,
-                            &styles,
+                            parts,
+                            styles,
                             marks,
                             cell,
                             row.w,

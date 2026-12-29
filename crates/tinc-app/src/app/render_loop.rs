@@ -56,9 +56,12 @@ impl TincApp {
         let Some(window) = &self.window_host.window else {
             return;
         };
-        // 任何新的重绘请求都可能改变局部脏区之外的内容：清除局部脏区提示。
-        self.runtime_caches.timers.frame_damage = None;
         let was_dirty = self.window_host.flags.dirty;
+        // 任何非闪烁重绘请求，或在已有待绘请求（可能为局部脏区）时叠加闪烁，都升级为整帧重绘，避免丢帧。
+        if !blink_only || was_dirty {
+            self.runtime_caches.timers.frame_damage.mark_full();
+        }
+        self.runtime_caches.timers.retry_redraw_at = None;
         if !blink_only {
             self.blink.only_redraw = false;
             if matches!(cause, perf::RedrawCause::Pty) {
@@ -98,6 +101,13 @@ impl TincApp {
             .unwrap_or(60_000);
         self.runtime_caches.render_cache.window_cache.frame_interval =
             Duration::from_nanos(1_000_000_000_000 / u64::from(mhz));
+        #[cfg(target_os = "macos")]
+        if let (Some(link), Some(window)) = (
+            self.window_host.platform_state.display_link.as_mut(),
+            self.window_host.window.as_deref(),
+        ) {
+            link.update_refresh_rate(window);
+        }
     }
 
     /// 返回已缓存的显示器目标帧间隔。
@@ -149,10 +159,38 @@ impl TincApp {
 
     /// 同步缓存的窗口最小化状态（仅在窗口生命周期事件与绘制入口刷新，避免 `about_to_wait` 频繁查询 `AppKit`）。
     pub(crate) fn refresh_minimized(&mut self) {
-        self.runtime_caches.render_cache.window_cache.minimized = self
-            .window_host.window
+        let minimized = self
+            .window_host
+            .window
             .as_ref()
             .is_some_and(|w| w.is_minimized() == Some(true));
+        if self.runtime_caches.render_cache.window_cache.minimized == minimized {
+            return;
+        }
+        self.runtime_caches.render_cache.window_cache.minimized = minimized;
+        self.sync_renderer_visibility();
+    }
+
+    /// 把窗口的隐藏/前台状态同步到 `cpui-render` presenter（Apple 缓冲 purgeable、遮挡与恢复状态）。
+    pub(crate) fn sync_renderer_visibility(&mut self) {
+        let hidden = self.is_hidden();
+        let foreground = self.window_host.flags.focused && !hidden;
+        let cache = &mut self.runtime_caches.render_cache.window_cache;
+        let occluded_changed = cache.renderer_occluded != hidden;
+        let foreground_changed = cache.renderer_foreground != Some(foreground);
+        if !occluded_changed && !foreground_changed {
+            return;
+        }
+        if let Some(renderer) = self.window_host.renderer.as_mut() {
+            if occluded_changed {
+                renderer.set_occluded(hidden);
+                cache.renderer_occluded = hidden;
+            }
+            if foreground_changed {
+                renderer.set_foreground(foreground);
+                cache.renderer_foreground = Some(foreground);
+            }
+        }
     }
 
     /// 返回已缓存的窗口最小化状态。
@@ -160,9 +198,30 @@ impl TincApp {
         self.runtime_caches.render_cache.window_cache.minimized
     }
 
-    /// 窗口是否完全不可见（最小化或被其他窗口完全遮挡）。
+    /// 窗口是否完全不可见（最小化、被其他窗口完全遮挡或下拉终端已隐藏）。
     pub(crate) fn is_hidden(&self) -> bool {
-        self.is_minimized() || self.runtime_caches.render_cache.window_cache.occluded
+        self.is_minimized()
+            || self.runtime_caches.render_cache.window_cache.occluded
+            || self.window_host.flags.quick_hidden
+    }
+
+    /// 标记下拉终端隐藏/重新可见，并同步渲染器生命周期与离屏缓存。
+    pub(crate) fn set_quick_hidden(&mut self, hidden: bool) {
+        if self.window_host.flags.quick_hidden == hidden {
+            return;
+        }
+        self.window_host.flags.quick_hidden = hidden;
+        if hidden {
+            self.tabs_state.pane_ui.smooth_scrolls.clear();
+            self.set_display_link_running(false);
+            self.release_offscreen_caches();
+        }
+        self.sync_renderer_visibility();
+        if !hidden {
+            // 隐藏期间可能已有未派发到系统窗口的 dirty 帧，先清掉再强制请求一次真实重绘。
+            self.window_host.flags.dirty = false;
+            self.request_redraw();
+        }
     }
 
     /// 回收当前窗口的渲染离屏与排版临时缓存（窗口完全遮挡、最小化或下拉终端收起时调用）。
@@ -171,6 +230,9 @@ impl TincApp {
         self.runtime_caches.render_cache.text_cache.borrow_mut().release();
         if self.window_host.flags.is_settings_window || self.settings.open {
             crate::view::clear_about_logo_caches();
+        }
+        if let Some(renderer) = self.window_host.renderer.as_mut() {
+            renderer.make_idle_purgeable();
         }
     }
 
@@ -241,6 +303,12 @@ impl TincApp {
         let was_occluded = self.runtime_caches.render_cache.window_cache.occluded;
         self.runtime_caches.render_cache.window_cache.occluded = occluded;
         self.refresh_minimized();
+        self.sync_renderer_visibility();
+        let renderer_invalidated = self
+            .window_host
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.is_invalidated());
         if occluded {
             self.tabs_state.pane_ui.smooth_scrolls.clear();
             self.set_display_link_running(false);
@@ -248,7 +316,9 @@ impl TincApp {
         } else if should_redraw_on_unoccluded(
             was_occluded,
             self.is_minimized(),
-            self.window_host.flags.dirty || self.runtime_caches.timers.pty_pending_redraw,
+            self.window_host.flags.dirty
+                || self.runtime_caches.timers.pty_pending_redraw
+                || renderer_invalidated,
             self.has_any_active_animation()
                 || (self.animations_enabled() && self.has_animated_agent_status()),
         ) {
@@ -481,12 +551,44 @@ impl TincApp {
         }
     }
 
+    /// 当前是否正在绘制局部脏区帧（供视图层区域守门与命中表复用判定）。
+    pub(crate) fn is_partial_frame(&self) -> bool {
+        self.runtime_caches.render_cache.partial_frame
+    }
+
+    /// 清理已完成的浮层/提示退场状态，返回是否有状态被清理（供 `prepare_frame` 与 `next_wake` 共用）。
+    fn expire_finished_leaving(&mut self, now: Instant) -> bool {
+        let animations = self.animations_enabled();
+        let expire_leaving = |at: Instant| !animations || now.duration_since(at) >= agent_panel::POPUP_OUT;
+        let mut changed = false;
+        if self.tabs_state.agent_panel.popover_leaving.is_some_and(|(_, _, at)| expire_leaving(at)) {
+            self.tabs_state.agent_panel.popover_leaving = None;
+            changed = true;
+        }
+        if self.tabs_state.header_state.toast.leaving.as_ref().is_some_and(|(_, _, _, at)| expire_leaving(*at)) {
+            self.tabs_state.header_state.toast.leaving = None;
+            changed = true;
+        }
+        if self.tabs_state.header_state.toolbar_leaving.is_some_and(|(_, at)| expire_leaving(at)) {
+            self.tabs_state.header_state.toolbar_leaving = None;
+            changed = true;
+        }
+        changed
+    }
+
+    /// 帧前状态推进：统一收口平滑滚动、设置动画收尾与退场状态过期。
+    fn prepare_frame(&mut self, now: Instant) {
+        self.tick_smooth_scrolls(now);
+        let _ = self.settings.settle_animations();
+        let _ = self.expire_finished_leaving(now);
+    }
+
     /// 按刷新率合并高频 PTY 输出重绘；空闲首帧立即绘制以保持输入零延迟。
     pub(super) fn schedule_pty_redraw(&mut self) {
         let now = Instant::now();
         if self.window_host.flags.dirty {
-            // PTY 输出可能改变顶栏标题/侧栏状态，不能沿用局部脏区提示。
-            self.runtime_caches.timers.frame_damage = None;
+            // PTY 输出可能改变顶栏标题/侧栏状态，升级为整帧重绘。
+            self.runtime_caches.timers.frame_damage.mark_full();
             self.settings.invalidate_backdrop_pty(now);
             return;
         }
@@ -512,11 +614,31 @@ impl TincApp {
     }
 
 
+    /// 为不透明主窗口声明本帧由 renderer 背景填充 pass 一并绘制的窗格底色；透明模式或设置窗口清空。
+    fn prepare_pane_base_layer(&mut self, renderer: &mut Renderer) {
+        let mut base = std::mem::take(&mut self.runtime_caches.render_cache.scratch.base_surfaces);
+        base.clear();
+        if !renderer.is_transparent()
+            && !self.window_host.flags.is_settings_window
+            && self.tabs_state.tabs.get(self.tabs_state.active).is_some()
+        {
+            let pane_bg = self.pane_surface_bg(self.theme_state.terminal_palette.editor_bg);
+            if pane_bg.a >= 1.0 {
+                let (rects, _) = self.active_pane_layout();
+                base.extend(rects.into_iter().flatten().map(|rect| (rect, pane_bg)));
+            }
+        }
+        renderer.base_next_frame(&base);
+        self.runtime_caches.render_cache.scratch.base_surfaces = base;
+    }
+
     /// 绘制当前帧（委托 `crate::view::draw`）。
     pub fn redraw(&mut self) {
         self.refresh_minimized();
+        self.sync_renderer_visibility();
         // 任何提前返回（隐藏/DisplayLink 停摆/PTY 推迟）都应丢弃过期局部脏区，避免泄漏到下一真正绘制的帧。
-        let frame_damage = self.runtime_caches.timers.frame_damage.take();
+        let mut pending_damage = std::mem::take(&mut self.runtime_caches.timers.frame_damage);
+        self.runtime_caches.timers.retry_redraw_at = None;
         if self.is_hidden() {
             self.blink.only_redraw = false;
             self.set_display_link_running(false);
@@ -563,7 +685,7 @@ impl TincApp {
         let display_link_animation_tick = false;
         let pty_tick = std::mem::take(&mut self.runtime_caches.timers.pty_pending_redraw);
         let frame_start = Instant::now();
-        self.tick_smooth_scrolls(frame_start);
+        self.prepare_frame(frame_start);
         let t_redraw = self.runtime_caches.render_cache.perf.is_some().then_some(frame_start);
         if pty_tick
             && !self.window_host.flags.dirty
@@ -573,35 +695,55 @@ impl TincApp {
         }
         self.window_host.flags.dirty = false;
         self.runtime_caches.timers.pty_redraw_at = None;
-        self.runtime_caches.render_cache.window_cache.last_draw = Some(frame_start);
         let Some(mut renderer) = self.window_host.renderer.take() else {
             return;
         };
-        self.window_host.window_geometry.window_size = renderer.logical_size();
+        let win_size = renderer.logical_size();
+        self.window_host.window_geometry.window_size = win_size;
+        let window_rect = Rect::new(0.0, 0.0, win_size.0, win_size.1);
+        let renderer_invalidated = renderer.is_invalidated();
         let partial_blink = self.blink.only_redraw
             && !pty_tick
+            && !renderer_invalidated
             && !self.has_any_active_animation()
+            && !self.has_blocking_overlay_for_partial_damage()
             && !self.blink.rects.borrow().is_empty();
-        if partial_blink {
+        let resolved_damage = if renderer_invalidated {
+            pending_damage.mark_full();
+            self.blink.only_redraw = false;
+            self.blink.rects.borrow_mut().clear();
+            frame_damage::ResolvedDamage::Full
+        } else if partial_blink {
+            let mut d = frame_damage::FrameDamage::None;
             for &rect in self.blink.rects.borrow().iter() {
-                renderer.damage_next_frame(rect);
+                d.add_rect(rect);
             }
+            d.resolve(window_rect)
         } else {
             self.blink.only_redraw = false;
             self.blink.rects.borrow_mut().clear();
-            let frame_damage = frame_damage.filter(|_| !pty_tick);
-            let damage_rect = frame_damage.or_else(|| {
-                (display_link_animation_tick && self.can_damage_body_only_for_smooth_scroll())
-                    .then(|| self.body_rect())
-            });
-            let damage_rect = damage_rect.or_else(|| self.settings_card_only_damage_rect(renderer.scale()));
-            if let Some(rect) = damage_rect
-                && rect.w > 0.0
-                && rect.h > 0.0
-            {
-                renderer.damage_next_frame(rect);
+            if pty_tick {
+                pending_damage.mark_full();
+            } else if pending_damage.is_none() {
+                if display_link_animation_tick && self.can_damage_body_only_for_smooth_scroll() {
+                    pending_damage.add_rect(self.body_rect());
+                } else if let Some(card) = self.settings_card_only_damage_rect(renderer.scale()) {
+                    pending_damage.add_rect(card);
+                }
             }
-        }
+            pending_damage.resolve(window_rect)
+        };
+        let is_partial = match resolved_damage {
+            frame_damage::ResolvedDamage::Partial(rects) => {
+                for rect in rects.iter() {
+                    renderer.damage_next_frame(*rect);
+                }
+                true
+            }
+            frame_damage::ResolvedDamage::Full => false,
+        };
+        // 设置浮层复用背景快照时仅做光栅层卡片裁剪，仍允许视图层更新输入法光标、滚动条与设置页命中表。
+        let view_partial = is_partial && !self.settings.open && !self.window_host.flags.is_settings_window;
         #[cfg(all(unix, not(target_os = "macos")))]
         if let (Some(window), Some(shadow)) = (
             self.window_host.window.as_deref(),
@@ -610,13 +752,38 @@ impl TincApp {
             let visible = !window.is_maximized() && window.fullscreen().is_none();
             shadow.sync(window, self.theme_state.palette.dark, visible);
         }
+        self.prepare_pane_base_layer(&mut renderer);
+        self.runtime_caches.render_cache.partial_frame = view_partial;
         let t_draw = t_redraw.map(|_| Instant::now());
-        let _ = renderer.draw(|frame| {
+        let drawn = renderer.draw(|frame| {
             crate::view::draw(self, frame);
         });
-        self.blink.only_redraw = false;
         let draw_us = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
+        self.runtime_caches.render_cache.partial_frame = false;
+        let reclaimed = renderer.take_reclaimed();
+        if reclaimed > 0 {
+            renderer.invalidate();
+        }
         self.window_host.renderer = Some(renderer);
+        if reclaimed > 0 {
+            self.window_host.flags.dirty = true;
+            self.request_redraw();
+        }
+        if !drawn {
+            // 呈现缓冲正忙，保留 dirty 并升级为整帧在下一刷新周期重试，避免事件帧丢失。
+            self.blink.only_redraw = false;
+            self.window_host.flags.dirty = true;
+            if let Some(perf) = &mut self.runtime_caches.render_cache.perf {
+                perf.record_skipped();
+            }
+            if self.has_display_link() {
+                self.set_display_link_running(true);
+            }
+            self.runtime_caches.timers.retry_redraw_at = Some(frame_start + self.frame_interval());
+            return;
+        }
+        self.runtime_caches.render_cache.window_cache.last_draw = Some(frame_start);
+        self.blink.only_redraw = false;
         let ime_allowed = self.takes_ime();
         #[cfg(all(unix, not(target_os = "macos")))]
         if self.window_host.platform_state.xim_proxy.is_none() {
@@ -689,11 +856,12 @@ impl TincApp {
         }
         if let Some(start) = t_redraw {
             let redraw_us = start.elapsed().as_micros() as u64;
+            let frame_interval = self.frame_interval();
             let (panes, rows) = self.tabs_state.tabs.get(self.tabs_state.active).map_or((0, 0), |tab| {
                 (tab.pane_count(), tab.panes().map(|p| p.grid_rows()).sum())
             });
             if let Some(perf) = &mut self.runtime_caches.render_cache.perf {
-                perf.record_frame(draw_us, redraw_us, panes, rows);
+                perf.record_frame(draw_us, redraw_us, frame_interval, is_partial, panes, rows);
             }
         }
     }
@@ -703,6 +871,17 @@ impl TincApp {
         let now = Instant::now();
         let mut due: Option<Instant> = None;
         let mut redraw = false;
+
+        if let Some(renderer) = self.window_host.renderer.as_mut() {
+            let mut next = renderer.purgeable_at();
+            if next.is_some_and(|time| now >= time) {
+                renderer.make_idle_purgeable();
+                next = renderer.purgeable_at();
+            }
+            if let Some(time) = next {
+                due = Some(due.map_or(time, |d| d.min(time)));
+            }
+        }
 
         if !self.runtime_caches.request_state.ipc_waiters.is_empty() {
             // 原地移除超时项；没有超时时不分配也不重排整个队列。
@@ -802,6 +981,23 @@ impl TincApp {
             }
         }
 
+        if let Some(at) = self.runtime_caches.timers.retry_redraw_at {
+            if now >= at {
+                self.runtime_caches.timers.retry_redraw_at = None;
+                if self.window_host.flags.dirty {
+                    if !self.is_hidden()
+                        && let Some(window) = &self.window_host.window
+                    {
+                        window.request_redraw();
+                    }
+                } else {
+                    redraw = true;
+                }
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+
         if let Some(at) = self.runtime_caches.timers.frame_due {
             if now >= at {
                 self.runtime_caches.timers.frame_due = None;
@@ -895,6 +1091,7 @@ impl TincApp {
         let mut anim_running = false;
         let mut smooth_only_redraw = false;
         let mut spinner_header_only_redraw = false;
+        let mut agent_status_only_redraw = false;
 
         if let Some((_, at)) = self.tabs_state.agent_panel.motion {
             if !animations || now.duration_since(at) >= agent_panel::SIDEBAR_ANIM {
@@ -906,17 +1103,7 @@ impl TincApp {
             }
         }
 
-        let expire_leaving = |at: Instant| !animations || now.duration_since(at) >= agent_panel::POPUP_OUT;
-        if self.tabs_state.agent_panel.popover_leaving.is_some_and(|(_, _, at)| expire_leaving(at)) {
-            self.tabs_state.agent_panel.popover_leaving = None;
-            redraw = true;
-        }
-        if self.tabs_state.header_state.toast.leaving.as_ref().is_some_and(|(_, _, _, at)| expire_leaving(*at)) {
-            self.tabs_state.header_state.toast.leaving = None;
-            redraw = true;
-        }
-        if self.tabs_state.header_state.toolbar_leaving.is_some_and(|(_, at)| expire_leaving(at)) {
-            self.tabs_state.header_state.toolbar_leaving = None;
+        if self.expire_finished_leaving(now) {
             redraw = true;
         }
         if animations
@@ -1016,7 +1203,7 @@ impl TincApp {
             let delay = agent_panel::agent_status_anim_interval(self.window_host.flags.focused);
             let next = self.runtime_caches.render_cache.window_cache.last_draw.map_or(now, |last| last + delay);
             if now >= next {
-                redraw = true;
+                agent_status_only_redraw = true;
                 let after = now + delay;
                 due = Some(due.map_or(after, |d| d.min(after)));
             } else {
@@ -1170,24 +1357,31 @@ impl TincApp {
             self.request_redraw_with(perf::RedrawCause::Pty);
         } else if redraw {
             self.request_redraw_with(perf::RedrawCause::Timer);
-        } else if smooth_only_redraw && spinner_header_only_redraw {
-            // 平滑滚动与顶栏转菊花同时更新时合成整窗重绘，避免局部脏区互相遗漏。
-            self.request_redraw_with(perf::RedrawCause::Timer);
-        } else if smooth_only_redraw {
-            // 仅当没有会改动 body 之外像素的动画/浮层时，才能安全限定为 body 脏区；
-            // 光标闪烁可能位于顶栏输入框（如标签重命名），同样回退整窗。
-            if blink_redraw || !self.smooth_body_damage_safe_for_frame() {
-                self.request_redraw_with(perf::RedrawCause::Timer);
-            } else {
-                self.request_damage_redraw(self.body_rect());
-            }
-        } else if spinner_header_only_redraw {
+        } else if smooth_only_redraw || spinner_header_only_redraw || agent_status_only_redraw {
             let pty_pending = self.runtime_caches.timers.pty_pending_redraw;
-            if blink_redraw || pty_pending {
+            if blink_redraw || ((spinner_header_only_redraw || agent_status_only_redraw) && pty_pending) {
                 self.request_redraw_with(perf::RedrawCause::Timer);
             } else {
-                let width = self.window_host.window_geometry.window_size.0;
-                self.request_damage_redraw(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
+                let mut combined = frame_damage::FrameDamage::None;
+                if smooth_only_redraw {
+                    if self.smooth_body_damage_safe_for_frame() {
+                        combined.add_rect(self.body_rect());
+                    } else {
+                        combined.mark_full();
+                    }
+                }
+                if spinner_header_only_redraw {
+                    let width = self.window_host.window_geometry.window_size.0;
+                    combined.add_rect(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
+                }
+                if agent_status_only_redraw && !self.add_agent_status_damage(&mut combined) {
+                    combined.mark_full();
+                }
+                match combined {
+                    frame_damage::FrameDamage::Partial(rects) => self.request_damage_rects(rects.as_slice()),
+                    frame_damage::FrameDamage::Full => self.request_redraw_with(perf::RedrawCause::Timer),
+                    frame_damage::FrameDamage::None => {}
+                }
             }
         } else if blink_redraw {
             self.request_blink_redraw();
@@ -1195,17 +1389,69 @@ impl TincApp {
         due
     }
 
-    /// 请求一次定时重绘，并在本帧尚未 dirty 时附带局部脏区（任何后续重绘请求会清除脏区）。
-    fn request_damage_redraw(&mut self, rect: Rect) {
-        let was_dirty = self.window_host.flags.dirty;
-        self.request_redraw_with(perf::RedrawCause::Timer);
-        if !was_dirty
-            && self.window_host.flags.dirty
-            && rect.w > 0.0
-            && rect.h > 0.0
-        {
-            self.runtime_caches.timers.frame_damage = Some(rect);
+    /// 请求一次定时重绘并合并局部脏区（若本帧已标为 `Full` 则维持整帧，若已有 `Partial` 则继续安全合并）。
+    fn request_damage_rects(&mut self, rects: &[Rect]) {
+        if rects.is_empty() {
+            return;
         }
+        let was_dirty = self.window_host.flags.dirty;
+        if !was_dirty {
+            self.request_redraw_with(perf::RedrawCause::Timer);
+            if self.window_host.flags.dirty {
+                self.runtime_caches.timers.frame_damage = frame_damage::FrameDamage::None;
+                for &rect in rects {
+                    self.runtime_caches.timers.frame_damage.add_rect(rect);
+                }
+            }
+        } else if matches!(
+            self.runtime_caches.timers.frame_damage,
+            frame_damage::FrameDamage::Partial(_)
+        ) {
+            for &rect in rects {
+                self.runtime_caches.timers.frame_damage.add_rect(rect);
+            }
+        }
+    }
+
+    /// 是否存在会跨越局部脏区边界的浮层或全局过渡动画（供各局部脏区判定共用）。
+    fn has_blocking_overlay_for_partial_damage(&self) -> bool {
+        if self.settings.open
+            || self.window_host.flags.is_settings_window
+            || self.tabs_state.agent_panel.motion.is_some()
+            || self.tabs_state.agent_panel.popover_entered.is_some()
+            || self.tabs_state.agent_panel.popover_anchor.is_some()
+            || self.tabs_state.agent_panel.popover_leaving.is_some()
+            || self.tabs_state.agent_panel.session_history.entered_at.is_some()
+            || self.window_host.confirm.is_some()
+            || self.window_host.confirm_leaving.is_some()
+            || self.window_host.popup_menu.is_some()
+            || self.tabs_state.search_state.command_palette.is_some()
+            || self.tabs_state.search_state.command_palette_leaving.is_some()
+        {
+            return true;
+        }
+        let tooltip = &self.tabs_state.header_state.hover_state.tooltip;
+        tooltip.leaving.is_some()
+            || tooltip
+                .since
+                .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0)
+    }
+
+    /// 将 Agent 状态圆点呼吸动画的安全局部脏区（顶栏 + 可见的左侧 Agent 边栏）写入 `damage`；
+    /// 存在浮层/动画时返回 `false` 以回退整帧。
+    fn add_agent_status_damage(&self, damage: &mut frame_damage::FrameDamage) -> bool {
+        if !self.animations_enabled()
+            || self.is_hidden()
+            || self.has_blocking_overlay_for_partial_damage()
+        {
+            return false;
+        }
+        let width = self.window_host.window_geometry.window_size.0;
+        damage.add_rect(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
+        if let Some(sidebar) = self.agent_sidebar_card_rect() {
+            damage.add_rect(sidebar);
+        }
+        true
     }
 
     /// 设置浮层打开且底层背景快照命中时，本帧仅重绘设置卡片（含阴影外扩）的脏区。
@@ -1244,26 +1490,8 @@ impl TincApp {
     fn header_spinner_only(&self) -> bool {
         if !self.animations_enabled()
             || self.is_hidden()
-            || self.settings.open
-            || self.window_host.flags.is_settings_window
-        {
-            return false;
-        }
-        if (self.smooth_scroll_enabled() && !self.tabs_state.pane_ui.smooth_scrolls.is_empty())
-            || self.tabs_state.agent_panel.motion.is_some()
-            || self.window_host.confirm.is_some()
-            || self.window_host.confirm_leaving.is_some()
-            || self.window_host.popup_menu.is_some()
-            || self.tabs_state.search_state.command_palette.is_some()
-            || self.tabs_state.search_state.command_palette_leaving.is_some()
-        {
-            return false;
-        }
-        let tooltip = &self.tabs_state.header_state.hover_state.tooltip;
-        if tooltip.leaving.is_some()
-            || tooltip
-                .since
-                .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0)
+            || self.has_blocking_overlay_for_partial_damage()
+            || (self.smooth_scroll_enabled() && !self.tabs_state.pane_ui.smooth_scrolls.is_empty())
         {
             return false;
         }
@@ -1275,30 +1503,9 @@ impl TincApp {
     ///
     /// 满足时可用 `body_rect()` 作为局部脏区，避开整窗重绘；条件不确定时返回 `false` 以整窗重绘兜底。
     fn smooth_body_damage_safe_for_frame(&self) -> bool {
-        if !self.smooth_scroll_enabled()
-            || self.settings.open
-            || self.window_host.flags.is_settings_window
-        {
-            return false;
-        }
-        if self.has_visible_probe_spinner()
-            || self.tabs_state.agent_panel.motion.is_some()
-            || self.tabs_state.agent_panel.popover_entered.is_some()
-            || self.tabs_state.agent_panel.popover_leaving.is_some()
-            || self.tabs_state.agent_panel.session_history.entered_at.is_some()
-            || self.window_host.confirm.is_some()
-            || self.window_host.confirm_leaving.is_some()
-            || self.window_host.popup_menu.is_some()
-            || self.tabs_state.search_state.command_palette.is_some()
-            || self.tabs_state.search_state.command_palette_leaving.is_some()
-        {
-            return false;
-        }
-        let tooltip = &self.tabs_state.header_state.hover_state.tooltip;
-        !(tooltip.leaving.is_some()
-            || tooltip
-                .since
-                .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0))
+        self.smooth_scroll_enabled()
+            && !self.has_blocking_overlay_for_partial_damage()
+            && !self.has_visible_probe_spinner()
     }
 
     /// 当前帧是否只有平滑滚动输出变化，可用 `body_rect()` 作为局部脏区。
