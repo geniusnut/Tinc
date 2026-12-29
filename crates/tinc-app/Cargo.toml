@@ -35,13 +35,13 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 ropey = "1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-# 对齐 vendor/winc/crates/winc-app/Cargo.toml：经 XDG 桌面门户读取并实时监听 GNOME/GTK 顶栏按钮、系统字体与深浅色，以及目录选择与桌面通知。
+# 对齐上游 Winc：经 XDG 桌面门户读取并实时监听 GNOME/GTK 顶栏按钮、系统字体与深浅色，以及目录选择与桌面通知。
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 # Wayland 协议辅助（xdg-activation 切前台、xdg-foreign 导出父窗口句柄给门户对话框），均已由 winit 引入。
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
-# X11 拖放文件时查询指针位置与直接 XIM 输入法候选框定位（对齐 vendor/winc/.../x11.rs）。
+# X11 拖放文件时查询指针位置与直接 XIM 输入法候选框定位（对齐上游 Winc `x11.rs`）。
 x11-dl = "2.21"
 x11rb = { version = "0.13", default-features = false }
 zed-xim = { version = "0.4.0-zed", default-features = false, features = ["x11rb-client"] }

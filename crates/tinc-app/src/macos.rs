@@ -594,8 +594,7 @@ unsafe impl objc2::encode::RefEncode for NSRange {
         objc2::encode::Encoding::Pointer(&<Self as objc2::encode::Encode>::ENCODING);
 }
 
-/// 直接零拷贝挂载 `winc-app` 的 macOS 字符串与路径转换模块。
-#[path = "../../../vendor/winc/crates/winc-app/src/macos/files.rs"]
+/// macOS 字符串与路径转换模块（内化自 Winc `winc-app`）。
 #[allow(dead_code)]
 mod files;
 
@@ -683,8 +682,7 @@ unsafe fn ns_data_bytes(data: &AnyObject) -> Vec<u8> {
     }
 }
 
-/// 直接零拷贝挂载 `winc-app` 的 macOS 窗口红绿灯、标题栏交互与系统偏好模块。
-#[path = "../../../vendor/winc/crates/winc-app/src/macos/window.rs"]
+/// macOS 窗口红绿灯、标题栏交互与系统偏好模块（内化自 Winc `winc-app`）。
 #[allow(dead_code)]
 mod window;
 
@@ -701,7 +699,6 @@ mod accessibility;
 pub use accessibility::{SelectedText, expose_selection, publish_selection};
 
 #[cfg(test)]
-#[path = "../../../vendor/winc/crates/winc-app/src/macos/tests.rs"]
 mod tests;
 
 /// 截获内容视图的按键与输入法提交，补足 `winit` 对系统字符面板（Emoji）、系统听写与输入法直出文字的处理。

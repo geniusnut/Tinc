@@ -304,7 +304,7 @@ fn extract_portal_theme(value: &zbus::zvariant::Value<'_>) -> Option<winit::wind
     }
 }
 
-/// 后台经 XDG 桌面门户（`org.freedesktop.portal.Settings`，对齐 `vendor/winc/.../gnome/portal.rs`
+/// 后台经 XDG 桌面门户（`org.freedesktop.portal.Settings`，对齐上游 Winc `gnome/portal.rs`
 /// 与 `color_scheme.rs`）读取并持续监听 GNOME/GTK 的窗口按钮排布、系统界面/等宽字体与系统深浅色；
 /// 门户不可用时回退 `gtk-4.0`/`gtk-3.0` 的 `settings.ini`。
 #[cfg(all(unix, not(target_os = "macos")))]

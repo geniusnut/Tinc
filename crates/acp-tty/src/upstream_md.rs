@@ -1,7 +1,7 @@
-//! 零拷贝挂载上游 `vendor/winc/crates/winc-preview/src/markdown.rs` 与 `convert.rs`，
-//! 完整复用 Winc 的 `CommonMark` + GFM 解析器，不引入任何 GUI / `ImageIO` 依赖。
+//! 内化的 `CommonMark` + GFM Markdown 解析器（源自 Winc `winc-preview`，经 `upstream/winc.toml` 追踪上游），
+//! 不引入任何 GUI / `ImageIO` 依赖。
 
-#[path = "../../../vendor/winc/crates/winc-preview/src"]
+#[path = "upstream"]
 #[allow(unused_imports, dead_code, clippy::needless_range_loop)]
 mod upstream {
     pub(crate) mod convert;

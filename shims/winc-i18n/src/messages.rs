@@ -58,7 +58,6 @@ const MESSAGES: &[(&str, [&str; 2])] = &[
     ("config-label-vim-yank-highlight", ["复制后高亮的毫秒数", "milliseconds a yank stays highlighted"]),
     ("config-label-zoom", ["界面缩放", "zoom"]),
     ("config-language-invalid", ["{ $name } 的值只能是 auto、zh-CN、en-US 或其他语言标签，已忽略", "{ $name } must be auto, zh-CN, en-US, or another language tag; ignored"]),
-    ("config-language-suggest", ["无法识别语言「{ $language }」，是否应为「{ $suggestion }」？", "Unknown language “{ $language }”. Did you mean “{ $suggestion }”?"]),
     ("config-local-port", ["local 字段应为 1 至 65535 之间的整数", "The local field must be a whole number from 1 to 65535"]),
     ("config-log-placement-invalid", ["{ $name } 的值只能是 panel 或 editor，已忽略", "{ $name } must be panel or editor; ignored"]),
     ("config-lsp-command-item", ["{ $name } 中的每一项应为命令字符串或命令对象", "Each entry in { $name } must be a command string or object"]),

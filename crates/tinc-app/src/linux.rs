@@ -4,16 +4,14 @@
 /// 非 macOS 无边框窗口控制按钮、GTK `button-layout` 解析与边缘缩放。
 pub(crate) mod chrome;
 
-/// 直接零拷贝挂载 `winc-app` 的 Wayland 协议辅助（`xdg-activation-v1` 与 `xdg-foreign-unstable-v2`）。
+/// Wayland 协议辅助（`xdg-activation-v1` 与 `xdg-foreign-unstable-v2`，内化自 Winc `winc-app`）。
 #[cfg(all(unix, not(target_os = "macos")))]
 #[allow(dead_code, missing_docs)]
-#[path = "../../../vendor/winc/crates/winc-app/src/wayland.rs"]
 pub(crate) mod wayland;
 
-/// 直接零拷贝挂载 `winc-app` 的 XDG 桌面门户文件/目录选择器（`org.freedesktop.portal.FileChooser` 与 `ParentWindow`）。
+/// XDG 桌面门户文件/目录选择器（`org.freedesktop.portal.FileChooser` 与 `ParentWindow`，内化自 Winc `winc-app`）。
 #[cfg(all(unix, not(target_os = "macos")))]
 #[allow(dead_code, missing_docs)]
-#[path = "../../../vendor/winc/crates/winc-app/src/portal.rs"]
 pub(crate) mod portal;
 
 /// X11 窗口辅助（`XQueryPointer` 落点查询 + 零拷贝挂载 `winc-app` 的直接 XIM 输入法候选框定位）。

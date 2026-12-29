@@ -1,5 +1,5 @@
-//! X11 窗口辅助：零拷贝挂载 `vendor/winc` 的 `x11/xim.rs`（直接 XIM 输入法候选框定位），
-//! 并提供 `XQueryPointer` 落点查询与 XID 提取（与 `vendor/winc/.../x11.rs` 保持一致）。
+//! X11 窗口辅助：内化的 `x11/xim.rs`（直接 XIM 输入法候选框定位），
+//! 并提供 `XQueryPointer` 落点查询与 XID 提取（与上游 Winc `x11.rs` 保持一致）。
 
 #![allow(unsafe_code)]
 

@@ -1,12 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "shims/*", "xtask"]
-exclude = ["vendor/winc"]
 default-members = ["crates/tinc"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 publish = false
 license = "GPL-3.0-or-later"
 repository = "https://github.com/neithern/Tinc"
@@ -17,14 +16,12 @@ tinc-app = { path = "crates/tinc-app" }
 tinc-pty = { path = "crates/tinc-pty" }
 winc-version = { package = "tinc-version", path = "shims/winc-version" }
 
-# 直接路径依赖上游 Winc 子仓（零改动 vendor/winc）
-winc-core = { path = "vendor/winc/crates/winc-core" }
-winc-emoji = { path = "vendor/winc/crates/winc-emoji" }
-winc-pty = { path = "vendor/winc/crates/winc-pty" }
-# 仅 xtask 打包 SVG -> ICNS 图标时使用；tinc-app 已用 tinc-stub-preview (ImageIO) 覆盖。
-winc-preview = { path = "vendor/winc/crates/winc-preview" }
+# 内化的 Winc 基础 crate（已脱离 Winc 子模块，经 upstream/winc.toml 追踪上游）
+winc-core = { path = "crates/winc-core" }
+winc-emoji = { path = "crates/winc-emoji" }
+winc-pty = { path = "crates/winc-pty" }
 
-# 与 vendor/winc/Cargo.toml 对齐的共享第三方依赖
+# 与上游 Winc 对齐的共享第三方依赖
 cpui-render = "0.4.3"
 cpui-icons = "0.4.3"
 unicode-segmentation = "1"
@@ -35,6 +32,10 @@ resvg = { version = "0.51", default-features = false }
 png = "0.18"
 memchr = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
+ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
+unicode-width = "0.2"
+vte = { version = "0.15", default-features = false, features = ["std"] }
+windows-sys = "0.59"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
