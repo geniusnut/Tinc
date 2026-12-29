@@ -78,8 +78,20 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     });
     session_history::draw_session_history_tooltip(app, frame);
     palette::draw_command_palette(app, frame);
-    let upload_rect = draw_upload_toast(app, frame);
-    draw_error_toast(app, frame, upload_rect);
+    let skip_toasts = partial
+        && app
+            .runtime_caches
+            .render_cache
+            .toast_damage_rect
+            .is_some_and(|r| !frame.damaged(r));
+    if !skip_toasts {
+        let mut toast_damage = None;
+        let upload_rect = draw_upload_toast(app, frame, &mut toast_damage);
+        draw_error_toast(app, frame, upload_rect, &mut toast_damage);
+        if !partial || toast_damage.is_some() {
+            app.runtime_caches.render_cache.toast_damage_rect = toast_damage;
+        }
+    }
 }
 
 /// 在绘制终端窗格与查找条期间临时切换至独立的 `terminal_palette`（对齐 Winc `d0f3ecfd2`）。
@@ -424,9 +436,13 @@ struct PaneDrawResult {
     inline_anchor: Option<Rect>,
 }
 
-/// 窗格右上角浮动工具栏与行内快捷指令浮动工具栏共用的胶囊内边距与按钮间距。
-const FLOATING_TOOLBAR_PAD: f32 = 2.0;
-const FLOATING_TOOLBAR_GAP: f32 = 2.0;
+/// 返回 `line` 中第 `col` 格字符占据的终端列宽（供 `app::scroll_blit` 复用）。
+pub(crate) fn grid_width_at(line: &Line, col: usize) -> usize {
+    width_at(line, col)
+}
+
+/// 窗格右上角浮动工具栏与行内快捷指令浮动工具栏共用的胶囊内边距与按钮间距（同源常量见 `app::scroll_blit`）。
+use crate::app::scroll_blit::{FLOATING_TOOLBAR_GAP, FLOATING_TOOLBAR_PAD, pane_toolbar_base_rect};
 
 /// 绘制浮动胶囊工具栏底板（极轻微内浮阴影 + 与工具提示一致的 `draw_popup_border` 细边与不透明底色），
 /// 供窗格右上角与行内快捷指令浮动工具栏共用。
@@ -501,17 +517,11 @@ fn draw_pane_toolbar(
         items[0] = HeaderHit::LockPane(pane_id);
         item_len = 1;
     }
-    let count = item_len as f32;
-    let bar_w = count * btn
-        + (count - 1.0).max(0.0) * FLOATING_TOOLBAR_GAP
-        + 2.0 * FLOATING_TOOLBAR_PAD;
-    let bar_h = btn + 2.0 * FLOATING_TOOLBAR_PAD;
-    let bar_x = pane_rect.right() - 8.0 - bar_w;
-    let base_bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
+    let base_bar = pane_toolbar_base_rect(pane_rect, item_len, bar_y);
     if cursor_rect.is_some_and(|cursor| rects_overlap(base_bar, cursor)) {
         return None;
     }
-    let bar = Rect::new(bar_x, (bar_y + dy).round(), bar_w, bar_h);
+    let bar = Rect::new(base_bar.x, (bar_y + dy).round(), base_bar.w, base_bar.h);
     frame.with_opacity(opacity, |frame| {
         draw_floating_toolbar_surface(frame, p, bar, pane_rect);
 
@@ -575,7 +585,7 @@ fn draw_pane_toolbar(
 }
 
 /// 在视口顶部应用纯视图层平滑滚动偏移（行，不修改 `tab.scroll`）。
-fn apply_smooth_scroll_viewport(
+pub(crate) fn apply_smooth_scroll_viewport(
     first0: u64,
     cut0: f32,
     smooth_rows: f32,
@@ -636,7 +646,8 @@ fn draw_pane(
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
     let (first0, cut0) = tab.viewport();
     let smooth = app.pane_smooth_scroll_offset_for(tab);
-    let (first, origin) = apply_smooth_scroll_viewport(first0, cut0, smooth, view.y, lh);
+    let (first, raw_origin) = apply_smooth_scroll_viewport(first0, cut0, smooth, view.y, lh);
+    let origin = crate::app::scroll_blit::snap_to_pixel(raw_origin, frame.scale());
     enum PaneSelection {
         None,
         Rect(u64, u64, usize, usize),
@@ -665,131 +676,135 @@ fn draw_pane(
     }
 
     let partial = app.is_partial_frame();
-    for (r, view_row) in tab.rows_from(first, count).into_iter().enumerate() {
-        let y = origin + r as f32 * lh;
-        if y >= view.bottom() {
-            break;
-        }
-        let row_damaged = !partial || frame.damaged(Rect::new(card.x, y, card.w, lh));
-        let row = Rect::new(view.x, y, view.w, lh);
-        let (number, block_index) = match view_row {
-            ViewRow::Line(number) => {
-                if number == tab.history.1 + u64::from(tab.cursor.row) {
-                    cursor_y = Some(y);
+    let rows_band = Rect::new(card.x, view.y, (view.right() - card.x).max(0.0), view.h);
+    let skip_rows = partial && !frame.damaged(rows_band);
+    if !skip_rows {
+        for (r, view_row) in tab.rows_from(first, count).into_iter().enumerate() {
+            let y = origin + r as f32 * lh;
+            if y >= view.bottom() {
+                break;
+            }
+            let row_damaged = !partial || frame.damaged(Rect::new(card.x, y, card.w, lh));
+            let row = Rect::new(view.x, y, view.w, lh);
+            let (number, block_index) = match view_row {
+                ViewRow::Line(number) => {
+                    if number == tab.history.1 + u64::from(tab.cursor.row) {
+                        cursor_y = Some(y);
+                    }
+                    if !row_damaged {
+                        continue;
+                    }
+                    (number, tab.block_at(number))
                 }
-                if !row_damaged {
-                    continue;
-                }
-                (number, tab.block_at(number))
-            }
-            ViewRow::Fold(block, hidden) => {
-                if !row_damaged {
-                    continue;
-                }
-                draw_band(
-                    app,
-                    frame,
-                    tab,
-                    band_clip,
-                    BandRow {
-                        row: view_row,
-                        block_index: Some(block),
-                        at: row,
-                        hover_band,
-                        content_end,
-                    },
-                );
-                draw_fold(app, frame, row, (block, hidden), hover_band, view);
-                continue;
-            }
-        };
-        draw_band(
-            app,
-            frame,
-            tab,
-            band_clip,
-            BandRow {
-                row: view_row,
-                block_index,
-                at: row,
-                hover_band,
-                content_end,
-            },
-        );
-        let Some(line) = tab.line(number) else {
-            continue;
-        };
-
-        marks.clear();
-        if jumped.is_some_and(|b| b.command == number) {
-            marks.push((0, usize::from(tab.size.cols), p.current_line));
-        }
-        let selected_cols = match selection {
-            PaneSelection::None => None,
-            PaneSelection::Rect(l0, l1, c0, c1) => {
-                (number >= l0 && number <= l1).then_some((c0, c1))
-            }
-            PaneSelection::Range(from, to) => {
-                if number < from.line || number > to.line {
-                    None
-                } else {
-                    let start = if number == from.line { from.col } else { 0 };
-                    let end = if number == to.line { to.col } else { usize::MAX };
-                    (start < end).then_some((start, end))
-                }
-            }
-        };
-        if let Some((start, end)) = selected_cols {
-            marks.push((start, end.min(usize::from(tab.size.cols)), sel_color));
-        }
-        if let Some(find) = find {
-            let first_idx = find.matches.partition_point(|(_, end)| end.line < number);
-            let here = find.matches[first_idx..]
-                .iter()
-                .take_while(|(start, _)| start.line <= number);
-            for (idx, &(start, end)) in (first_idx..).zip(here) {
-                let color = if find.current == Some(idx) {
-                    p.search_current
-                } else {
-                    p.search_match
-                };
-                let from = if start.line == number { start.col } else { 0 };
-                let to = if end.line == number {
-                    end.col
-                } else {
-                    usize::from(tab.size.cols)
-                };
-                marks.push((from, to, color));
-            }
-        }
-
-        let baseline = baseline_in(row, ascent, descent);
-        draw_line(app, frame, &colors, line, row, baseline, marks, view);
-
-        // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
-        if let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
-            for &(line_no, start, end) in &link.spans {
-                if line_no == number && end > start {
-                    let under = Rect::new(
-                        view.x + start as f32 * cell,
-                        baseline + 2.0,
-                        (end - start) as f32 * cell,
-                        1.0,
+                ViewRow::Fold(block, hidden) => {
+                    if !row_damaged {
+                        continue;
+                    }
+                    draw_band(
+                        app,
+                        frame,
+                        tab,
+                        band_clip,
+                        BandRow {
+                            row: view_row,
+                            block_index: Some(block),
+                            at: row,
+                            hover_band,
+                            content_end,
+                        },
                     );
-                    frame.rect_clipped(under, 0.0, p.accent, view);
+                    draw_fold(app, frame, row, (block, hidden), hover_band, view);
+                    continue;
+                }
+            };
+            draw_band(
+                app,
+                frame,
+                tab,
+                band_clip,
+                BandRow {
+                    row: view_row,
+                    block_index,
+                    at: row,
+                    hover_band,
+                    content_end,
+                },
+            );
+            let Some(line) = tab.line(number) else {
+                continue;
+            };
+
+            marks.clear();
+            if jumped.is_some_and(|b| b.command == number) {
+                marks.push((0, usize::from(tab.size.cols), p.current_line));
+            }
+            let selected_cols = match selection {
+                PaneSelection::None => None,
+                PaneSelection::Rect(l0, l1, c0, c1) => {
+                    (number >= l0 && number <= l1).then_some((c0, c1))
+                }
+                PaneSelection::Range(from, to) => {
+                    if number < from.line || number > to.line {
+                        None
+                    } else {
+                        let start = if number == from.line { from.col } else { 0 };
+                        let end = if number == to.line { to.col } else { usize::MAX };
+                        (start < end).then_some((start, end))
+                    }
+                }
+            };
+            if let Some((start, end)) = selected_cols {
+                marks.push((start, end.min(usize::from(tab.size.cols)), sel_color));
+            }
+            if let Some(find) = find {
+                let first_idx = find.matches.partition_point(|(_, end)| end.line < number);
+                let here = find.matches[first_idx..]
+                    .iter()
+                    .take_while(|(start, _)| start.line <= number);
+                for (idx, &(start, end)) in (first_idx..).zip(here) {
+                    let color = if find.current == Some(idx) {
+                        p.search_current
+                    } else {
+                        p.search_match
+                    };
+                    let from = if start.line == number { start.col } else { 0 };
+                    let to = if end.line == number {
+                        end.col
+                    } else {
+                        usize::from(tab.size.cols)
+                    };
+                    marks.push((from, to, color));
                 }
             }
-        }
 
-        if let Some(block) = block_index.and_then(|i| tab.blocks.get(i))
-            && block.command == number
-        {
-            draw_outcome(app, frame, block, line, row, view);
-        }
-        if let Some(hint_state) = app.tabs_state.header_state.hover_state.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
-            for hint in &hint_state.hints {
-                if hint.line_no == number && hint.label.starts_with(&hint_state.input) {
-                    draw_link_hint_pill(app, frame, hint, view, y, cell, lh);
+            let baseline = baseline_in(row, ascent, descent, frame.scale());
+            draw_line(app, frame, &colors, line, row, baseline, marks, view);
+
+            // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
+            if let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
+                for &(line_no, start, end) in &link.spans {
+                    if line_no == number && end > start {
+                        let under = Rect::new(
+                            view.x + start as f32 * cell,
+                            baseline + 2.0,
+                            (end - start) as f32 * cell,
+                            1.0,
+                        );
+                        frame.rect_clipped(under, 0.0, p.accent, view);
+                    }
+                }
+            }
+
+            if let Some(block) = block_index.and_then(|i| tab.blocks.get(i))
+                && block.command == number
+            {
+                draw_outcome(app, frame, block, line, row, view);
+            }
+            if let Some(hint_state) = app.tabs_state.header_state.hover_state.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
+                for hint in &hint_state.hints {
+                    if hint.line_no == number && hint.label.starts_with(&hint_state.input) {
+                        draw_link_hint_pill(app, frame, hint, view, y, cell, lh);
+                    }
                 }
             }
         }
@@ -895,7 +910,7 @@ fn draw_pane(
     let start = preedit_x(x, preedit, cell, view.right());
     let mut anchor = start;
     let cursor_rect = if !preedit.is_empty() {
-        let baseline = baseline_in(at, ascent, descent);
+        let baseline = baseline_in(at, ascent, descent, frame.scale());
         anchor = draw_preedit(app, frame, (start, y), baseline, view).unwrap_or(start);
         let left = start.min(x);
         let right = (anchor + cell).max(at.right());
@@ -1352,6 +1367,7 @@ fn draw_sticky(
         row,
         app.theme_state.metrics.terminal.ascent,
         app.theme_state.metrics.terminal.descent,
+        frame.scale(),
     );
     match tab.sticky_line(index) {
         Some(line) => {

@@ -201,6 +201,14 @@ pub(crate) struct DaemonPool {
     pub(crate) pane_routes: HashMap<u16, Option<PathBuf>>,
 }
 
+/// 后台异步事件轮询的重绘影响分类（区分仅更新右上角 Toast 进度条与整窗状态变更）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PollOutcome {
+    None,
+    ToastProgress,
+    Full,
+}
+
 /// 终端辅助进程通信传输层：直连管道（`tinc-pty` 子进程）或常驻守护进程（`tinc-pty --daemon`）。
 pub(crate) enum PtyTransport {
     /// 直连子进程 stdio 管道（默认模式，零额外开销）。
@@ -468,8 +476,10 @@ impl TincApp {
         changed: &mut bool,
         invalidate_panel: &mut bool,
         frame_only_msg: &mut bool,
+        non_frame_change: &mut bool,
     ) {
-        if matches!(msg, FromHelper::Frame { .. }) {
+        let is_frame = matches!(msg, FromHelper::Frame { .. });
+        if is_frame {
             *frame_only_msg = true;
         } else {
             *invalidate_panel = true;
@@ -484,6 +494,9 @@ impl TincApp {
         }
         if self.handle_message(msg) {
             *changed = true;
+            if !is_frame {
+                *non_frame_change = true;
+            }
         }
     }
 
@@ -892,6 +905,7 @@ impl TincApp {
         let mut changed = false;
         let mut invalidate_panel = false;
         let mut frame_only_msg = false;
+        let mut non_frame_change = false;
         let started = Instant::now();
         let mut hit_budget = false;
         // 先检查预算再 `poll()`：`poll()` 会取走一条消息，超时后不能弹出却不处理。
@@ -910,6 +924,7 @@ impl TincApp {
                         &mut changed,
                         &mut invalidate_panel,
                         &mut frame_only_msg,
+                        &mut non_frame_change,
                     );
                     if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
                         hit_budget = true;
@@ -929,6 +944,7 @@ impl TincApp {
                     self.window_host.flags.ready = false;
                     self.handle_transport_closed(was_pipe, closed_sock.as_deref(), true);
                     changed = true;
+                    non_frame_change = true;
                     break;
                 }
             }
@@ -950,6 +966,7 @@ impl TincApp {
                             &mut changed,
                             &mut invalidate_panel,
                             &mut frame_only_msg,
+                            &mut non_frame_change,
                         );
                         if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
                             hit_budget = true;
@@ -962,6 +979,7 @@ impl TincApp {
                         if self.handle_transport_closed(true, None, false) {
                             changed = true;
                             invalidate_panel = true;
+                            non_frame_change = true;
                         }
                         break;
                     }
@@ -987,6 +1005,7 @@ impl TincApp {
                                 &mut changed,
                                 &mut invalidate_panel,
                                 &mut frame_only_msg,
+                                &mut non_frame_change,
                             );
                             if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
                                 hit_budget = true;
@@ -1006,6 +1025,7 @@ impl TincApp {
                 if self.handle_transport_closed(false, Some(&k), false) {
                     changed = true;
                     invalidate_panel = true;
+                    non_frame_change = true;
                 }
             }
         }
@@ -1017,6 +1037,7 @@ impl TincApp {
             self.invalidate_agent_panel_cache();
             self.runtime_caches.last_agent_panel_frame_inval = None;
             self.runtime_caches.agent_panel_inval_due = None;
+            non_frame_change = true;
         } else if frame_only_msg {
             let now = Instant::now();
             if self
@@ -1026,13 +1047,12 @@ impl TincApp {
                 self.invalidate_agent_panel_cache();
                 self.runtime_caches.last_agent_panel_frame_inval = Some(now);
                 self.runtime_caches.agent_panel_inval_due = None;
-                if !changed {
-                    let outcome = self.sync_agent_snapshots();
-                    if outcome.needs_redraw(
-                        self.tabs_state.agent_panel.open || self.tabs_state.agent_panel.popover_anchor.is_some(),
-                    ) {
-                        changed = true;
-                    }
+                let outcome = self.sync_agent_snapshots();
+                if outcome.needs_redraw(
+                    self.tabs_state.agent_panel.open || self.tabs_state.agent_panel.popover_anchor.is_some(),
+                ) {
+                    changed = true;
+                    non_frame_change = true;
                 }
             } else if self.runtime_caches.agent_panel_inval_due.is_none()
                 && let Some(last) = self.runtime_caches.last_agent_panel_frame_inval
@@ -1040,45 +1060,64 @@ impl TincApp {
                 self.runtime_caches.agent_panel_inval_due = Some(last + PANEL_FRAME_INVAL_INTERVAL);
             }
         }
-        if self.poll_paste_events() {
-            changed = true;
+        let mut other_polled = false;
+        let mut toast_progress_only = false;
+        match self.poll_paste_events() {
+            PollOutcome::Full => other_polled = true,
+            PollOutcome::ToastProgress => toast_progress_only = true,
+            PollOutcome::None => {}
         }
         if self.poll_remote_collab_events() {
-            changed = true;
+            other_polled = true;
         }
         if self.poll_palette_dir_scan() {
-            changed = true;
+            other_polled = true;
         }
         if self.settings.poll_probe() {
-            changed = true;
+            other_polled = true;
         }
         if self.settings.poll_action() {
-            changed = true;
+            other_polled = true;
         }
         let probe_gen = links::link_probe_gen();
         if probe_gen != self.runtime_caches.last_link_probe_gen {
             self.runtime_caches.last_link_probe_gen = probe_gen;
             if self.refresh_hover_link() {
-                changed = true;
+                other_polled = true;
             }
         }
         if self.poll_update_check() {
-            changed = true;
+            other_polled = true;
         }
-        if self.poll_update_download() {
-            changed = true;
+        match self.poll_update_download() {
+            PollOutcome::Full => other_polled = true,
+            PollOutcome::ToastProgress => toast_progress_only = true,
+            PollOutcome::None => {}
         }
         if self.poll_release_notes() {
-            changed = true;
+            other_polled = true;
         }
         if self.poll_discovered_agent_probe() {
-            changed = true;
+            other_polled = true;
         }
         if self.poll_agent_setup_probe() {
+            other_polled = true;
+        }
+        if other_polled {
             changed = true;
+            non_frame_change = true;
         }
         if changed {
-            self.schedule_pty_redraw();
+            if non_frame_change || toast_progress_only {
+                self.runtime_caches.render_cache.scroll_blit.invalidate_content();
+            }
+            self.schedule_pty_redraw(!non_frame_change && !toast_progress_only);
+        } else if toast_progress_only {
+            if let Some(rect) = self.toast_progress_damage_rect() {
+                self.request_damage_rects(&[rect]);
+            } else {
+                self.schedule_pty_redraw(false);
+            }
         }
     }
 
@@ -1112,19 +1151,78 @@ impl TincApp {
                 let check_remote_probe = self.pane_has_ssh_control(id);
                 let mut has_remote_signal = check_remote_probe
                     && frame.lines.iter().any(|(_, l)| !l.text.trim().is_empty());
+                let has_find_on_pane = self
+                    .tabs_state
+                    .search_state
+                    .find
+                    .as_ref()
+                    .is_some_and(|f| f.tab == id);
+                let has_inline_on_pane = self.pane_has_inline_agent(id);
                 let mut clear_smooth = false;
                 let mut smooth_grown: f32 = 0.0;
+                let mut clean_pty_ranges: Option<super::scroll_blit::LineRanges> = None;
+                let mut invalidate_scroll_blit = false;
                 if let Some(tab) = self.pane_by_id_mut(id) {
+                    if active {
+                        let clean_frame = !frame.full
+                            && tab.ended.is_none()
+                            && tab.early_blocks.is_none()
+                            && tab.images.is_empty()
+                            && tab.selection.is_none()
+                            && frame.cleared == tab.cleared
+                            && frame.modes.has(Modes::ALT_SCREEN) == tab.modes.has(Modes::ALT_SCREEN)
+                            && frame.modes.has(Modes::REVERSE) == tab.modes.has(Modes::REVERSE)
+                            && tab.rows.len() == usize::from(frame.rows)
+                            && tab.grid_rows() == tab.rows.len()
+                            && !has_inline_on_pane
+                            && !has_find_on_pane;
+                        if clean_frame {
+                            // 栈上直接收集绝对行号脏区间（零堆分配），超限时升级整帧。
+                            let mut ranges = super::scroll_blit::LineRanges::default();
+                            let mut fits = true;
+                            for &(r, _) in &frame.lines {
+                                let abs = frame.history.1 + u64::from(r);
+                                if !ranges.add(abs, abs + 1) {
+                                    fits = false;
+                                    break;
+                                }
+                            }
+                            if fits && frame.scroll > 0 {
+                                let bottom_start = frame.rows.saturating_sub(frame.scroll);
+                                let start_abs = frame.history.1 + u64::from(bottom_start);
+                                let end_abs = frame.history.1 + u64::from(frame.rows);
+                                fits = ranges.add(start_abs, end_abs);
+                            }
+                            if fits {
+                                clean_pty_ranges = Some(ranges);
+                            } else {
+                                invalidate_scroll_blit = true;
+                            }
+                        } else {
+                            invalidate_scroll_blit = true;
+                        }
+                    }
                     let (clear, grown) = apply_frame_with_smooth_scroll(tab, frame, smooth_enabled);
                     clear_smooth = clear;
                     smooth_grown = grown;
                     if let Some(blocks) = tab.early_blocks.take() {
                         tab.set_blocks(blocks);
+                        if active {
+                            invalidate_scroll_blit = true;
+                        }
                     }
                     tab.credit_due = true;
                     if check_remote_probe {
                         has_remote_signal |= !tab.cwd.is_empty() || !tab.title.is_empty();
                     }
+                }
+                if invalidate_scroll_blit {
+                    self.runtime_caches.render_cache.scroll_blit.invalidate_content();
+                } else if let Some(ranges) = clean_pty_ranges {
+                    self.runtime_caches
+                        .render_cache
+                        .scroll_blit
+                        .record_pty_ranges(id, ranges);
                 }
                 if clear_smooth {
                     self.tabs_state.pane_ui.smooth_scrolls.remove(&id);
@@ -1140,7 +1238,9 @@ impl TincApp {
                 if has_remote_signal {
                     self.maybe_probe_remote_capabilities(id);
                 }
-                self.auto_fold_dsh_tool_blocks(id);
+                if self.auto_fold_dsh_tool_blocks(id) && active {
+                    self.runtime_caches.render_cache.scroll_blit.invalidate_content();
+                }
                 if let Some(find) = &mut self.tabs_state.search_state.find
                     && find.tab == id
                     && find.matcher.is_some()

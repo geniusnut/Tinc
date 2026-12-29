@@ -482,7 +482,7 @@ impl TincApp {
                     };
                     tab.set_scroll_position(target);
                     self.fetch_missing_history();
-                    self.request_redraw();
+                    self.request_scroll_redraw(perf::RedrawCause::Input);
                     return;
                 }
             }

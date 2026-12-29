@@ -50,6 +50,7 @@ pub(crate) mod find;
 pub(crate) mod frame_damage;
 pub(crate) mod geometry;
 mod render_loop;
+pub(crate) mod scroll_blit;
 mod init;
 pub(crate) mod ui_state;
 pub(crate) mod tabs;

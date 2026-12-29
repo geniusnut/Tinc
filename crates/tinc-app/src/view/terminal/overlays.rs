@@ -264,8 +264,26 @@ pub(super) fn toast_base_top(app: &App, body: Rect) -> f32 {
     }
 }
 
+/// 记录 Toast 卡片含外阴影的受损矩形到 `damage_out` 并返回该矩形（供上传与消息 Toast 共用）。
+fn note_toast_damage(frame: &Frame<'_>, surface: Rect, damage_out: &mut Option<Rect>) -> Rect {
+    let damage_box = surface
+        .inset(-CARD_SHADOW, -CARD_SHADOW)
+        .intersect(frame.bounds());
+    if damage_box.w > 0.0 && damage_box.h > 0.0 {
+        *damage_out = Some(match *damage_out {
+            Some(prev) => crate::app::frame_damage::union_rect(prev, damage_box),
+            None => damage_box,
+        });
+    }
+    damage_box
+}
+
 /// 正在进行 SSH 远端文件上传时，在右上角复用 Toast 卡片显示实时进度条、速率与取消按钮。
-pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
+pub(super) fn draw_upload_toast(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    damage_out: &mut Option<Rect>,
+) -> Option<Rect> {
     if app.tabs_state.tabs.is_empty() {
         return None;
     }
@@ -323,6 +341,10 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
         .round();
     let rect = Rect::new(x, (top + dy).round(), width, height);
     let surface = popup_scale_rect(rect, PopupAnchor::TopRight, scale);
+    let damage_box = note_toast_damage(frame, surface, damage_out);
+    if app.is_partial_frame() && !frame.damaged(damage_box) {
+        return Some(Rect::new(x, top.round(), width, height));
+    }
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let title_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
     let detail_row = Rect::new(rect.x, title_row.bottom(), rect.w, detail_h);
@@ -369,7 +391,12 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
 
 /// 有活跃终端标签时，在右上角绘制对齐 Winc 标准样式的 Toast 提示卡（左侧状态图标、白/深底浮卡、
 /// 正文+淡色说明双行布局、右侧关闭按钮，6 秒后自动消失）。
-pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
+pub(super) fn draw_error_toast(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    above: Option<Rect>,
+    damage_out: &mut Option<Rect>,
+) {
     if app.tabs_state.tabs.is_empty() {
         return;
     }
@@ -451,6 +478,10 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
             popup_enter_scale(at.elapsed(), app.animations_enabled())
         });
     let surface = popup_scale_rect(rect, PopupAnchor::TopRight, scale);
+    let damage_box = note_toast_damage(frame, surface, damage_out);
+    if app.is_partial_frame() && !frame.damaged(damage_box) {
+        return;
+    }
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let message_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
 

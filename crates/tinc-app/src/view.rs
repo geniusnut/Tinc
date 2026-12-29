@@ -379,9 +379,13 @@ fn draw_window_chrome_bg(app: &App, frame: &mut Frame<'_>, full: Rect) {
     }
 }
 
-/// 返回文本在 `rect` 内垂直居中时的基线 y 坐标（逻辑像素，取整）。
-pub(in crate::view) fn baseline_in(rect: Rect, ascent: f32, descent: f32) -> f32 {
-    (rect.y + (rect.h - (ascent + descent)) / 2.0 + ascent).round()
+/// 返回文本在 `rect` 内垂直居中时的基线 y 坐标（逻辑像素，按当前 `scale` 对齐到物理像素，
+/// 确保 `scroll_next_frame` 搬移后的旧行与新绘行的亚像素基线完全一致）。
+pub(in crate::view) fn baseline_in(rect: Rect, ascent: f32, descent: f32, scale: f32) -> f32 {
+    crate::app::scroll_blit::snap_to_pixel(
+        rect.y + (rect.h - (ascent + descent)) / 2.0 + ascent,
+        scale,
+    )
 }
 
 /// 返回字号为 `size` 的界面文本的视觉中心在基线上方的高度（逻辑像素）。
@@ -745,6 +749,11 @@ pub(in crate::view) fn draw_scrollbar_thumb(
             thumb,
             max_scroll,
         });
+    } else {
+        app.runtime_caches
+            .render_cache
+            .scrollbars
+            .update_thumb(target, thumb, max_scroll);
     }
     let (opacity, heat) = app.scrollbar_look(target, scroll);
     if opacity <= 0.005 {

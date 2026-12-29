@@ -608,7 +608,7 @@ impl TincApp {
                 let step = f64::from(tab.grid_rows().saturating_sub(1).max(1) as u32);
                 tab.set_scroll_position(pos + dir * step);
                 self.fetch_missing_history();
-                self.request_redraw();
+                self.request_scroll_redraw(perf::RedrawCause::Input);
             }
             ShortcutAction::ScrollHalfPageUp | ShortcutAction::ScrollHalfPageDown => {
                 let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) else {
@@ -626,7 +626,7 @@ impl TincApp {
                 let step = f64::from((tab.grid_rows() / 2).max(1) as u32);
                 tab.set_scroll_position(pos + dir * step);
                 self.fetch_missing_history();
-                self.request_redraw();
+                self.request_scroll_redraw(perf::RedrawCause::Input);
             }
             ShortcutAction::ScrollToTop | ShortcutAction::ScrollToBottom => {
                 let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) else {
@@ -643,7 +643,7 @@ impl TincApp {
                 };
                 tab.set_scroll_position(target);
                 self.fetch_missing_history();
-                self.request_redraw();
+                self.request_scroll_redraw(perf::RedrawCause::Input);
             }
             ShortcutAction::ZoomIn => self.step_zoom(Some(true)),
             ShortcutAction::ZoomOut => self.step_zoom(Some(false)),

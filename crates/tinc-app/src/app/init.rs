@@ -306,6 +306,8 @@ impl TincApp {
                     }),
                     scrollbars: geometry::ScrollbarUiState::default(),
                     partial_frame: false,
+                    toast_damage_rect: None,
+                    scroll_blit: scroll_blit::ScrollBlitState::default(),
                     perf: perf::PerfStats::from_env(window_key).map(Box::new),
                 }),
                 remote_collab: Box::default(),

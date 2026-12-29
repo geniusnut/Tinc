@@ -155,6 +155,53 @@ impl ScrollbarUiState {
         self.tracks.borrow_mut().push(slot);
     }
 
+    /// 局部重绘帧中原地更新指定滚动条滑块几何与最大滚动量（不清空也不追加，零堆分配）。
+    pub(crate) fn update_thumb(&self, target: ScrollbarTarget, thumb: Rect, max_scroll: f32) {
+        if let Some(slot) = self
+            .tracks
+            .borrow_mut()
+            .iter_mut()
+            .rev()
+            .find(|slot| slot.target == target)
+        {
+            slot.thumb = thumb;
+            slot.max_scroll = max_scroll;
+        }
+    }
+
+    /// 只读查询指定滚动条当前视觉 `(opacity, heat, animating)`，不修改内部保持计时。
+    pub(crate) fn peek_state(&self, target: ScrollbarTarget, animations: bool) -> (f32, f32, bool) {
+        let reveals = self.reveals.borrow();
+        let Some((_, st)) = reveals.iter().find(|(t, _)| *t == target) else {
+            return (0.0, 0.0, false);
+        };
+        let animating = animations && (st.opacity.running() || st.heat.running());
+        (
+            st.opacity.value(animations),
+            st.heat.value(animations),
+            animating,
+        )
+    }
+
+    /// 收集当前所有处于淡入/淡出或悬停加宽过渡中的滚动条最小局部脏区矩形；
+    /// 任一动画目标缺少已登记轨道或超过 3 槽位时返回 `None`（由调用方回退整帧）。
+    pub(crate) fn active_animation_damage_rects(&self) -> Option<super::frame_damage::DamageRects> {
+        let reveals = self.reveals.borrow();
+        let tracks = self.tracks.borrow();
+        let mut out = super::frame_damage::FrameDamage::None;
+        for (target, r) in reveals.iter() {
+            if !(r.opacity.running() || r.heat.running()) {
+                continue;
+            }
+            let slot = tracks.iter().rev().find(|s| s.target == *target)?;
+            out.add_rect(scrollbar_thumb_damage_rect(slot.track, slot.thumb));
+        }
+        match out {
+            super::frame_damage::FrameDamage::Partial(rects) => Some(rects),
+            _ => None,
+        }
+    }
+
     /// 命中测试满足 `filter` 的滚动条热区（逆序匹配，顶层浮层优先）。
     pub(crate) fn hit_at(
         &self,
@@ -254,8 +301,8 @@ impl ScrollbarUiState {
     }
 
     /// 清理所有已到期的非悬停保持计时（避免切走标签或关闭浮层后 `next_hold_wake` 持续小于 `now` 造成空转），
-    /// 有任意滚动条到期需要启动淡出时返回 `true`。
-    pub(crate) fn expire_holds(&self, now: Instant) -> bool {
+    /// 并立即启动对应目标的淡出过渡；有任意滚动条到期需要淡出时返回 `true`。
+    pub(crate) fn expire_holds(&self, now: Instant, animations: bool) -> bool {
         let mut expired = false;
         for (_, r) in self.reveals.borrow_mut().iter_mut() {
             if !r.held
@@ -263,6 +310,7 @@ impl ScrollbarUiState {
                 && now >= s + SCROLLBAR_HOLD
             {
                 r.since = None;
+                r.opacity.retarget(0.0, SCROLLBAR_HIDE, animations, now);
                 expired = true;
             }
         }
@@ -285,6 +333,17 @@ impl ScrollbarUiState {
             .iter()
             .any(|(_, r)| r.opacity.running() || r.heat.running())
     }
+}
+
+/// 计算单个滚动条滑块在最大悬停/拖动加宽态下含抗锯齿外扩的局部重绘矩形（供动画局部脏区与 `scroll_blit` 共用）。
+pub(crate) fn scrollbar_thumb_damage_rect(track: Rect, thumb: Rect) -> Rect {
+    let grow = winc_theme::SCROLLBAR_THUMB_ACTIVE - winc_theme::SCROLLBAR_THUMB;
+    Rect::new(
+        track.x - grow - 2.0,
+        (thumb.y - 2.0).max(track.y - 2.0),
+        track.w + grow + 4.0,
+        (thumb.h + 4.0).min(track.h + 4.0),
+    )
 }
 
 /// 根据轨道矩形、当前滚动比例 `frac`（`0.0..=1.0`）与可视占比 `visible_ratio` 计算滚动条滑块矩形。
@@ -948,7 +1007,24 @@ mod scrollbar_tests {
         // 结束后到期清理，防止未绘制目标的过期计时导致事件循环空转。
         assert_eq!(state.look(ScrollbarTarget::Settings, 24.0, None, false), (1.0, 0.0));
         let wake = state.next_hold_wake().expect("hold wake should be scheduled");
-        assert!(state.expire_holds(wake));
+        assert!(state.expire_holds(wake, false));
         assert!(state.next_hold_wake().is_none());
+
+        // 局部帧原地更新滑块位置且不清空已有轨道登记。
+        let moved_thumb = Rect::new(93.0, 50.0, 6.0, 24.0);
+        state.update_thumb(ScrollbarTarget::Settings, moved_thumb, 300.0);
+        let updated = state.find(ScrollbarTarget::Settings).expect("track kept");
+        assert_eq!(updated.thumb, moved_thumb);
+        assert_eq!(updated.max_scroll, 300.0);
+
+        // 启用动效悬停变粗时应能导出精确的局部脏区矩形。
+        state.set_hot(ScrollbarTarget::Settings, true, true);
+        let dmg = state
+            .active_animation_damage_rects()
+            .expect("animating scrollbar damage rect");
+        assert_eq!(dmg.len(), 1);
+        let r = dmg.as_slice()[0];
+        assert!(r.x <= moved_thumb.x && r.right() >= moved_thumb.right());
+        assert!(r.y <= moved_thumb.y && r.bottom() >= moved_thumb.bottom());
     }
 }

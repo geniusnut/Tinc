@@ -118,7 +118,11 @@ impl TincApp {
             }),
         };
         if changed {
-            self.request_redraw();
+            if matches!(target, geometry::ScrollbarTarget::Terminal(_)) {
+                self.request_scroll_redraw(perf::RedrawCause::Other);
+            } else {
+                self.request_redraw();
+            }
         }
     }
 }

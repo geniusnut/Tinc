@@ -680,9 +680,10 @@ pub(super) fn draw_cursor(
         (colors.p.terminal_cursor, colors.p.terminal_cursor_text)
     };
     let (ascent, descent) = (app.metrics.terminal.ascent, app.metrics.terminal.descent);
-    let baseline = baseline_in(at, ascent, descent);
-    let top = (baseline - ascent).round().clamp(at.y, at.bottom());
-    let bottom = (baseline + descent).round().clamp(top, at.bottom());
+    let scale = frame.scale();
+    let baseline = baseline_in(at, ascent, descent, scale);
+    let top = crate::app::scroll_blit::snap_to_pixel(baseline - ascent, scale).clamp(at.y, at.bottom());
+    let bottom = crate::app::scroll_blit::snap_to_pixel(baseline + descent, scale).clamp(top, at.bottom());
     let body = Rect::new(at.x, top, at.w, bottom - top);
     if body.h == 0.0 {
         return;
@@ -786,6 +787,7 @@ fn draw_cluster(
         at,
         app.metrics.terminal.ascent,
         app.metrics.terminal.descent,
+        frame.scale(),
     );
     if let Some(unit) = sequence_prefix(&cluster.text)
         && frame.cell_sequence(size, (at.x, baseline), cell, cells, unit, color, clip)

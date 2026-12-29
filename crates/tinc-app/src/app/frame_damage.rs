@@ -47,12 +47,19 @@ impl DamageRects {
         self.rects[..self.len].iter()
     }
 
-    fn push(&mut self, rect: Rect) {
-        debug_assert!(self.len < MAX_PARTIAL_RECTS);
+    pub(crate) fn push_if_room(&mut self, rect: Rect) -> bool {
         if self.len < MAX_PARTIAL_RECTS {
             self.rects[self.len] = rect;
             self.len += 1;
+            true
+        } else {
+            false
         }
+    }
+
+    fn push(&mut self, rect: Rect) {
+        debug_assert!(self.len < MAX_PARTIAL_RECTS);
+        let _ = self.push_if_room(rect);
     }
 
     fn remove(&mut self, i: usize) {
@@ -177,7 +184,15 @@ fn contains_rect(outer: Rect, inner: Rect) -> bool {
         && inner.bottom() <= outer.bottom() + BAND_EPS
 }
 
-fn union_rect(a: Rect, b: Rect) -> Rect {
+/// 两个矩形的外包并集（任意一方为空时返回另一方）。
+#[inline]
+pub(crate) fn union_rect(a: Rect, b: Rect) -> Rect {
+    if a.w <= 0.0 || a.h <= 0.0 {
+        return b;
+    }
+    if b.w <= 0.0 || b.h <= 0.0 {
+        return a;
+    }
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);
     let r = a.right().max(b.right());

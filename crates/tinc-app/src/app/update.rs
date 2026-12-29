@@ -771,13 +771,12 @@ impl TincApp {
     }
 
     /// 轮询后台下载进度与安装结果，同步状态并按需弹出重启或打开镜像提示。
-    pub(super) fn poll_update_download(&mut self) -> bool {
-        let mut changed = false;
+    pub(super) fn poll_update_download(&mut self) -> super::helper::PollOutcome {
+        let mut outcome = super::helper::PollOutcome::None;
         let mut final_msg: Option<(bool, UpdateDownloadResult)> = None;
         while let Some(rx) = self.runtime_caches.update_channels.download_rx.as_ref() {
             match rx.try_recv() {
                 Ok(msg) => {
-                    changed = true;
                     match msg.event {
                         UpdateDownloadEvent::Progress {
                             version,
@@ -793,17 +792,25 @@ impl TincApp {
                                 total,
                                 installing,
                             });
-                            if !msg.suppress_toast
+                            let toast_updated = !msg.suppress_toast
                                 && self.tabs_state.header_state.toast.error.is_some()
-                                && self.tabs_state.header_state.toast.tag == NoticeTag::UpdateDownload
-                            {
+                                && self.tabs_state.header_state.toast.tag == NoticeTag::UpdateDownload;
+                            if toast_updated {
                                 self.tabs_state.header_state.toast.error = Some(status_text);
                                 self.tabs_state.header_state.toast.until =
                                     Some(std::time::Instant::now() + Duration::from_secs(180));
                             }
+                            let settings_visible =
+                                self.window_host.flags.is_settings_window || self.settings.open;
+                            if settings_visible {
+                                outcome = super::helper::PollOutcome::Full;
+                            } else if toast_updated && outcome == super::helper::PollOutcome::None {
+                                outcome = super::helper::PollOutcome::ToastProgress;
+                            }
                         }
                         UpdateDownloadEvent::Done(result) => {
                             self.runtime_caches.update_channels.download_rx = None;
+                            outcome = super::helper::PollOutcome::Full;
                             final_msg = Some((msg.suppress_toast, result));
                             break;
                         }
@@ -811,7 +818,7 @@ impl TincApp {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.runtime_caches.update_channels.download_rx = None;
-                    changed = true;
+                    outcome = super::helper::PollOutcome::Full;
                     final_msg = Some((
                         false,
                         UpdateDownloadResult::Failed {
@@ -826,7 +833,7 @@ impl TincApp {
             }
         }
         let Some((suppress_toast, result)) = final_msg else {
-            return changed;
+            return outcome;
         };
         match result {
             UpdateDownloadResult::InstalledAndReady { version, app_path } => {
@@ -891,7 +898,7 @@ impl TincApp {
                 release_url,
             } => self.fail_update_download(reason, release_url, suppress_toast),
         }
-        true
+        super::helper::PollOutcome::Full
     }
 
     /// 触发重启新版本应用包并退出当前实例。

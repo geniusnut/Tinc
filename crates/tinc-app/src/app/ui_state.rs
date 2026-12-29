@@ -312,12 +312,17 @@ impl SmoothScrollAnim {
 
     /// 推进衰减至 `now`；若仍需继续播放动画则返回 `true`。
     pub(crate) fn advance(&mut self, now: Instant) -> bool {
+        self.advance_min(now, SMOOTH_SCROLL_EPS_ROWS)
+    }
+
+    /// 推进衰减至 `now` 并使用指定停止阈值（行，例如 0.5 物理像素对应行数），避免尾帧亚像素空转。
+    pub(crate) fn advance_min(&mut self, now: Instant, min_rows: f32) -> bool {
         let dt = now.saturating_duration_since(self.updated_at).as_secs_f32();
         if dt > 0.0 {
             self.offset_rows *= (-dt / SMOOTH_SCROLL_TAU_SECS).exp();
             self.updated_at = now;
         }
-        self.offset_rows >= SMOOTH_SCROLL_EPS_ROWS
+        self.offset_rows >= min_rows.max(SMOOTH_SCROLL_EPS_ROWS)
     }
 
     /// 在已有偏移上累加新滚出的行数（先推进到 `now` 以保持连续无回跳）。
@@ -489,6 +494,10 @@ pub(crate) struct RenderCache {
     pub(crate) scrollbars: geometry::ScrollbarUiState,
     /// 当前正在绘制的帧是否为局部重绘（供 `view::draw` 守门与命中表复用）。
     pub(crate) partial_frame: bool,
+    /// 上一帧右上角 Toast（上传进度卡与消息/下载 Toast）含阴影外扩的外包矩形，供局部重绘与 `scroll_blit` 复用。
+    pub(crate) toast_damage_rect: Option<Rect>,
+    /// 终端视口像素搬移与单窗格局部行增量重绘状态。
+    pub(crate) scroll_blit: super::scroll_blit::ScrollBlitState,
     /// 按需启用的渲染性能采样器（`TINC_PERF`）。
     pub(crate) perf: Option<Box<perf::PerfStats>>,
 }

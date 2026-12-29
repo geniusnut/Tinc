@@ -902,16 +902,16 @@ impl TincApp {
     }
 
     /// 消费后台粘贴/上传线程回传的事件，更新进度、完成路径粘贴或展示状态提示。
-    pub(super) fn poll_paste_events(&mut self) -> bool {
-        let mut changed = false;
+    pub(super) fn poll_paste_events(&mut self) -> super::helper::PollOutcome {
+        let mut outcome = super::helper::PollOutcome::None;
         while let Ok(ev) = self.transport_state.paste_state.paste_rx.try_recv() {
-            changed = true;
             match ev {
                 PasteEvent::LocalImageSaved {
                     upload_id,
                     pane,
                     result,
                 } => {
+                    outcome = super::helper::PollOutcome::Full;
                     if let Some(id) = upload_id
                         && self.transport_state.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id)
                     {
@@ -953,6 +953,7 @@ impl TincApp {
                     if let Some(up) = self.transport_state.paste_state.upload_progress.as_mut()
                         && up.id == id
                     {
+                        let already_visible = up.visible();
                         up.host = host;
                         up.sent = sent;
                         up.total = total;
@@ -960,18 +961,24 @@ impl TincApp {
                         up.file_name = file_name;
                         up.file_index = file_index;
                         up.file_count = file_count;
+                        if already_visible && outcome == super::helper::PollOutcome::None {
+                            outcome = super::helper::PollOutcome::ToastProgress;
+                        } else if !already_visible {
+                            // 尚在 300ms 延迟显现期内，不触发无意义重绘；到期后由 `next_wake` 唤醒显现。
+                        }
                     }
                 }
                 PasteEvent::RemoteUploaded {
                     id,
                     pane,
                     host,
-                    outcome,
+                    outcome: upload_outcome,
                 } => {
+                    outcome = super::helper::PollOutcome::Full;
                     if self.transport_state.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id) {
                         self.transport_state.paste_state.upload_progress = None;
                     }
-                    match outcome {
+                    match upload_outcome {
                         UploadOutcome::Done(paths) => {
                             let text = paths
                                 .iter()
@@ -1029,7 +1036,7 @@ impl TincApp {
                 }
             }
         }
-        changed
+        outcome
     }
 }
 
