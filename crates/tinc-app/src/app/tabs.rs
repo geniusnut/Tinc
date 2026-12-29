@@ -174,7 +174,6 @@ impl TincApp {
         self.tabs_state.pane_ui.elevated_panes.remove(&id);
         self.tabs_state.pane_ui.external_writes.remove(&id);
         self.tabs_state.pane_ui.bell_flashes.remove(&id);
-        self.tabs_state.pane_ui.smooth_scrolls.remove(&id);
         self.runtime_caches.request_state.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
         if self.tabs_state.search_state.find.as_ref().is_some_and(|f| f.tab == id) {
@@ -244,7 +243,7 @@ impl TincApp {
         let explicit = saved_shell.as_deref().and_then(terminal::command_words);
         let (program, args) = self.spawn_shell(explicit);
         let new_id = self.alloc_pane_id();
-        let env = local_env(&self.config, self.window_host.window_key, new_id);
+        let env = self.pane_local_env(new_id);
         let output = self.start_pane_output(None);
         let (output_name, record) = match output {
             Some(out) => (Some(out.name), Some(out.record)),

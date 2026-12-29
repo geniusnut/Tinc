@@ -119,6 +119,7 @@ hc machine add user@host
 | **OSC 133** | 命令块边界、工作目录、退出码、耗时与折叠 |
 | **OSC 7501** | Agent 运行/审批/完成状态、进度条与系统通知 |
 | **OSC 1337 / Kitty** | 终端内联图片渲染（PNG / JPEG / GIF / WebP / BMP / HEIC） |
+| **OSC 10/11/12/4 · Mode 2031 · `COLORFGBG`** | 终端配色查询、深浅色主题实时推送（`CSI ? 996/997 n`）与启动环境变量 |
 
 ---
 

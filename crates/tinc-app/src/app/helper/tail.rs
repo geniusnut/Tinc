@@ -36,12 +36,24 @@ pub(crate) fn integration_dir(config: &Config) -> Option<Vec<u8>> {
     Some(os_bytes(path.as_os_str()))
 }
 
-pub(crate) fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn local_env(
+    config: &Config,
+    window_key: u32,
+    pane_id: u16,
+    terminal_dark: bool,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut env: Vec<(Vec<u8>, Vec<u8>)> = std::env::vars_os()
         .filter(|(k, _)| {
             !matches!(
                 k.to_str(),
-                Some("TERM_PROGRAM" | "TINC_WINDOW" | "TINC_PANE" | "TINC_SOCKET" | "TINC_LANG")
+                Some(
+                    "TERM_PROGRAM"
+                        | "TINC_WINDOW"
+                        | "TINC_PANE"
+                        | "TINC_SOCKET"
+                        | "TINC_LANG"
+                        | "COLORFGBG"
+                )
             )
         })
         .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
@@ -55,6 +67,15 @@ pub(crate) fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(
     env.push((
         b"TINC_LANG".to_vec(),
         crate::i18n::tr("zh-CN", "en-US").as_bytes().to_vec(),
+    ));
+    // 传统 rxvt/iTerm2 约定：深色底 `15;0`、浅色底 `0;15`，供不发 OSC 11 / Mode 2031 的 CLI 启动时读取。
+    env.push((
+        b"COLORFGBG".to_vec(),
+        if terminal_dark {
+            b"15;0".to_vec()
+        } else {
+            b"0;15".to_vec()
+        },
     ));
     if let Some(sock) = crate::ipc::current_socket_path() {
         env.push((b"TINC_SOCKET".to_vec(), os_bytes(sock.as_os_str())));
@@ -107,14 +128,20 @@ pub(crate) fn pty_theme(p: &Palette) -> PtyTheme {
         *slot = rgb_bytes(color);
     }
     PtyTheme {
-        fg: rgb_bytes(p.syntax_text),
-        bg: rgb_bytes(p.editor_bg),
-        cursor: rgb_bytes(p.caret),
+        fg: rgb_bytes(p.terminal_fg),
+        bg: rgb_bytes(p.terminal_bg),
+        cursor: rgb_bytes(p.terminal_cursor),
         palette,
     }
 }
 
 impl TincApp {
+    /// 构造新建本地窗格的基础环境变量（与当前终端色板的 OSC 11 / Mode 2031 明暗判定同源）。
+    pub(in crate::app) fn pane_local_env(&self, pane_id: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let dark = pty_theme(&self.theme_state.terminal_palette).is_dark();
+        local_env(&self.config, self.window_host.window_key, pane_id, dark)
+    }
+
     pub(in crate::app) fn request_history(&mut self, tab_id: u16, (mut from, end): (u64, u64), kind: ReqKind) {
         if !self.has_any_transport() {
             return;

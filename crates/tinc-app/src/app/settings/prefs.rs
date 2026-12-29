@@ -483,8 +483,6 @@ pub(crate) struct TincPrefs {
     pub agent_notify_sound: String,
     /// 进程以退出码 0 正常退出后是否自动关闭窗格（默认开启）。
     pub close_on_clean_exit: bool,
-    /// 新输出导致终端滚屏时是否平滑上移过渡（默认开启）。
-    pub smooth_scroll_output: bool,
     /// 在普通模式下按 `Shift+Enter` 时发送 `CSI 13;2u`（默认关闭）。
     pub shift_enter_newline: bool,
     /// 终端行高百分比（`90..=160`，步进 5，默认 `100`）。
@@ -534,7 +532,6 @@ impl Default for TincPrefs {
             bell_sound: DEFAULT_NOTIFICATION_SOUND.to_owned(),
             agent_notify_sound: DEFAULT_NOTIFICATION_SOUND.to_owned(),
             close_on_clean_exit: true,
-            smooth_scroll_output: true,
             shift_enter_newline: true,
             terminal_line_height: 100,
             terminal_padding: 8,
@@ -665,10 +662,6 @@ impl TincPrefs {
             .unwrap_or_else(|| DEFAULT_NOTIFICATION_SOUND.to_owned());
         let close_on_clean_exit = obj
             .get("closeOnCleanExit")
-            .and_then(winc_config::Json::as_bool)
-            .unwrap_or(true);
-        let smooth_scroll_output = obj
-            .get("smoothScrollOutput")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
         let shift_enter_newline = obj
@@ -838,7 +831,6 @@ impl TincPrefs {
             bell_sound,
             agent_notify_sound,
             close_on_clean_exit,
-            smooth_scroll_output,
             shift_enter_newline,
             terminal_line_height,
             terminal_padding,
@@ -922,9 +914,6 @@ impl TincPrefs {
             }
             if self.close_on_clean_exit != def.close_on_clean_exit {
                 w.field_bool("closeOnCleanExit", self.close_on_clean_exit);
-            }
-            if self.smooth_scroll_output != def.smooth_scroll_output {
-                w.field_bool("smoothScrollOutput", self.smooth_scroll_output);
             }
             if self.shift_enter_newline != def.shift_enter_newline {
                 w.field_bool("shiftEnterNewline", self.shift_enter_newline);

@@ -55,7 +55,7 @@ mod init;
 pub(crate) mod ui_state;
 pub(crate) mod tabs;
 pub(crate) mod helper;
-use helper::{integration_dir, local_env, os_bytes};
+use helper::{integration_dir, os_bytes};
 mod keyboard;
 pub(crate) mod links;
 pub(crate) use links::{open_paths_with_system, open_url};

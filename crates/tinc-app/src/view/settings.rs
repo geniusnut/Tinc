@@ -1066,7 +1066,6 @@ fn draw_switch_setting_row(
     let on = key.switch_on(&app.config, &app.prefs_state.prefs);
     let hit = match key {
         SettingKey::CursorBlinking => Hit::CursorBlinking,
-        SettingKey::SmoothScrollOutput => Hit::SmoothScrollOutput,
         SettingKey::ShiftEnterNewline => Hit::ShiftEnterNewline,
         SettingKey::CopyOnSelect => Hit::CopyOnSelect,
         SettingKey::ClickToMoveCursor => Hit::ClickToMoveCursor,

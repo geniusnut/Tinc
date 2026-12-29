@@ -197,7 +197,6 @@ impl Page {
             title: SectionTitle::Tr("会话与缓冲", "Session & Buffer"),
             items: &[
                 K::Scrollback,
-                K::SmoothScrollOutput,
                 K::RestoreSession,
                 K::RestoreOutput,
                 K::ConfirmClose,
@@ -397,8 +396,6 @@ pub(crate) enum SettingKey {
     TermPadding,
     /// 回滚缓冲行数。
     Scrollback,
-    /// 新输出滚屏时平滑上移过渡。
-    SmoothScrollOutput,
     /// 最低对比度保护。
     Contrast,
     /// 默认 Shell。
@@ -496,7 +493,6 @@ pub(crate) const ALL_SETTINGS: &[SettingKey] = &[
     SettingKey::TermLineHeight,
     SettingKey::TermPadding,
     SettingKey::Scrollback,
-    SettingKey::SmoothScrollOutput,
     SettingKey::Contrast,
     SettingKey::BoldBright,
     SettingKey::OptionAsMeta,
@@ -569,8 +565,6 @@ pub(crate) enum Hit {
     TermPadding(bool),
     /// 回滚行数 `-` / `+`。
     Scrollback(bool),
-    /// 平滑滚动输出开关。
-    SmoothScrollOutput,
     /// 最低对比度 `-` / `+`。
     Contrast(bool),
     /// 打开默认 Shell 选择菜单。
@@ -689,7 +683,6 @@ impl Hit {
         matches!(
             self,
             Hit::CursorBlinking
-                | Hit::SmoothScrollOutput
                 | Hit::ShiftEnterNewline
                 | Hit::CopyOnSelect
                 | Hit::ClickToMoveCursor

@@ -233,7 +233,6 @@ impl TincApp {
         }
         self.window_host.flags.quick_hidden = hidden;
         if hidden {
-            self.tabs_state.pane_ui.smooth_scrolls.clear();
             self.runtime_caches.render_cache.scroll_blit.reset_baseline();
             self.set_display_link_running(false);
             self.release_offscreen_caches();
@@ -258,14 +257,6 @@ impl TincApp {
         }
     }
 
-    /// 判断当前窗口是否允许运行平滑滚动输出动画（偏好开启、动画开启、窗口可见且未打开设置）。
-    pub(super) fn smooth_scroll_enabled(&self) -> bool {
-        self.prefs_state.prefs.smooth_scroll_output
-            && self.animations_enabled()
-            && !self.is_hidden()
-            && !self.settings.open
-    }
-
     /// 判断指定窗格当前是否正在展示行内 `?` Agent 快捷指令输入框。
     pub(super) fn pane_has_inline_agent(&self, pane_id: u16) -> bool {
         self.tabs_state
@@ -274,58 +265,6 @@ impl TincApp {
             .active
             .as_ref()
             .is_some_and(|p| p.pane_id == pane_id)
-    }
-
-    /// 返回指定窗格当前平滑滚动输出偏移量（行，不满足条件时恒为 `0.0`）。
-    pub(crate) fn pane_smooth_scroll_offset_for(&self, pane: &TermTab) -> f32 {
-        if !pane_allows_smooth_scroll(pane)
-            || !self.smooth_scroll_enabled()
-            || self.pane_has_inline_agent(pane.id)
-        {
-            return 0.0;
-        }
-        self.tabs_state
-            .pane_ui
-            .smooth_scrolls
-            .get(&pane.id)
-            .map_or(0.0, |a| a.offset_rows)
-    }
-
-    /// 推进所有窗格的平滑滚动输出动画；返回是否仍有动画播放或刚落位需要补终帧。
-    fn tick_smooth_scrolls(&mut self, now: Instant) -> bool {
-        if self.tabs_state.pane_ui.smooth_scrolls.is_empty() {
-            return false;
-        }
-        if !self.smooth_scroll_enabled() {
-            self.tabs_state.pane_ui.smooth_scrolls.clear();
-            return true;
-        }
-        let inline_pane = self
-            .tabs_state
-            .agent_panel
-            .inline_agent
-            .active
-            .as_ref()
-            .map(|p| p.pane_id);
-        let scale = self
-            .window_host
-            .renderer
-            .as_ref()
-            .map_or(1.0, |r| r.scale())
-            .max(1.0);
-        let lh = self.theme_state.fonts.terminal_line_height.max(1.0);
-        let min_rows = (0.5 / (lh * scale)).max(super::ui_state::SMOOTH_SCROLL_EPS_ROWS);
-        let active_group = self.tabs_state.tabs.get(self.tabs_state.active);
-        let before = self.tabs_state.pane_ui.smooth_scrolls.len();
-        self.tabs_state.pane_ui.smooth_scrolls.retain(|&pane_id, anim| {
-            let valid = inline_pane != Some(pane_id)
-                && active_group
-                    .and_then(|group| group.panes().find(|pane| pane.id == pane_id))
-                    .is_some_and(pane_allows_smooth_scroll);
-            valid && anim.advance_min(now, min_rows)
-        });
-        !self.tabs_state.pane_ui.smooth_scrolls.is_empty()
-            || self.tabs_state.pane_ui.smooth_scrolls.len() != before
     }
 
     /// 响应系统窗口遮挡状态变化：完全遮挡时立即停止 `DisplayLink`（0 FPS）并回收离屏缓存，重新可见时按需重绘。
@@ -340,7 +279,6 @@ impl TincApp {
             .as_ref()
             .is_some_and(|renderer| renderer.is_invalidated());
         if occluded {
-            self.tabs_state.pane_ui.smooth_scrolls.clear();
             self.set_display_link_running(false);
             self.release_offscreen_caches();
         } else if should_redraw_on_unoccluded(
@@ -515,7 +453,7 @@ impl TincApp {
         self.spinner_targets().any()
     }
 
-    /// 除「平滑滚动输出」与「滚动条淡入/淡出/加宽」以外，是否还有其他过渡动画在播放。
+    /// 除「滚动条淡入/淡出/加宽」以外，是否还有其他过渡动画在播放。
     fn has_other_transition_animation(&self) -> bool {
         if !self.animations_enabled() {
             return false;
@@ -562,8 +500,6 @@ impl TincApp {
         }
         self.has_other_transition_animation()
             || self.runtime_caches.render_cache.scrollbars.has_active_animation()
-            || (self.smooth_scroll_enabled()
-                && !self.tabs_state.pane_ui.smooth_scrolls.is_empty())
     }
 
     /// 当前是否有可见的转菊花/不确定态进度条动画（单独按约 30fps 驱动，不占 `DisplayLink`）。
@@ -611,9 +547,8 @@ impl TincApp {
         changed
     }
 
-    /// 帧前状态推进：统一收口平滑滚动、设置动画收尾与退场状态过期。
+    /// 帧前状态推进：统一收口设置动画收尾与退场状态过期。
     fn prepare_frame(&mut self, now: Instant) {
-        self.tick_smooth_scrolls(now);
         let _ = self.settings.settle_animations();
         let _ = self.expire_finished_leaving(now);
     }
@@ -724,19 +659,11 @@ impl TincApp {
             return;
         }
         #[cfg(target_os = "macos")]
-        let (frame_dirty_before_draw, display_link_animation_tick) = {
-            let frame_dirty_before_draw = self.window_host.flags.dirty;
-            let pty_pending_before_draw = self.runtime_caches.timers.pty_pending_redraw;
-            (
-                frame_dirty_before_draw,
-                self.window_host.platform_state.display_link_running
-                    && !frame_dirty_before_draw
-                    && !pty_pending_before_draw,
-            )
-        };
+        let display_link_animation_tick = self.window_host.platform_state.display_link_running
+            && !self.window_host.flags.dirty
+            && !self.runtime_caches.timers.pty_pending_redraw;
         #[cfg(not(target_os = "macos"))]
-        let (frame_dirty_before_draw, display_link_animation_tick) =
-            (self.window_host.flags.dirty, false);
+        let display_link_animation_tick = false;
         let pty_tick = std::mem::take(&mut self.runtime_caches.timers.pty_pending_redraw);
         let frame_start = Instant::now();
         self.prepare_frame(frame_start);
@@ -779,32 +706,13 @@ impl TincApp {
             && !spinner_anim
             && !matches!(pending_damage, frame_damage::FrameDamage::Partial(_))
             && pre_snapshots.is_some();
-        let allow_skip_frame = display_link_animation_tick
-            && !frame_dirty_before_draw
-            && !pty_tick
-            && !other_anim
-            && !scrollbar_anim
-            && !spinner_anim;
         let scroll_blit_plan = if can_try_scroll_blit
             && let Some(snaps) = pre_snapshots.as_deref()
         {
-            self.plan_scroll_or_pty_blit(scale, window_rect, allow_skip_frame, snaps)
+            self.plan_scroll_or_pty_blit(scale, window_rect, snaps)
         } else {
             scroll_blit::ScrollBlitPlan::Fallback
         };
-        if matches!(scroll_blit_plan, scroll_blit::ScrollBlitPlan::SkipFrame) {
-            self.window_host.renderer = Some(renderer);
-            self.runtime_caches.render_cache.scroll_blit.content_invalidated = false;
-            self.runtime_caches.render_cache.scroll_blit.pending_pty =
-                scroll_blit::PendingPtyDamage::None;
-            #[cfg(target_os = "macos")]
-            if self.window_host.platform_state.display_link_running
-                && !self.has_active_transition_animation()
-            {
-                self.set_display_link_running(false);
-            }
-            return;
-        }
         let mut scroll_blit_cursor_sync: Option<(Option<Rect>, Option<Rect>)> = None;
         let is_partial = if let scroll_blit::ScrollBlitPlan::Partial {
             scroll,
@@ -844,7 +752,6 @@ impl TincApp {
                     if display_link_animation_tick
                         && !other_anim
                         && !spinner_anim
-                        && self.tabs_state.pane_ui.smooth_scrolls.is_empty()
                         && scrollbar_anim
                         && !self.has_blocking_overlay_for_partial_damage()
                         && let Some(rects) = self
@@ -856,8 +763,6 @@ impl TincApp {
                         for &rect in rects.iter() {
                             pending_damage.add_rect(rect);
                         }
-                    } else if display_link_animation_tick && self.can_damage_body_only_for_smooth_scroll() {
-                        pending_damage.add_rect(self.body_rect());
                     } else if let Some(card) = self.settings_card_only_damage_rect(scale) {
                         pending_damage.add_rect(card);
                     }
@@ -1264,7 +1169,6 @@ impl TincApp {
         let mut run_display_link = self.runtime_caches.timers.pty_pending_redraw;
         let mut anim_running = false;
         let mut scrollbar_only_redraw = false;
-        let mut smooth_only_redraw = false;
         let mut spinner_header_only_redraw = false;
         let mut spinner_toast_only_redraw = false;
         let mut agent_status_only_redraw = false;
@@ -1296,30 +1200,6 @@ impl TincApp {
                     let next = now + animation_interval;
                     due = Some(due.map_or(next, |d| d.min(next)));
                 }
-            }
-        }
-        if !self.tabs_state.pane_ui.smooth_scrolls.is_empty() && self.tick_smooth_scrolls(now) {
-            if !self.tabs_state.pane_ui.smooth_scrolls.is_empty() && self.smooth_scroll_enabled() {
-                if use_display_link {
-                    run_display_link = true;
-                } else {
-                    let delay = self.frame_interval();
-                    let next = self
-                        .runtime_caches
-                        .render_cache
-                        .window_cache
-                        .last_draw
-                        .map_or(now, |last| last + delay);
-                    if now >= next {
-                        smooth_only_redraw = true;
-                        let after = now + delay;
-                        due = Some(due.map_or(after, |d| d.min(after)));
-                    } else {
-                        due = Some(due.map_or(next, |d| d.min(next)));
-                    }
-                }
-            } else {
-                smooth_only_redraw = true;
             }
         }
         if anim_running {
@@ -1543,16 +1423,7 @@ impl TincApp {
             self.request_redraw_with(perf::RedrawCause::Pty);
         } else if redraw {
             self.request_redraw_with(perf::RedrawCause::Timer);
-        } else if smooth_only_redraw
-            && !spinner_header_only_redraw
-            && !spinner_toast_only_redraw
-            && !agent_status_only_redraw
-            && !blink_redraw
-        {
-            // 非 DisplayLink 路径上的纯平滑滚动帧（含伴随滚动条过渡）：保留 `scroll_blit` 基线，交由 `redraw()` 走 `scroll_next_frame`。
-            self.request_scroll_redraw(perf::RedrawCause::Timer);
-        } else if smooth_only_redraw
-            || scrollbar_only_redraw
+        } else if scrollbar_only_redraw
             || spinner_header_only_redraw
             || spinner_toast_only_redraw
             || agent_status_only_redraw
@@ -1567,13 +1438,6 @@ impl TincApp {
                 self.request_redraw_with(perf::RedrawCause::Timer);
             } else {
                 let mut combined = frame_damage::FrameDamage::None;
-                if smooth_only_redraw {
-                    if self.smooth_body_damage_safe_for_frame() {
-                        combined.add_rect(self.body_rect());
-                    } else {
-                        combined.mark_full();
-                    }
-                }
                 if scrollbar_only_redraw {
                     if !self.has_blocking_overlay_for_partial_damage()
                         && let Some(rects) = self
@@ -1737,7 +1601,6 @@ impl TincApp {
         if !self.animations_enabled()
             || self.is_hidden()
             || self.has_blocking_overlay_for_partial_damage()
-            || (self.smooth_scroll_enabled() && !self.tabs_state.pane_ui.smooth_scrolls.is_empty())
         {
             return None;
         }
@@ -1762,26 +1625,6 @@ impl TincApp {
         let expanded = Rect::new(prev.x - 48.0, prev.y, prev.w + 48.0, prev.h).intersect(win);
         (expanded.w > 0.0 && expanded.h > 0.0).then_some(expanded)
     }
-
-    /// 当前帧是否只有平滑滚动输出发生变化、且没有会改动 `body_rect()` 之外像素的动画/浮层。
-    ///
-    /// 满足时可用 `body_rect()` 作为局部脏区，避开整窗重绘；条件不确定时返回 `false` 以整窗重绘兜底。
-    fn smooth_body_damage_safe_for_frame(&self) -> bool {
-        self.smooth_scroll_enabled()
-            && !self.has_blocking_overlay_for_partial_damage()
-            && !self.has_visible_probe_spinner()
-    }
-
-    /// 当前帧是否只有平滑滚动输出变化，可用 `body_rect()` 作为局部脏区。
-    fn can_damage_body_only_for_smooth_scroll(&self) -> bool {
-        !self.tabs_state.pane_ui.smooth_scrolls.is_empty()
-            && self.smooth_body_damage_safe_for_frame()
-    }
-}
-
-/// 判断指定窗格自身状态是否允许叠加平滑滚动输出（停在底部且不在备用屏）。
-pub(super) fn pane_allows_smooth_scroll(pane: &TermTab) -> bool {
-    pane.scroll == 0 && pane.scroll_frac == 0.0 && !pane.modes.has(Modes::ALT_SCREEN)
 }
 
 /// 清理过期高亮记录并计算下一帧刷新调度。

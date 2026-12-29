@@ -12,7 +12,7 @@
   - 终端行内快捷指令（空提示符 `?` 呼出，支持 10 种内置核心 Agent 与自定义 CLI Agent、本机未知交互式 CLI Agent 静默 `--help` 语义自省与 Toast 一键添加、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
   - 左侧可停靠/缩放单行 Agent 状态边栏（`⇧⌘A`，`36px` 行高：干净 Logo、标题、右侧 `7px` 状态点、底部 `2px` 激活色进度条与一键批准；`⇧⌘L` 写入锁定、`⇧⌘E` 发送选区/命令块与远程 SSH/容器/Herdr 兜底识别）。
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
-  - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）。
+  - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）、OSC 10/11/12/4 配色查询、Mode 2031（`CSI ? 996/997 n` 深浅色查询与切换实时推送）与新建窗格 `COLORFGBG` 环境变量（`15;0` / `0;15`，与终端色板 `is_dark()` 同源）。
   - 独立零 GUI 辅助进程与远端协作：
     - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v4 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账与内核 `flock` 存活锁）。
     - `crates/acp-tty/`（`acp-tty`）：纯净通用 stdio ACP 桥接 TUI（`--cmd` 直连 + 自动补全子进程 `PATH` + 自动注入 `tinc mcp` + 整轮 OSC 133 折叠 + 运行中排队追问 + 中/英双语跟随 `TINC_LANG`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
@@ -71,7 +71,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
   - `shell/state_sync.rs`：多窗口状态快照落盘；配置/偏好与搜索历史/最近远程主机均以 `TincShell` 为权威，由自带基准快照与 `revision`/`change_seq` 的 `SettingsChange` 事件提交合并（丢弃陈旧/乱序提交；MRU 历史三路合并保留并发新增并传播清空）；`shell/tests.rs` 单元测试。
 - **应用状态与业务（`app.rs` & `app/`）**：
   - `app.rs` / `app/init.rs` / `app/ui_state.rs` / `app/clipboard.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、窗口构造与挂载、装箱状态子结构、剪贴板系统句柄、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化；主题与体积守卫测试独立在 `app/palette_tests.rs`。
-  - `app/render_loop.rs`：VSync `DisplayLink` 帧合并、光标闪烁 `damage_next_frame` 局部增量重绘、防抖刷盘与定时唤醒。
+  - `app/render_loop.rs` / `app/frame_damage.rs` / `app/scroll_blit.rs`：VSync `DisplayLink` 帧合并、3 矩形/60% 局部脏区聚合、`cpui-render` `scroll_next_frame` 视口像素搬移与单窗格行级增量重绘、防抖刷盘与定时唤醒。
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
   - `app/helper.rs` / `app/output.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool` 与崩溃输出录制回放。

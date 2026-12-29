@@ -287,51 +287,6 @@ pub(crate) struct UpdateChannels {
 }
 
 
-/// 平滑滚动输出单窗格最大视觉回退行数（防单次突发刷屏产生过长拖影）。
-pub(crate) const SMOOTH_SCROLL_MAX_ROWS: f32 = 5.0;
-/// 平滑滚动输出指数衰减时间常数（秒，约 80–120ms 落位）。
-pub(crate) const SMOOTH_SCROLL_TAU_SECS: f32 = 0.032;
-/// 小于该阈值（行）后直接归零并停止动画。
-pub(crate) const SMOOTH_SCROLL_EPS_ROWS: f32 = 0.015;
-
-/// 单个窗格新输出滚屏时的纯视图层平滑上移状态（不修改 `TermTab::scroll`）。
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SmoothScrollAnim {
-    pub(crate) offset_rows: f32,
-    pub(crate) updated_at: Instant,
-}
-
-impl SmoothScrollAnim {
-    /// 创建平滑滚动动画状态，初始偏移限制在 `0.0..=SMOOTH_SCROLL_MAX_ROWS`。
-    pub(crate) fn new(grown_rows: f32, now: Instant) -> Self {
-        Self {
-            offset_rows: grown_rows.clamp(0.0, SMOOTH_SCROLL_MAX_ROWS),
-            updated_at: now,
-        }
-    }
-
-    /// 推进衰减至 `now`；若仍需继续播放动画则返回 `true`。
-    pub(crate) fn advance(&mut self, now: Instant) -> bool {
-        self.advance_min(now, SMOOTH_SCROLL_EPS_ROWS)
-    }
-
-    /// 推进衰减至 `now` 并使用指定停止阈值（行，例如 0.5 物理像素对应行数），避免尾帧亚像素空转。
-    pub(crate) fn advance_min(&mut self, now: Instant, min_rows: f32) -> bool {
-        let dt = now.saturating_duration_since(self.updated_at).as_secs_f32();
-        if dt > 0.0 {
-            self.offset_rows *= (-dt / SMOOTH_SCROLL_TAU_SECS).exp();
-            self.updated_at = now;
-        }
-        self.offset_rows >= min_rows.max(SMOOTH_SCROLL_EPS_ROWS)
-    }
-
-    /// 在已有偏移上累加新滚出的行数（先推进到 `now` 以保持连续无回跳）。
-    pub(crate) fn add_rows(&mut self, grown_rows: f32, now: Instant) {
-        let _ = self.advance(now);
-        self.offset_rows = (self.offset_rows + grown_rows.max(0.0)).min(SMOOTH_SCROLL_MAX_ROWS);
-    }
-}
-
 /// 窗格语义标签、OSC 标题缓存、锁定与写入/响铃提示等运行时状态。
 pub(crate) struct PaneUiState {
     /// 已处理过默认自动折叠的 `acp-tty` 工具块 `(pane_id, block_id)`。
@@ -350,8 +305,6 @@ pub(crate) struct PaneUiState {
     pub(crate) external_writes: HashMap<u16, Instant>,
     /// 终端响铃视觉闪烁记录（`pane_id -> 响铃时刻`）。
     pub(crate) bell_flashes: HashMap<u16, Instant>,
-    /// 新输出滚屏平滑上移过渡动画（`pane_id -> 剩余行偏移`）。
-    pub(crate) smooth_scrolls: HashMap<u16, SmoothScrollAnim>,
 }
 
 
@@ -650,35 +603,4 @@ pub(crate) struct PreferenceState {
     pub(crate) shortcuts: Arc<crate::app::shortcuts::ShortcutMap>,
     /// 配置/偏好/hc/共享历史的同步基线、已应用快照与版本信息。
     pub(crate) settings_sync: Box<SettingsSync>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn smooth_scroll_anim_decays_accumulates_and_clamps() {
-        let t0 = Instant::now();
-        let mut anim = SmoothScrollAnim::new(1.0, t0);
-        assert!((anim.offset_rows - 1.0).abs() < 1e-6);
-
-        // 推进 32ms（1 个时间常数）后剩余约 e^-1 ≈ 0.368 行。
-        let t1 = t0 + Duration::from_millis(32);
-        assert!(anim.advance(t1));
-        let expected = (-1.0_f32).exp();
-        assert!((anim.offset_rows - expected).abs() < 0.01);
-
-        // 中途叠加新行会先衰减到当前时刻再累加，且封顶 `SMOOTH_SCROLL_MAX_ROWS`。
-        anim.add_rows(10.0, t1);
-        assert_eq!(anim.offset_rows, SMOOTH_SCROLL_MAX_ROWS);
-
-        // 充分时间后衰减至阈值以下并停止。
-        let t2 = t1 + Duration::from_millis(300);
-        assert!(!anim.advance(t2));
-        assert!(anim.offset_rows < SMOOTH_SCROLL_EPS_ROWS);
-
-        // 零值或负值初始化会被钳制为 `0.0`。
-        assert_eq!(SmoothScrollAnim::new(0.0, t0).offset_rows, 0.0);
-        assert_eq!(SmoothScrollAnim::new(-2.0, t0).offset_rows, 0.0);
-    }
 }

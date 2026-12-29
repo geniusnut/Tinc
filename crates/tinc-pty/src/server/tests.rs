@@ -1378,3 +1378,112 @@ fn reconcile_detached_reaps_unclaimed_idle_orphans_and_protects_kept_busy_and_at
     assert!(srv.sessions["orphan-busy"].closing.is_some());
     assert!(srv.sessions["kept-idle"].closing.is_none());
 }
+
+#[test]
+fn pty_daemon_replies_to_osc11_and_dsr996_end_to_end() {
+    use winc_pty::protocol::Theme;
+
+    let tmp_dir = std::env::temp_dir().join(format!("tinc-pty-osc11-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock = tmp_dir.join("test-osc11.sock");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let srv_stop = Arc::clone(&stop);
+    let srv_sock = sock.clone();
+    let srv_handle = std::thread::spawn(move || {
+        let cfg = ServerConfig {
+            socket_path: Some(srv_sock),
+            foreground: true,
+            idle_timeout: Duration::from_secs(30),
+        };
+        run_server(cfg, Some(srv_stop)).expect("daemon server ok");
+    });
+
+    let client = connect_with_retry(&sock);
+    let _ = client.hello(Duration::from_secs(2)).expect("hello");
+
+    let light = Theme {
+        fg: [0x11, 0x22, 0x33],
+        bg: [0xfa, 0xfb, 0xfc],
+        cursor: [0x44, 0x55, 0x66],
+        palette: [[0xaa, 0xbb, 0xcc]; 16],
+    };
+    client.send(&ToHelper::Theme(light)).expect("send theme");
+
+    let size = Size {
+        cols: 240,
+        rows: 24,
+        width: 1920,
+        height: 432,
+    };
+    client
+        .send(&spawn_sh_msg(1, &tmp_dir, 1000, size))
+        .expect("spawn");
+
+    let session_id = {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(CtrlResponse::SessionCreated { tab, session_id }) = client.poll_ctrl() {
+                assert_eq!(tab, 1);
+                break session_id;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting SessionCreated");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // 子进程在真实 PTY 上以 raw 模式发 OSC 11 (BEL / ST) 与 CSI ? 996 n，并将读回的应答转义后打印。
+    let probe = concat!(
+        "old=$(stty -g); stty raw -echo min 0 time 2; ",
+        "printf '\\033]11;?\\007\\033]11;?\\033\\\\\\033[?996n'; ",
+        "resp=$(cat | od -An -tx1 | tr -d ' \\n'); ",
+        "stty \"$old\"; echo \"PROBE:$resp:END\"\n"
+    );
+    client
+        .send(&ToHelper::Input {
+            tab: 1,
+            bytes: probe.as_bytes().to_vec(),
+            rest: 0,
+        })
+        .expect("input");
+
+    let expected_hex: String = b"\x1b]11;rgb:fafa/fbfb/fcfc\x07\x1b]11;rgb:fafa/fbfb/fcfc\x1b\\\x1b[?997;2n"
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected_marker = format!("PROBE:{expected_hex}:END");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut screen_lines: BTreeMap<u16, String> = BTreeMap::new();
+    let mut matched = false;
+    while Instant::now() < deadline {
+        match client.poll() {
+            Poll::Message(FromHelper::Frame { tab, frame }) => {
+                if frame.full {
+                    screen_lines.clear();
+                }
+                for (row, line) in frame.lines {
+                    screen_lines.insert(row, line.text);
+                }
+                let _ = client.send(&ToHelper::Credit { tab });
+                if screen_lines.values().any(|l| l.contains(&expected_marker)) {
+                    matched = true;
+                    break;
+                }
+            }
+            Poll::Message(_) => {}
+            Poll::Empty => std::thread::sleep(Duration::from_millis(10)),
+            Poll::Closed => break,
+        }
+    }
+    assert!(
+        matched,
+        "expected {expected_marker}, got screen: {screen_lines:?}"
+    );
+
+    let _ = client.kill(&session_id, Duration::from_secs(2));
+    drop(client);
+    stop.store(true, Ordering::SeqCst);
+    srv_handle.join().expect("server join");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

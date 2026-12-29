@@ -307,16 +307,12 @@ impl TincApp {
         let custom_agents_changed = self.prefs_state.prefs.custom_agents != prefs.custom_agents;
         let keep_alive_changed = self.prefs_state.prefs.local_keep_alive != prefs.local_keep_alive;
         let session_history_off = !prefs.session_history;
-        let smooth_scroll_off = !prefs.smooth_scroll_output;
         self.prefs_state.prefs = prefs;
         if keep_alive_changed {
             self.release_idle_daemon_transports();
         }
         if session_history_off {
             self.tabs_state.agent_panel.session_history.clear_hover();
-        }
-        if smooth_scroll_off {
-            self.tabs_state.pane_ui.smooth_scrolls.clear();
         }
         if custom_agents_changed {
             self.runtime_caches.remote_collab.cache.clear();
@@ -539,9 +535,6 @@ impl TincApp {
         if self.prefs_state.prefs.custom_agents != self.prefs_state.settings_sync.base_prefs.custom_agents {
             self.runtime_caches.remote_collab.cache.clear();
             self.resync_stale_custom_inline_targets();
-        }
-        if !self.prefs_state.prefs.smooth_scroll_output {
-            self.tabs_state.pane_ui.smooth_scrolls.clear();
         }
         if self.prefs_state.prefs.local_keep_alive
             != self.prefs_state.settings_sync.base_prefs.local_keep_alive

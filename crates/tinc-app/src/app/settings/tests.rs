@@ -848,10 +848,6 @@ fn settings_cursor_icon_keeps_default_on_controls_and_text_on_inputs() {
         CursorIcon::Default
     );
     assert_eq!(
-        settings_cursor_icon(Some(super::Hit::SmoothScrollOutput)),
-        CursorIcon::Default
-    );
-    assert_eq!(
         settings_cursor_icon(Some(super::Hit::Card)),
         CursorIcon::Default
     );
@@ -1265,40 +1261,10 @@ fn agent_auto_detect_mode_defaults_roundtrips_and_resets() {
 }
 
 #[test]
-fn smooth_scroll_output_roundtrips_and_resets() {
-    use super::{Hit, HitEffect, apply_hit, is_changed};
-
-    let mut cfg = winc_config::Config::default();
-    let mut prefs = TincPrefs::default();
-    let mut ui = SettingsUi::default();
-    let themes = crate::theme::Themes::built_in();
-
-    assert!(prefs.smooth_scroll_output);
-    assert!(!is_changed(&cfg, &prefs, SettingKey::SmoothScrollOutput));
-    assert_eq!(SettingKey::SmoothScrollOutput.spec().desc, None);
-
-    assert_eq!(
-        apply_hit(&mut ui, Hit::SmoothScrollOutput, &mut cfg, &mut prefs, &themes),
-        HitEffect::PrefsChanged
-    );
-    assert!(!prefs.smooth_scroll_output);
-    assert!(is_changed(&cfg, &prefs, SettingKey::SmoothScrollOutput));
-
-    let json = prefs.to_json_string();
-    assert!(json.contains("\"smoothScrollOutput\": false"));
-    assert!(!TincPrefs::from_json_str(&json).smooth_scroll_output);
-
-    assert_eq!(
-        apply_hit(
-            &mut ui,
-            Hit::Reset(SettingKey::SmoothScrollOutput),
-            &mut cfg,
-            &mut prefs,
-            &themes,
-        ),
-        HitEffect::PrefsChanged
-    );
-    assert!(prefs.smooth_scroll_output);
+fn legacy_smooth_scroll_output_field_is_ignored_on_parse() {
+    let parsed = TincPrefs::from_json_str(r#"{"smoothScrollOutput": false, "terminalPadding": 12}"#);
+    assert_eq!(parsed.terminal_padding, 12);
+    assert!(!parsed.to_json_string().contains("smoothScrollOutput"));
 }
 
 #[test]

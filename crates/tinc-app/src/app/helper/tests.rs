@@ -102,63 +102,32 @@ fn classify_session_activity_separates_active_from_idle() {
 }
 
 #[test]
-fn apply_frame_with_smooth_scroll_handles_slack_clear_and_requested() {
-    use winc_pty::protocol::{Cursor, Frame, Line, Modes, Size};
+fn local_env_sets_colorfgbg_for_dark_and_light_and_pty_theme_uses_terminal_colors() {
+    let cfg = winc_config::Config::default();
 
-    let make_tab = |history_end: u64, slack: f32| {
-        let mut tab = crate::app::terminal::TermTab::new(
-            1,
-            Size {
-                cols: 80,
-                rows: 4,
-                width: 0,
-                height: 0,
-            },
-        );
-        tab.rows = (0..4)
-            .map(|i| Line {
-                text: format!("row-{i}"),
-                ..Line::default()
-            })
-            .collect();
-        tab.history = (0, history_end);
-        tab.slack = slack;
-        tab.requested = Some((0, 10));
-        tab
-    };
-    let make_frame = |history_end: u64, scroll: u16, cleared: u64| Frame {
-        cols: 80,
-        rows: 4,
-        full: false,
-        scroll,
-        lines: Vec::new(),
-        cursor: Cursor::default(),
-        modes: Modes::default(),
-        keyboard: 0,
-        history: (0, history_end),
-        cleared,
-    };
+    let dark_env = super::tail::local_env(&cfg, 1, 2, true);
+    let dark_vals: Vec<&[u8]> = dark_env
+        .iter()
+        .filter(|(k, _)| k.as_slice() == b"COLORFGBG")
+        .map(|(_, v)| v.as_slice())
+        .collect();
+    assert_eq!(dark_vals, vec![b"15;0".as_slice()]);
 
-    // 首次滚屏扣除 `slack` 消除顶部停滞死区，同时预填缓存且不覆盖在途 `requested`。
-    let mut tab = make_tab(0, 0.3);
-    let (clear, grown) = super::apply_frame_with_smooth_scroll(&mut tab, make_frame(1, 1, 0), true);
-    assert!(!clear);
-    assert!((grown - 0.7).abs() < 1e-6);
-    assert_eq!(tab.requested, Some((0, 10)));
-    assert_eq!(tab.line(0).map(|l| l.text.as_str()), Some("row-0"));
+    let light_env = super::tail::local_env(&cfg, 1, 2, false);
+    let light_vals: Vec<&[u8]> = light_env
+        .iter()
+        .filter(|(k, _)| k.as_slice() == b"COLORFGBG")
+        .map(|(_, v)| v.as_slice())
+        .collect();
+    assert_eq!(light_vals, vec![b"0;15".as_slice()]);
 
-    // 清屏（`cleared` 变化）立即请求清除平滑滚动动画。
-    let mut cleared_tab = make_tab(5, 0.0);
-    let (clear2, grown2) =
-        super::apply_frame_with_smooth_scroll(&mut cleared_tab, make_frame(6, 1, 5), true);
-    assert!(clear2);
-    assert_eq!(grown2, 0.0);
-
-    // 高度变化（拖拽缩放期间 `grid_rows != rows.len()`）不触发平滑滚动。
-    let mut resizing_tab = make_tab(5, 0.0);
-    resizing_tab.shown = 6;
-    let (clear3, grown3) =
-        super::apply_frame_with_smooth_scroll(&mut resizing_tab, make_frame(6, 1, 0), true);
-    assert!(clear3);
-    assert_eq!(grown3, 0.0);
+    let mut palette = (*crate::theme::Themes::built_in().list(true)[0].palette).clone();
+    palette.terminal_fg = cpui_render::Color::hex(0x112233);
+    palette.terminal_bg = cpui_render::Color::hex(0xf4f5f6);
+    palette.terminal_cursor = cpui_render::Color::hex(0x445566);
+    let theme = super::pty_theme(&palette);
+    assert_eq!(theme.fg, [0x11, 0x22, 0x33]);
+    assert_eq!(theme.bg, [0xf4, 0xf5, 0xf6]);
+    assert_eq!(theme.cursor, [0x44, 0x55, 0x66]);
+    assert!(!theme.is_dark());
 }

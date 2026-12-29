@@ -119,6 +119,7 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | **OSC 133** | Command blocks, CWD, exit code, duration, and folding |
 | **OSC 7501** | Agent running / approval / done status, progress bar, and notifications |
 | **OSC 1337 / Kitty** | Inline images (PNG / JPEG / GIF / WebP / BMP / HEIC) |
+| **OSC 10/11/12/4 · Mode 2031 · `COLORFGBG`** | Terminal color queries, live light/dark theme reports (`CSI ? 996/997 n`), and startup env hint |
 
 ---
 

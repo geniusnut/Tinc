@@ -53,7 +53,6 @@ impl SettingKey {
             | K::RightClick
             | K::LocalKeepAlive => SettingControl::Segmented,
             K::CursorBlinking
-            | K::SmoothScrollOutput
             | K::ShiftEnterNewline
             | K::CopyOnSelect
             | K::ClickToMoveCursor
@@ -126,7 +125,6 @@ impl SettingKey {
         use SettingKey as K;
         match self {
             K::CursorBlinking => config.terminal_cursor_blinking != Some(false),
-            K::SmoothScrollOutput => prefs.smooth_scroll_output,
             K::ShiftEnterNewline => prefs.shift_enter_newline,
             K::CopyOnSelect => config.terminal_copy_on_select == Some(true),
             K::ClickToMoveCursor => prefs.click_to_move_cursor,
@@ -233,12 +231,6 @@ impl SettingKey {
                 tr("回滚行数", "Scrollback Lines"),
                 None,
                 "scrollback history 缓冲 历史 回滚",
-            ),
-            SettingKey::SmoothScrollOutput => (
-                Page::Terminal,
-                tr("平滑滚动输出", "Smooth Scroll Output"),
-                None,
-                "smooth scroll output animation line roll 平滑 滚动 输出 动画 上屏 过渡",
             ),
             SettingKey::Contrast => (
                 Page::Appearance,

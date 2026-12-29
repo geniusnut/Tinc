@@ -445,7 +445,6 @@ mod tests {
             Hit::RestoreOutput,
             Hit::ConfirmClose,
             Hit::CloseOnCleanExit,
-            Hit::SmoothScrollOutput,
             Hit::QuickTerminalAnimate,
             Hit::QuickTerminalHideOnBlur,
             Hit::InlineAgentEnabled,

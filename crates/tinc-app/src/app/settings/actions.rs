@@ -47,7 +47,6 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
         SettingKey::TermLineHeight => prefs.terminal_line_height != 100,
         SettingKey::TermPadding => prefs.terminal_padding != 8,
         SettingKey::Scrollback => config.terminal_scrollback.is_some_and(|v| v != 10_000),
-        SettingKey::SmoothScrollOutput => !prefs.smooth_scroll_output,
         SettingKey::Contrast => config
             .terminal_minimum_contrast
             .is_some_and(|v| (v - 3.0).abs() > 0.01),
@@ -326,10 +325,6 @@ pub(crate) fn apply_hit(
             prefs.close_on_clean_exit = !prefs.close_on_clean_exit;
             HitEffect::PrefsChanged
         }
-        Hit::SmoothScrollOutput => {
-            prefs.smooth_scroll_output = !prefs.smooth_scroll_output;
-            HitEffect::PrefsChanged
-        }
         Hit::LocalKeepAlive(mode) => {
             if prefs.local_keep_alive == mode {
                 return HitEffect::None;
@@ -534,10 +529,6 @@ pub(crate) fn apply_hit(
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::Scrollback => config.terminal_scrollback = None,
-                SettingKey::SmoothScrollOutput => {
-                    prefs.smooth_scroll_output = true;
-                    return HitEffect::PrefsChanged;
-                }
                 SettingKey::Contrast => config.terminal_minimum_contrast = None,
                 SettingKey::DefaultShell => config.terminal_shell = None,
                 SettingKey::StartFolder => config.terminal_start_folder = None,

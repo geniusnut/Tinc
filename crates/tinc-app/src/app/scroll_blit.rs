@@ -1,10 +1,8 @@
 //! 终端窗格视口像素搬移（`Renderer::scroll_next_frame`）与局部行增量重绘规划器。
 //!
-//! 统一收口以下四类高频场景，共用同一套物理像素对齐与帧前视口锚点作差逻辑：
+//! 统一收口以下两类高频场景，共用同一套物理像素对齐与帧前视口锚点作差逻辑：
 //! 1. **普通用户滚动**：触控板 / 滚轮 / 键盘翻页 / 拖动终端滚动条；
-//! 2. **平滑滚动输出衰减帧**：开启 `smooth_scroll_output` 后高刷 `DisplayLink` 衰减帧（含 0 物理像素尾帧跳过）；
-//! 3. **平滑滚动期间叠加新 PTY 帧**：仅底部新行 / 光标变更时复用像素搬移与行级局部脏区；
-//! 4. **关闭平滑滚动的纯 PTY 滚屏与单行局部输入更新**：整行搬移或单行重绘，避免整窗刷新。
+//! 2. **纯 PTY 滚屏与单行局部输入更新**：整行搬移或单行重绘，避免整窗刷新。
 //!
 //! 采用白名单失效策略：任何非滚屏/非纯单窗格 PTY 帧的 `request_redraw` 都会自动标记内容失效，
 //! 宁可保守回退整帧，绝不产生残影或陈旧像素。
@@ -190,7 +188,7 @@ pub(crate) struct PaneViewportSnapshot {
     pub(crate) scroll_covers_view_right: bool,
     /// 右侧排除条（用于 `scroll_covers_view_right == false` 时整条重绘）。
     pub(crate) right_strip: Rect,
-    /// 本帧顶部可见显示行序号（`apply_smooth_scroll_viewport` 输出的 `first`）。
+    /// 本帧顶部可见显示行序号（`TermTab::viewport` 输出的 `first`）。
     pub(crate) first: u64,
     /// 顶部可见行的绝对行号锚点（用于满回滚缓冲/折叠时准确作差）。
     pub(crate) anchor_line: Option<u64>,
@@ -291,8 +289,6 @@ impl ScrollBlitState {
 /// 帧前视口搬移与增量脏区规划结果。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ScrollBlitPlan {
-    /// 与上一帧物理像素完全一致，可直接跳过本帧绘制（如平滑滚动尾部 < 0.5px 帧）。
-    SkipFrame,
     /// 可走局部重绘路径：可选的单窗格 `scroll_next_frame` + 少量额外 `damage_next_frame` 矩形。
     Partial {
         scroll: Option<(Rect, f32)>,
@@ -417,10 +413,8 @@ impl App {
             let is_active_pane = i == focused_at;
             let pane_focused =
                 self.window_host.flags.focused && is_active_pane && self.focus == Focus::Terminal;
-            let (first0, cut0) = pane.viewport();
-            let smooth = self.pane_smooth_scroll_offset_for(pane);
-            let (first, raw_origin) =
-                crate::view::terminal::apply_smooth_scroll_viewport(first0, cut0, smooth, view.y, lh);
+            let (first, cut) = pane.viewport();
+            let raw_origin = view.y - cut * lh;
             let origin = snap_to_pixel(raw_origin, scale);
             let origin_px = (origin * scale).round() as i32;
             let anchor_line = pane.row_at(first).map(|r| r.line(pane));
@@ -516,8 +510,7 @@ impl App {
                 let visible_now = pane.cursor.visible
                     && pane.settle.is_none()
                     && (!pane_focused || !blink || self.blink.visible);
-                let ime = (pane_focused && smooth <= 0.0)
-                    .then(|| Rect::new(at.x.max(view.x), at.y, cell, lh));
+                let ime = pane_focused.then(|| Rect::new(at.x.max(view.x), at.y, cell, lh));
                 (visible_now, ime)
             } else {
                 (false, None)
@@ -624,12 +617,11 @@ impl App {
         (!out.is_empty()).then_some(out)
     }
 
-    /// 帧前规划是否可走「单窗格像素搬移 / 行级局部重绘 / 0px 尾帧跳过」快路径。
+    /// 帧前规划是否可走「单窗格像素搬移 / 行级局部重绘」快路径。
     pub(crate) fn plan_scroll_or_pty_blit(
         &self,
         scale: f32,
         window_rect: Rect,
-        allow_skip_frame: bool,
         cur_panes: &[PaneViewportSnapshot],
     ) -> ScrollBlitPlan {
         let state = &self.runtime_caches.render_cache.scroll_blit;
@@ -717,11 +709,7 @@ impl App {
         let active_ime_cursor = active_snap.and_then(|p| p.ime_cursor);
 
         let Some((idx, dy_px)) = changed_idx else {
-            return if allow_skip_frame {
-                ScrollBlitPlan::SkipFrame
-            } else {
-                ScrollBlitPlan::Fallback
-            };
+            return ScrollBlitPlan::Fallback;
         };
 
         let prev = &state.panes[idx];
@@ -874,11 +862,7 @@ impl App {
         }
         let FrameDamage::Partial(checked_rects) = total_check else {
             // `None` 表示零受损（例如后台滚动了视口外行），`Full` 表示超过 3 槽位。
-            return if total_check.is_none() && !scroll_moved && allow_skip_frame {
-                ScrollBlitPlan::SkipFrame
-            } else {
-                ScrollBlitPlan::Fallback
-            };
+            return ScrollBlitPlan::Fallback;
         };
         let total_area: f32 = checked_rects
             .iter()
@@ -1138,5 +1122,101 @@ mod tests {
         let a = fast.snapshot().expect("fast snapshot");
         let b = reference.snapshot().expect("reference snapshot");
         assert_eq!(a.pixels, b.pixels, "稳态 Toast 叠在上方时 scroll_next_frame 必须与整帧重绘逐像素一致");
+    }
+
+    #[test]
+    fn offscreen_scroll_next_frame_with_sticky_band_matches_full_redraw() {
+        use cpui_render::{Color, Font, Renderer};
+
+        let (w, h, scale) = (240.0_f32, 180.0_f32, 2.0_f32);
+        let frame_bg = Color::hex(0x1e2127);
+        let pane_bg = Color::hex(0x252930);
+        let fg = Color::hex(0xced3db);
+        let shadow = Color::hex(0x000000).alpha(0.5);
+        let card = Rect::new(8.0, 8.0, 224.0, 164.0);
+        let pad = 8.0_f32;
+        let lh = 16.0_f32;
+        let view = Rect::new(card.x + 10.0, card.y + pad, card.w - 20.0, card.h - 2.0 * pad);
+        let band = Rect::new(card.x, card.y, card.w, pad + lh);
+        let scroll_area = align_rect_inward(
+            Rect::new(
+                card.x + 3.5,
+                band.bottom() + STICKY_SHADOW_CLEARANCE,
+                card.w - 11.0,
+                view.bottom() - (band.bottom() + STICKY_SHADOW_CLEARANCE),
+            ),
+            scale,
+        );
+        let sticky_shadow_strip = Rect::new(
+            scroll_area.x,
+            band.bottom(),
+            scroll_area.w,
+            scroll_area.y - band.bottom(),
+        );
+        let base = [(card, pane_bg)];
+
+        let draw_scene = |frame: &mut cpui_render::Frame<'_>, scroll_px: f32| {
+            frame.base(&base);
+            let origin = snap_to_pixel(view.y - scroll_px, scale);
+            let font = Font::mono(12.0);
+            let m = frame.metrics(font);
+            for row in 0..16 {
+                let y = origin + row as f32 * lh;
+                if y + lh <= view.y || y >= view.bottom() {
+                    continue;
+                }
+                let baseline = snap_to_pixel(
+                    y + (lh - (m.ascent + m.descent)) / 2.0 + m.ascent,
+                    scale,
+                );
+                frame.cell_ascii_run(
+                    font,
+                    (view.x, baseline),
+                    m.cell,
+                    "output line scrolling under sticky",
+                    fg,
+                    view,
+                );
+            }
+            let covered = frame.covered(band, 0.0);
+            let content = Rect::new(card.x, band.y, card.w, card.bottom() - band.y);
+            frame.within(content, |frame| {
+                frame.shadow(band, 0.0, 6.0, 0.0, shadow, Some(covered));
+            });
+            frame.surface_clipped(band, 0.0, pane_bg, card);
+            let sticky_row = Rect::new(view.x, band.bottom() - lh, view.w, lh);
+            let baseline = snap_to_pixel(
+                sticky_row.y + (lh - (m.ascent + m.descent)) / 2.0 + m.ascent,
+                scale,
+            );
+            frame.cell_ascii_run(
+                font,
+                (sticky_row.x, baseline),
+                m.cell,
+                "$ cargo test --offline",
+                fg,
+                Rect::new(view.x, band.y, view.w, band.h),
+            );
+        };
+
+        let Ok(mut fast) = Renderer::offscreen(w, h, scale, frame_bg) else {
+            return;
+        };
+        let Ok(mut reference) = Renderer::offscreen(w, h, scale, frame_bg) else {
+            return;
+        };
+        fast.base_next_frame(&base);
+        fast.draw(|frame| draw_scene(frame, 0.0));
+        let dy = -6.0_f32;
+        fast.base_next_frame(&base);
+        fast.scroll_next_frame(scroll_area, 0.0, dy);
+        fast.damage_next_frame(sticky_shadow_strip);
+        fast.draw(|frame| draw_scene(frame, 6.0));
+
+        reference.base_next_frame(&base);
+        reference.draw(|frame| draw_scene(frame, 6.0));
+        let a = fast.snapshot().expect("fast snapshot");
+        let b = reference.snapshot().expect("reference snapshot");
+        assert_eq!(a.pixels, b.pixels, "吸顶命令行 + base_next_frame + scroll_next_frame 必须与整帧重绘逐像素一致");
     }
 }

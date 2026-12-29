@@ -584,29 +584,6 @@ fn draw_pane_toolbar(
     Some(base_bar)
 }
 
-/// 在视口顶部应用纯视图层平滑滚动偏移（行，不修改 `tab.scroll`）。
-pub(crate) fn apply_smooth_scroll_viewport(
-    first0: u64,
-    cut0: f32,
-    smooth_rows: f32,
-    view_y: f32,
-    lh: f32,
-) -> (u64, f32) {
-    if smooth_rows <= 0.0 {
-        return (first0, view_y - cut0 * lh);
-    }
-    let delta = smooth_rows - cut0;
-    if delta <= 0.0 {
-        return (first0, view_y + delta * lh);
-    }
-    let extra = delta.ceil() as u64;
-    if extra <= first0 {
-        (first0 - extra, view_y - (extra as f32 - delta) * lh)
-    } else {
-        (0, view_y)
-    }
-}
-
 /// 绘制单个终端窗格，返回光标、重启按钮与行内 Agent 锚点信息。
 fn draw_pane(
     app: &App,
@@ -644,10 +621,8 @@ fn draw_pane(
         .and_then(|id| tab.blocks.iter().find(|b| b.id == id));
     let hover_band = if is_active_pane { app.tabs_state.header_state.hover_state.hover_band } else { None };
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
-    let (first0, cut0) = tab.viewport();
-    let smooth = app.pane_smooth_scroll_offset_for(tab);
-    let (first, raw_origin) = apply_smooth_scroll_viewport(first0, cut0, smooth, view.y, lh);
-    let origin = crate::app::scroll_blit::snap_to_pixel(raw_origin, frame.scale());
+    let (first, cut) = tab.viewport();
+    let origin = crate::app::scroll_blit::snap_to_pixel(view.y - cut * lh, frame.scale());
     enum PaneSelection {
         None,
         Rect(u64, u64, usize, usize),
@@ -924,7 +899,7 @@ fn draw_pane(
     } else {
         None
     };
-    let ime = (focused && smooth <= 0.0).then(|| Rect::new(anchor.max(view.x), y, cell, lh));
+    let ime = focused.then(|| Rect::new(anchor.max(view.x), y, cell, lh));
     PaneDrawResult {
         ime_cursor: ime,
         cursor_rect,
@@ -1475,36 +1450,5 @@ mod tests {
         assert!(super::rects_overlap(bar, Rect::new(110.0, 10.0, 8.0, 18.0)));
         assert!(!super::rects_overlap(bar, Rect::new(92.0, 10.0, 8.0, 18.0)));
         assert!(!super::rects_overlap(bar, Rect::new(110.0, 34.0, 8.0, 18.0)));
-    }
-
-    #[test]
-    fn apply_smooth_scroll_viewport_handles_cut_and_top_clamping() {
-        let lh = 20.0;
-        let view_y = 100.0;
-        // 无平滑偏移时保持原有 `viewport()` 坐标。
-        assert_eq!(
-            super::apply_smooth_scroll_viewport(10, 0.25, 0.0, view_y, lh),
-            (10, 95.0)
-        );
-        // `cut0 == 0`：回退 1 行并保留亚像素偏移。
-        assert_eq!(
-            super::apply_smooth_scroll_viewport(10, 0.0, 0.6, view_y, lh),
-            (9, 92.0)
-        );
-        // `smooth <= cut0`：不改变首行，仅降低裁切量。
-        assert_eq!(
-            super::apply_smooth_scroll_viewport(10, 0.75, 0.25, view_y, lh),
-            (10, 90.0)
-        );
-        // `smooth > cut0`：继续向上回退行。
-        assert_eq!(
-            super::apply_smooth_scroll_viewport(10, 0.25, 1.5, view_y, lh),
-            (8, 85.0)
-        );
-        // 超过顶部 `first0` 时钳制到 `(0, view_y)`，不产生顶部空缝。
-        assert_eq!(
-            super::apply_smooth_scroll_viewport(1, 0.0, 3.0, view_y, lh),
-            (0, view_y)
-        );
     }
 }

@@ -208,7 +208,6 @@ impl TincApp {
                     elevated_panes: HashSet::new(),
                     external_writes: HashMap::new(),
                     bell_flashes: HashMap::new(),
-                    smooth_scrolls: HashMap::new(),
                 }),
                 header_state: Box::new(HeaderState {
                     header_hits: Vec::new(),

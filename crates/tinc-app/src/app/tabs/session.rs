@@ -519,7 +519,7 @@ impl TincApp {
             Some((out, path)) => (Some(out.name), path, Some(out.record)),
             None => (None, None, None),
         };
-        let env = local_env(&self.config, self.window_host.window_key, pane_id);
+        let env = self.pane_local_env(pane_id);
         let spawn_msg = ToHelper::Spawn {
             tab: pane_id,
             program,
@@ -694,7 +694,7 @@ impl TincApp {
                     Some(out) => (Some(out.name), out.replay, Some(out.record)),
                     None => (None, Vec::new(), None),
                 };
-                let mut env = local_env(&self.config, self.window_host.window_key, id);
+                let mut env = self.pane_local_env(id);
                 for (k, v) in req.env {
                     let k_bytes = k.into_bytes();
                     env.retain(|(ek, _)| *ek != k_bytes);
