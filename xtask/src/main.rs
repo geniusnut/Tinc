@@ -171,8 +171,8 @@ pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
 }
 
 /// 校验仓库已彻底脱离 `vendor/winc` 子模块依赖：
-/// 1. `crates/`、`shims/`、`xtask/` 下不得残留符号链接；
-/// 2. `Cargo.toml`、`crates/`、`shims/`、`xtask/` 中不得残留 `vendor/winc` 源码或路径引用；
+/// 1. `crates/`、`xtask/` 下不得残留符号链接；
+/// 2. `Cargo.toml`、`crates/`、`xtask/` 中不得残留 `vendor/winc` 源码或路径引用；
 /// 3. `upstream/winc.toml` 中 `[mappings]` 登记的每个本地映射路径均须真实存在。
 fn check_links() -> Result<(), String> {
     let root_dir = root();
@@ -180,7 +180,6 @@ fn check_links() -> Result<(), String> {
     let mut vendor_refs = Vec::new();
     let mut dirs = vec![
         root_dir.join("crates"),
-        root_dir.join("shims"),
         root_dir.join("xtask"),
     ];
     let root_cargo = root_dir.join("Cargo.toml");

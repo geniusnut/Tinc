@@ -49,10 +49,10 @@ impl ThemeEntry {
             }
         })?;
         let root = winc_config::files::canonicalize(root).map_err(|error| error.to_string())?;
-        if !path.starts_with(&root) || !winc_backend::fs::is_file(&path) {
+        if !path.starts_with(&root) || !path.is_file() {
             return Err(t!("settings-plugin-invalid-package").to_owned());
         }
-        let text = winc_backend::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         let id = format!(
             "plugin:{plugin}/{}",
             relative.to_string_lossy().replace('\\', "/")

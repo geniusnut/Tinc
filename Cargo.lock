@@ -2347,11 +2347,10 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "regex-lite",
  "ropey",
  "tempfile",
  "tinc-pty",
- "tinc-stub-backend",
- "tinc-stub-editor",
  "tinc-stub-i18n",
  "tinc-stub-preview",
  "tinc-version",
@@ -2379,17 +2378,6 @@ dependencies = [
  "libc",
  "tinc-version",
  "winc-pty",
-]
-
-[[package]]
-name = "tinc-stub-backend"
-version = "0.0.0"
-
-[[package]]
-name = "tinc-stub-editor"
-version = "0.0.0"
-dependencies = [
- "regex-lite",
 ]
 
 [[package]]
@@ -2440,7 +2428,6 @@ version = "0.0.0"
 dependencies = [
  "cpui-render",
  "roxmltree 0.20.0",
- "tinc-stub-backend",
  "tinc-stub-i18n",
  "tinc-winc-config",
  "winc-core",

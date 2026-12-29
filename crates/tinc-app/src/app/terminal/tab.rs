@@ -180,7 +180,7 @@ pub(crate) struct TermTab {
     /// 保存最近输出的文件名（见 `App::terminal_outputs_dir`）；不保存时为 `None`。
     pub output: Option<String>,
     /// 启动此终端时连接的 SSH 主机；本机、WSL 和任务终端为 `None`。
-    pub(crate) remote_target: Option<winc_backend::Target>,
+    pub(crate) remote_target: Option<crate::winc_backend::Target>,
     /// 标签上是否显示主机：终端的主机不是打开的目录所在的主机。
     host_shown: bool,
     /// 要显示主机时、没有用户起的名字的标签上的名字，含主机。其余情况为空。
@@ -649,7 +649,7 @@ impl TermTab {
     }
 
     /// 记下这个终端连接的 SSH 主机。
-    pub(crate) fn set_remote_target(&mut self, target: Option<winc_backend::Target>) {
+    pub(crate) fn set_remote_target(&mut self, target: Option<crate::winc_backend::Target>) {
         self.remote_target = target;
         self.refresh_remote_label();
     }

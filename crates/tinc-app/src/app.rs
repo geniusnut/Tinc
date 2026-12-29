@@ -131,7 +131,7 @@ impl SplitLimit {
 
 use cpui_render::{Color, Font, FontSystem, Metrics, Rect, Renderer};
 use winc_config::{Config, OptionAsMeta, TerminalRightClick, ThemeChoice, WindowFrame};
-use winc_editor::TextSearch;
+use crate::winc_editor::TextSearch;
 use winc_i18n::t;
 
 use winc_pty::client::{Client, Poll};

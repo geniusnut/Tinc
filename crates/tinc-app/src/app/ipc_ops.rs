@@ -1720,7 +1720,7 @@ mod tests {
                 },
             );
             tab.process = "ssh".to_owned();
-            tab.remote_target = Some(winc_backend::Target::new("prod"));
+            tab.remote_target = Some(crate::winc_backend::Target::new("prod"));
             tab.blocks.push(Block {
                 id: 1,
                 prompt: 0,
@@ -1828,7 +1828,7 @@ mod tests {
 
         // `remote_target` 已设置但 `process` 为空时，外层 `ssh prod` 命令块同样视为不忙碌。
         let mut remote_empty_proc = make_tab("", Some("ssh prod"));
-        remote_empty_proc.remote_target = Some(winc_backend::Target::new("prod"));
+        remote_empty_proc.remote_target = Some(crate::winc_backend::Target::new("prod"));
         assert_eq!(super::pane_effective_busy(&remote_empty_proc), None);
         assert_eq!(super::pane_effective_mark(&remote_empty_proc), None);
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "shims/*", "xtask"]
+members = ["crates/*", "xtask"]
 default-members = ["crates/tinc"]
 
 [workspace.package]
@@ -14,7 +14,7 @@ repository = "https://github.com/neithern/Tinc"
 # Tinc 自有 crate
 tinc-app = { path = "crates/tinc-app" }
 tinc-pty = { path = "crates/tinc-pty" }
-winc-version = { package = "tinc-version", path = "shims/winc-version" }
+winc-version = { package = "tinc-version", path = "crates/winc-version" }
 
 # 内化的 Winc 基础 crate（已脱离 Winc 子模块，经 upstream/winc.toml 追踪上游）
 winc-core = { path = "crates/winc-core" }

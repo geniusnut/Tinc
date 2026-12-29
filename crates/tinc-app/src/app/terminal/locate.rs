@@ -42,7 +42,7 @@ impl Location {
     pub(super) fn resolve(&self, root: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
         let path = reported_path(root, PathBuf::from(&self.path))?;
         Some(match cwd {
-            Some(dir) if !path.is_absolute() => winc_backend::join(dir, path.to_str()?),
+            Some(dir) if !path.is_absolute() => crate::winc_backend::join(dir, path.to_str()?),
             _ => path,
         })
     }
@@ -374,7 +374,7 @@ pub(super) fn position(text: &[char], at: usize) -> Option<(usize, Option<usize>
                 return None;
             }
             let fragment: String = text[at + 1..stop].iter().collect();
-            let pos = winc_editor::goto::parse_anchor(&fragment)?;
+            let pos = crate::winc_editor::goto::parse_anchor(&fragment)?;
             let line = usize::try_from(pos.line).ok()?;
             Some((line, pos.col, stop))
         }

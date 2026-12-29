@@ -323,7 +323,7 @@ impl TincApp {
             pane.cwd = cwd.clone();
             pane.name = saved_tab.name.clone();
             pane.shell = pane_shell;
-            pane.remote_target = pane_remote_target.as_deref().map(winc_backend::Target::new);
+            pane.remote_target = pane_remote_target.as_deref().map(crate::winc_backend::Target::new);
             if immediate {
                 let output_name = self.restore_or_spawn_local_pane(
                     id,
@@ -719,7 +719,7 @@ impl TincApp {
                 let remote_target = req
                     .ssh_session
                     .as_ref()
-                    .map(|session| winc_backend::Target::new(session.display_host.clone()));
+                    .map(|session| crate::winc_backend::Target::new(session.display_host.clone()));
                 (output_name, remote_target)
             };
             if let Some(session) = req.ssh_session {

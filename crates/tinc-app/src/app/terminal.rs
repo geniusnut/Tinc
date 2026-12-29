@@ -28,10 +28,10 @@ pub(super) mod helper {
 
     /// 过滤跨主机网络/虚拟路径后返回终端报告的路径。
     pub(super) fn reported_path(root: Option<&Path>, path: PathBuf) -> Option<PathBuf> {
-        if winc_backend::is_remote(&path) {
+        if crate::winc_backend::is_remote(&path) {
             return None;
         }
-        if path.to_str().is_some_and(winc_backend::names_host)
+        if path.to_str().is_some_and(crate::winc_backend::names_host)
             && !root.is_some_and(|r| path.starts_with(r))
         {
             return None;

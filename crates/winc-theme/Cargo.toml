@@ -15,7 +15,6 @@ cpui-render.workspace = true
 roxmltree.workspace = true
 winc-core.workspace = true
 winc-config = { package = "tinc-winc-config", path = "../winc-config" }
-winc-backend = { package = "tinc-stub-backend", path = "../winc-backend" }
 winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
 
 [lints]

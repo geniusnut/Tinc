@@ -1,16 +1,4 @@
-//! `tinc-app` 用的轻量 `winc-editor` 桩实现。
-
-use std::path::Path;
-use std::time::Duration;
-
-/// 首次搜索时间片（毫秒）。
-pub const FIRST_SEARCH_SLICE: Duration = Duration::from_millis(8);
-/// 后续增量搜索时间片（毫秒）。
-pub const SEARCH_SLICE: Duration = Duration::from_millis(8);
-
-/// 文档编号占位类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DocumentId(pub u64);
+//! `tinc-app` 内部精简的 `winc_editor` 模块（原 `shims/winc-editor` 合并而来，仅保留终端查找与行号锚点解析）。
 
 /// 轻量文本查找器（使用 `regex-lite` + 原生子串扫描，避免引入 `winc-search` / `fancy-regex` / 全量 Unicode 正则表）。
 #[derive(Debug, Clone)]
@@ -160,28 +148,6 @@ pub mod goto {
         pub col: Option<usize>,
     }
 
-    /// 拆分 `path:line[:col]`。
-    pub fn split_position(text: &str) -> (&str, Option<TargetPos>) {
-        let mut parts = text.rsplitn(3, ':');
-        let last = parts.next().unwrap_or("");
-        let prev = parts.next();
-        let rest = parts.next();
-        if let (Some(line_str), Some(head)) = (prev, rest)
-            && let (Ok(line), Ok(col)) = (line_str.parse::<u32>(), last.parse::<usize>())
-            && line > 0
-            && col > 0
-        {
-            return (head, Some(TargetPos { line, col: Some(col) }));
-        }
-        if let Some(head) = prev
-            && let Ok(line) = last.parse::<u32>()
-            && line > 0
-        {
-            return (head, Some(TargetPos { line, col: None }));
-        }
-        (text, None)
-    }
-
     /// 解析 `#L42`、`#L42C5`、`#L12C5-L20C9`、`#42` 形式的行号锚点（与上游 `winc-editor` 对齐）。
     pub fn parse_anchor(fragment: &str) -> Option<TargetPos> {
         let point = |text: &str| -> Option<(u32, Option<usize>)> {
@@ -208,45 +174,6 @@ pub mod goto {
         }
         Some(TargetPos { line, col })
     }
-}
-
-/// Windows WSL 路径占位模块。
-pub mod wsl {
-    use std::path::{Path, PathBuf};
-
-    /// WSL 路径定位结果。
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Place {
-        /// 发行版名称。
-        pub distro: String,
-        /// 发行版内路径。
-        pub path: String,
-    }
-
-    /// 识别 WSL 路径；纯本地模式暂返回 `None`。
-    pub fn locate(_path: &Path) -> Option<Place> {
-        None
-    }
-
-    /// 将终端路径换算为宿主路径。
-    pub fn from_terminal(_root: &Path, path: PathBuf) -> PathBuf {
-        path
-    }
-}
-
-/// 后台任务轻量封装。
-pub mod background {
-    /// 在独立后台线程执行阻塞任务。
-    pub fn spawn_blocking(job: impl FnOnce() + Send + 'static) {
-        let _ = std::thread::spawn(job);
-    }
-}
-
-/// 返回路径用于展示的文件名。
-pub fn display_name(path: &Path) -> std::borrow::Cow<'_, str> {
-    path.file_name()
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_else(|| path.to_string_lossy())
 }
 
 #[cfg(test)]

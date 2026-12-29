@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 winc-emoji.workspace = true
-winc-core-min = { package = "tinc-winc-core-min", path = "../../shims/winc-core-min" }
+winc-core-min = { package = "tinc-winc-core-min", path = "../winc-core-min" }
 ropey.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true

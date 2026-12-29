@@ -41,8 +41,14 @@ pub(crate) mod worker;
 #[allow(dead_code, missing_docs, unused_imports)]
 pub(crate) mod icons;
 
-/// 复用的上游 `winc-theme` 主题与配色 crate（零拷贝封装于 `shims/winc-theme`）。
+/// 复用的上游 `winc-theme` 主题与配色 crate（位于 `crates/winc-theme`）。
 pub(crate) use winc_theme as theme;
+
+/// 内部精简的远端主机标识与本地路径辅助（原 `shims/winc-backend` 合并而来）。
+pub(crate) mod winc_backend;
+
+/// 内部精简的文本查找与行号锚点解析（原 `shims/winc-editor` 合并而来）。
+pub(crate) mod winc_editor;
 
 /// 直接挂载 `winc-app` 的单行/多行输入框模块（通过符号链接保持 `field/tests.rs` 子模块解析）。
 #[allow(dead_code)]
