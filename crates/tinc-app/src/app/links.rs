@@ -335,10 +335,6 @@ impl TincApp {
 
     /// 打开 `⌘+点击` 或 Hint 模式命中的链接：URL 直接打开；本地路径按默认关联编辑器协议跳转行列号，
     /// 对会被直接执行的可执行文件先弹出内置确认框，其余回退系统默认应用；SSH 远端路径后台拉取并预览。
-    pub(super) fn open_hovered_link(&mut self, link: HoveredLink) {
-        self.open_link_target(link.target);
-    }
-
     pub(super) fn open_link_target(&mut self, target: LinkTarget) {
         match target {
             LinkTarget::Url(uri) => open_url(&uri),

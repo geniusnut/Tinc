@@ -195,12 +195,6 @@ impl PtyTransport {
             Self::Daemon(client) => Some(client.socket_path()),
         }
     }
-
-    /// 当前连接是否走守护进程模式。
-    #[allow(dead_code)]
-    pub(crate) const fn is_daemon(&self) -> bool {
-        matches!(self, Self::Daemon(_))
-    }
 }
 
 impl TincApp {
@@ -519,16 +513,11 @@ impl TincApp {
         )
     }
 
-    /// 判断窗格在「后台保活」策略下是否属于活跃终端（`BusyOnly` 模式据此保留会话）。
-    pub(crate) fn is_pane_active_for_keep_alive(&self, pane: &TermTab) -> bool {
-        self.pane_session_activity(pane).is_active()
-    }
-
     /// 判定优雅关窗/退出时指定窗格的 `pty-daemon` 会话是否应保留（Detach）；返回 `false` 时应回收（Kill）。
     pub(super) fn should_keep_daemon_pane_on_close(&self, pane: &TermTab) -> bool {
         should_keep_daemon_session(
             self.prefs_state.prefs.local_keep_alive,
-            self.is_pane_active_for_keep_alive(pane),
+            self.pane_session_activity(pane).is_active(),
             pane.ended.is_some(),
         )
     }

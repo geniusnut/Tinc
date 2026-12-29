@@ -48,11 +48,6 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
 const CLI_MANUAL_INTRO_ZH: &str = "Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）";
 const CLI_MANUAL_INTRO_EN: &str = "Tinc standalone terminal CLI (for AI Coding Agents & automation scripts)";
 
-/// 命令行手册开头的简介（按当前界面语言）。
-fn manual_intro() -> &'static str {
-    crate::i18n::tr(CLI_MANUAL_INTRO_ZH, CLI_MANUAL_INTRO_EN)
-}
-
 /// 统一纯文本手册源（`## 分组标题` / 无缩进条目 / 两空格缩进说明）。
 /// 修改这里会同时更新 `tinc --help` 与界面「使用手册 → 命令行」。
 const CLI_MANUAL_ZH: &str = "\
@@ -187,7 +182,7 @@ pub(crate) fn parse_manual_sections(text: &str) -> Vec<(&str, Vec<(&str, &str)>)
 
 /// 按当前界面语言生成 CLI `--help` 文本；内容来自与界面手册共用的纯文本源。
 pub(crate) fn help_text() -> String {
-    let mut out = String::from(manual_intro());
+    let mut out = String::from(crate::i18n::tr(CLI_MANUAL_INTRO_ZH, CLI_MANUAL_INTRO_EN));
     for (title, entries) in parse_manual_sections(manual_text()) {
         out.push_str("\n\n");
         out.push_str(title);

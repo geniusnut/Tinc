@@ -94,17 +94,8 @@ impl TincApp {
         f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0
     }
 
-    /// 采用新配置（本窗口修改或外部调用时按需重载共享字体系统）。
-    pub fn adopt_config(&mut self, config: Config) {
-        self.adopt_config_inner(config, true);
-    }
-
-    /// 采用其他窗口广播过来的配置；若源窗口已通过共享 `FontSystem` 就地重载字体，仅标记本窗口渲染器失效而不重复加载字体。
-    pub(crate) fn adopt_synced_config(&mut self, config: Config, fonts_already_applied: bool) {
-        self.adopt_config_inner(config, !fonts_already_applied);
-    }
-
-    fn adopt_config_inner(&mut self, config: Config, reload_fonts: bool) {
+    /// 采用新配置；`reload_fonts` 为 `false` 时（跨窗口同步且源窗口已就地重载共享 `FontSystem`）仅标记本窗口渲染器失效而不重复加载字体。
+    pub(crate) fn adopt_config(&mut self, config: Config, reload_fonts: bool) {
         let fonts_changed = self.prefs_state.settings_sync.applied_config.ui_font != config.ui_font
             || self.prefs_state.settings_sync.applied_config.ui_font_weight != config.ui_font_weight
             || self.prefs_state.settings_sync.applied_config.terminal_font != config.terminal_font
@@ -596,11 +587,6 @@ impl TincApp {
         }
     }
 
-    /// 取消设置页自定义 Agent 行内重命名。
-    pub(super) fn cancel_custom_agent_rename(&mut self) {
-        self.settings.clear_custom_agent_rename();
-    }
-
     /// 提交设置页「附加 CLI 参数」输入框内容并防抖持久化到 `config.json`。
     pub(super) fn commit_agent_extra_args(&mut self) {
         let next = self.settings.agent_extra_args.text().trim().to_owned();
@@ -639,15 +625,10 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 取消字重步进数值直接编辑并还原输入缓冲。
-    pub(super) fn cancel_stepper_value_edit(&mut self) {
-        self.settings.clear_stepper_value_edit();
-    }
-
     /// 应用本窗口的配置变更并广播给其他窗口；`config.json` 由外壳权威快照合并后统一原子写回。
     pub(super) fn save_config(&mut self) {
         let cfg = (*self.config).clone();
-        self.adopt_config(cfg);
+        self.adopt_config(cfg, true);
         self.runtime_caches.timers.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
         self.notify_settings_changed();
     }

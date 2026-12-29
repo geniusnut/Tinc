@@ -42,11 +42,6 @@ fn releases_latest_url() -> String {
     format!("https://github.com/{GITHUB_REPO}/releases/latest")
 }
 
-/// 构造 GitHub Releases 最新版 API URL（重定向探测失败时的回退源）。
-fn releases_latest_api_url() -> String {
-    format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
-}
-
 /// 构造指定版本 Release API URL（用于拉取更新日志）；版本号必须是严格的
 /// `major.minor.patch` 发布版本，否则返回 `None`。
 fn release_tag_api_url(version: &str) -> Option<String> {
@@ -927,7 +922,14 @@ fn check_for_updates_blocking() -> UpdateCheckOutcome {
                 match probe_release_assets_ready(&latest, &asset_name, sums_name) {
                     AssetProbe::Ready => {}
                     AssetProbe::NotReady => {
-                        return match find_latest_ready_release(&current, &spec) {
+                        let ready = fetch_github_release_api(&releases_list_api_url(10)).and_then(
+                            |body| {
+                                parse_latest_ready_release_from_json(&body, &current, |ver| {
+                                    spec.assets_for(ver)
+                                })
+                            },
+                        );
+                        return match ready {
                             Some((ready_ver, ready_url, ready_notes)) => {
                                 UpdateCheckOutcome::Available {
                                     latest: ready_ver,
@@ -1048,15 +1050,6 @@ fn probe_release_assets_ready(version: &str, asset_name: &str, sums_name: &str) 
         AssetProbe::Ready => probe_http_asset_exists(&asset_url),
         other => other,
     }
-}
-
-/// 当最新 Release 尚未上传当前平台产物时，从最近正式 Release 列表中查找最新且产物齐全的版本。
-fn find_latest_ready_release(
-    current: &str,
-    spec: &ReleaseAssetSpec,
-) -> Option<(String, String, Option<String>)> {
-    let body = fetch_github_release_api(&releases_list_api_url(10))?;
-    parse_latest_ready_release_from_json(&body, current, |ver| spec.assets_for(ver))
 }
 
 /// 从 GitHub Releases 列表 API JSON 中查找高于 `current` 且包含所需产物与校验和的最新正式版本，
@@ -1248,7 +1241,8 @@ fn fetch_latest_release() -> Option<(String, String, Option<String>)> {
         }
     }
 
-    let body = fetch_github_release_api(&releases_latest_api_url())?;
+    let latest_api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let body = fetch_github_release_api(&latest_api_url)?;
     parse_github_release_json(&body)
 }
 

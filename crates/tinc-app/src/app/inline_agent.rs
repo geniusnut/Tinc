@@ -179,9 +179,14 @@ impl InlineAgentState {
         }
     }
 
-    /// 清除指定窗格的单次 `?` 快捷指令运行态。
-    pub(crate) fn clear_running(&mut self, pane_id: u16) {
+    /// 清除指定窗格的所有按窗格维度存储的状态（Vi `Esc` 抑制、运行态、已选 Agent、续接记录、空提示符列与暂存草稿）。
+    pub(crate) fn clear_pane(&mut self, pane_id: u16) {
+        self.clear_vi_esc(pane_id);
         self.running_panes.retain(|e| e.pane_id != pane_id);
+        self.pane_agents.retain(|(id, _)| *id != pane_id);
+        self.pane_sessions.retain(|(id, _, _)| *id != pane_id);
+        self.prompt_idle_cols.retain(|e| e.pane_id != pane_id);
+        self.stashed.retain(|p| p.pane_id != pane_id);
     }
 
     /// 同步单个窗格的快捷指令运行态；返回 `true` 表示应兜底显示忙碌状态。
@@ -230,11 +235,6 @@ impl InlineAgentState {
         }
     }
 
-    /// 清除指定窗格记录的目标 Agent。
-    pub(crate) fn clear_pane_agent(&mut self, pane_id: u16) {
-        self.pane_agents.retain(|(id, _)| *id != pane_id);
-    }
-
     /// 判断指定窗格在当前 `(target, cwd)` 下是否存在可续接的上一轮快捷指令会话。
     pub(crate) fn can_continue_pane(
         &self,
@@ -265,11 +265,6 @@ impl InlineAgentState {
         } else {
             self.pane_sessions.push((pane_id, target, cwd));
         }
-    }
-
-    /// 清除指定窗格记录的快捷指令续接上下文。
-    pub(crate) fn clear_pane_session(&mut self, pane_id: u16) {
-        self.pane_sessions.retain(|(id, _, _)| *id != pane_id);
     }
 
     /// 记录或刷新指定窗格在当前 OSC 133 空提示符上的光标列；用户已开始输入后不再随异步重绘前移。
@@ -334,11 +329,6 @@ impl InlineAgentState {
                 && e.abs_line == abs_line
                 && e.col == col
         })
-    }
-
-    /// 清除指定窗格的 OSC 133 空提示符空闲列记录。
-    pub(crate) fn clear_prompt_idle_col(&mut self, pane_id: u16) {
-        self.prompt_idle_cols.retain(|e| e.pane_id != pane_id);
     }
 
     /// 记录最近一次由键盘事件处理 `?` / `？` 的时刻，用于一次性抑制随后紧邻到达的重复 `Ime::Commit`。
@@ -562,11 +552,6 @@ fn split_line_at_col(line: &str, cursor_col: usize) -> (&str, &str, usize) {
 #[inline]
 fn after_has_adjacent_command(after: &str) -> bool {
     !after.trim().is_empty() && !after.starts_with("  ")
-}
-
-/// 判断光标右侧是否紧邻非空白命令文本（排除与光标间隔 ≥2 个空格的右侧 `RPROMPT`）。
-fn has_adjacent_command_after_cursor(line_text: &str, cursor_col: usize) -> bool {
-    after_has_adjacent_command(split_line_at_col(line_text, cursor_col).1)
 }
 
 /// 若窗格当前光标落在尚未回车、无输出的最新 OSC 133 提示符块上，返回该块引用。
@@ -973,7 +958,7 @@ impl TincApp {
                 .agent_panel
                 .inline_agent
                 .is_at_osc133_idle_col(tab.id, b.id, cursor_abs_line, tab.cursor.col)
-        }) && !has_adjacent_command_after_cursor(&line_text, cursor_col);
+        }) && !after_has_adjacent_command(split_line_at_col(&line_text, cursor_col).1);
         let on_empty_prompt =
             at_osc133_idle_col || is_empty_prompt_line(&line_text, cursor_col, has_osc133_prompt);
         let has_custom_shortcut = self.has_custom_inline_agent_shortcut();
@@ -1415,12 +1400,7 @@ impl TincApp {
 
     /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令、续接记录与 Vi `Esc` 抑制态。
     pub(crate) fn discard_inline_agent_for_pane(&mut self, pane_id: u16) {
-        self.tabs_state.agent_panel.inline_agent.clear_vi_esc(pane_id);
-        self.tabs_state.agent_panel.inline_agent.clear_pane_agent(pane_id);
-        self.tabs_state.agent_panel.inline_agent.clear_pane_session(pane_id);
-        self.tabs_state.agent_panel.inline_agent.clear_prompt_idle_col(pane_id);
-        self.tabs_state.agent_panel.inline_agent.clear_running(pane_id);
-        self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+        self.tabs_state.agent_panel.inline_agent.clear_pane(pane_id);
         if self
             .tabs_state.agent_panel.inline_agent
             .active

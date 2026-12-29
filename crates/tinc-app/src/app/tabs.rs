@@ -194,7 +194,7 @@ impl TincApp {
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
             if !self.window_host.flags.is_quick_terminal
-                && let Some(snapshot) = self.snapshot_state()
+                && let Some(snapshot) = self.snapshot_window(SnapshotMode::Runtime)
                 && !snapshot.tabs.is_empty()
             {
                 self.tabs_state.session_lifecycle.restore_state = Some(Box::new(snapshot));

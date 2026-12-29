@@ -744,16 +744,6 @@ impl TincApp {
         None
     }
 
-    /// 返回窗口坐标 `(x, y)` 命中的活动标签内窗格 ID（无匹配时为 `None`）。
-    pub(super) fn pane_id_at(&self, x: f32, y: f32) -> Option<u16> {
-        self.pane_and_rect_at(x, y).map(|(pane, _)| pane.id)
-    }
-
-    /// 返回第 `index` 条分隔线的方向轴，用于切换左右/上下调整光标。
-    pub(super) fn split_divider_axis(&self, index: usize) -> Option<SplitAxis> {
-        self.split_dividers().get(index).map(|d| d.axis)
-    }
-
     pub(super) fn split_at(&self, x: f32, y: f32) -> Option<usize> {
         self.split_dividers().iter().position(|div| {
             let r = div.rect;

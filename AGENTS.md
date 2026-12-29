@@ -78,7 +78,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
   - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` & `app/paste/{ssh_control,ssh_upload}.rs` / `app/remote_collab.rs` / `app/ssh_config.rs` / `app/connect_sources.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传、远端能力静默探测与文件预览、`~/.ssh/config` 与 Docker/`hc` 按需连接源发现。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` & `app/settings/prefs/{agent_probe,persist}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
-  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并在 `app/render_loop.rs` 的 `has_visible_probe_spinner` 中按可见性驱动不确定态动画帧。
+  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并在 `app/render_loop.rs` 的 `spinner_targets()` 中按可见性驱动不确定态动画帧。
   - `ipc.rs` & `ipc/{server,client,watch}.rs`（复导出 `winc_json::JsonWriter`，短请求线程池与独立单线程 `WatchBroadcaster` 隔离，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`

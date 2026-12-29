@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// 当前可见的转菊花/不确定进度条来源分类，供 `has_visible_probe_spinner` 与
+/// 当前可见的转菊花/不确定进度条来源分类，供动画驱动判定与
 /// 局部脏区判定共享同一套来源判断，避免两处条件漂移。
 #[derive(Clone, Copy, Default)]
 struct SpinnerTargets {
@@ -53,11 +53,6 @@ impl TincApp {
     /// 终端视口纯滚动重绘请求（保留 `scroll_blit` 基线，供 `redraw()` 判定 `scroll_next_frame`）。
     pub(super) fn request_scroll_redraw(&mut self, cause: perf::RedrawCause) {
         self.request_redraw_inner(cause, false, false);
-    }
-
-    /// 仅因光标闪烁翻转请求局部重绘；若本帧已有其他重绘请求，保持整帧重绘。
-    fn request_blink_redraw(&mut self) {
-        self.request_redraw_inner(perf::RedrawCause::Timer, true, false);
     }
 
     fn request_redraw_inner(
@@ -448,11 +443,6 @@ impl TincApp {
         }
     }
 
-    /// 当前窗口是否正显示按需后台探测转菊花或不确定态进度条（仅窗口未隐藏且实际可见时驱动动画，避免后台窗口空转）。
-    fn has_visible_probe_spinner(&self) -> bool {
-        self.spinner_targets().any()
-    }
-
     /// 除「滚动条淡入/淡出/加宽」以外，是否还有其他过渡动画在播放。
     fn has_other_transition_animation(&self) -> bool {
         if !self.animations_enabled() {
@@ -504,7 +494,7 @@ impl TincApp {
 
     /// 当前是否有可见的转菊花/不确定态进度条动画（单独按约 30fps 驱动，不占 `DisplayLink`）。
     fn has_active_spinner_animation(&self) -> bool {
-        self.animations_enabled() && self.has_visible_probe_spinner()
+        self.animations_enabled() && self.spinner_targets().any()
     }
 
     /// 是否任意动画（过渡类或转菊花类）仍在进行。
@@ -1474,7 +1464,7 @@ impl TincApp {
                 }
             }
         } else if blink_redraw {
-            self.request_blink_redraw();
+            self.request_redraw_inner(perf::RedrawCause::Timer, true, false);
         }
         due
     }

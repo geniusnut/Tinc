@@ -29,11 +29,6 @@ impl TincApp {
         self.runtime_caches.timers.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
     }
 
-    /// 采集当前窗口的会话快照（运行期防抖保存，保留存活 daemon 会话以防崩溃丢恢复）。
-    pub(crate) fn snapshot_state(&mut self) -> Option<state::SavedWindow> {
-        self.snapshot_window(SnapshotMode::Runtime)
-    }
-
     /// 查找尚未完成错峰附加的后台标签窗格所记录的 `(daemon_session, daemon_socket)`。
     fn deferred_daemon_session(&self, pane_id: u16) -> Option<(&str, Option<&str>)> {
         for batch in &self.tabs_state.session_lifecycle.deferred_tab_spawns {

@@ -611,7 +611,7 @@ impl TincApp {
             }
             // 按住 ⌘ 点击 OSC 8、纯文本网址或本地文件/目录路径。
             if let Some(link) = self.link_at(x, y) {
-                self.open_hovered_link(link);
+                self.open_link_target(link.target);
                 return;
             }
             // 点击右侧滚动条热区或滑块：按住变粗并开始拖动（支持多窗格）。

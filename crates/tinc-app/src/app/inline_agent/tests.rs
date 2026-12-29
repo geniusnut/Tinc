@@ -362,7 +362,7 @@ fn prompt_idle_col_tracks_async_redraw_and_freezes_on_input() {
     assert!(state.is_at_osc133_idle_col(pane_id, 11, 45, 12));
 
     // 清除窗格记录
-    state.clear_prompt_idle_col(pane_id);
+    state.clear_pane(pane_id);
     assert!(!state.is_at_osc133_idle_col(pane_id, 11, 45, 12));
 }
 
@@ -580,7 +580,7 @@ fn pane_session_continue_tracks_agent_and_cwd() {
     // 清除窗格后失效
     state.record_pane_session(1, codex.clone(), b"/tmp/b".to_vec());
     assert!(state.can_continue_pane(1, &codex, b"/tmp/b"));
-    state.clear_pane_session(1);
+    state.clear_pane(1);
     assert!(!state.can_continue_pane(1, &codex, b"/tmp/b"));
 }
 
@@ -611,7 +611,7 @@ fn pane_agent_remembered_per_pane_and_cleared_on_close() {
     );
 
     // 关闭窗格后仅清除对应窗格记录
-    state.clear_pane_agent(1);
+    state.clear_pane(1);
     assert_eq!(state.pane_agent(1), None);
     assert_eq!(
         state.pane_agent(2),

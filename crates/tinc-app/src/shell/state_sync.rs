@@ -211,7 +211,7 @@ impl TincShell {
             }
             if slot.app.config.as_ref() != &merged_config {
                 slot.app
-                    .adopt_synced_config(merged_config.clone(), fonts_already_applied);
+                    .adopt_config(merged_config.clone(), !fonts_already_applied);
             }
             if slot.app.prefs_state.prefs != prefs {
                 slot.app.adopt_prefs(prefs.clone());

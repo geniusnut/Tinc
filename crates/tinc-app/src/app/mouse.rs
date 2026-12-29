@@ -176,7 +176,7 @@ impl TincApp {
             };
         }
         if let Some(idx) = self.active_split() {
-            return match self.split_divider_axis(idx) {
+            return match self.split_dividers().get(idx).map(|d| d.axis) {
                 Some(SplitAxis::Vertical) => CursorIcon::RowResize,
                 _ => CursorIcon::ColResize,
             };
@@ -491,7 +491,7 @@ impl TincApp {
             )
         );
         let pane = if split.is_none() && !over_toast {
-            self.pane_id_at(x, y)
+            self.pane_and_rect_at(x, y).map(|(pane, _)| pane.id)
         } else {
             None
         };
