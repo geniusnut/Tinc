@@ -17,7 +17,7 @@ mod debug;
 
 pub use debug::DebugConfig;
 use debug::debug_config;
-pub(crate) use debug::{DEBUG, DEBUG_FIELDS};
+pub(crate) use debug::DEBUG;
 
 /// 复合任务依赖项的执行顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

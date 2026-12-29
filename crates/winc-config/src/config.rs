@@ -3,9 +3,15 @@
 //! 每一项设置的键名和读写规则由 `fields` 模块给出。
 
 mod auto_pairs;
-mod completion;
-pub use completion::ConfigFile;
-use completion::Hint;
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub(super) enum Hint {
+    Bool,
+    String,
+    Number,
+    Array,
+    Object,
+}
 mod display;
 mod edit;
 mod fields;

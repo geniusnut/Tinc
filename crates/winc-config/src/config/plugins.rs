@@ -13,7 +13,7 @@ const PLUGIN_ACTIVE: Field = Field {
         };
         for (id, active) in items {
             let problems = &mut problems.key(id);
-            if crate::plugin::valid_id(id) {
+            if crate::locate::valid_id(id) {
                 if let Some(active) = read_bool(active, id, problems) {
                     config.plugins_active.insert(id.clone(), active);
                 }
@@ -39,7 +39,7 @@ const PLUGIN_SETTINGS: Field = Field {
         };
         for (id, values) in plugins {
             let problems = &mut problems.key(id);
-            if !crate::plugin::valid_id(id) {
+            if !crate::locate::valid_id(id) {
                 problems.on_key(t!("config-plugin-invalid", field = id.as_str()));
             } else if let Some(values) = values.as_object() {
                 config.plugins_settings.insert(id.clone(), values.clone());

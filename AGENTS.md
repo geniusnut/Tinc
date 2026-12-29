@@ -50,7 +50,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - **外部基础依赖**：直接依赖 crates.io 上的 `cpui-render`、`cpui-icons`。
 - **内化基础 crate（`crates/winc-*`）**：`winc-pty`、`winc-core`、`winc-emoji`（保留与上游一致的目录结构，便于对照 `winc-diff` 移植修复）。
 - **精简封装与轻量替代（`crates/winc-*`）**：
-  - 内化封装：`crates/winc-config`（已裁去 `project`、`state/*`、`build.rs`、`plugin.schema.json`、`miniz_oxide` 及外部 `winc-backend`/`winc-syntax` 依赖）、`crates/winc-theme`（已移除 `winc-syntax`、`winc-backend`）、`crates/winc-json`、`crates/winc-core-min` 均为仓库内自包含源码，保留原模块名以截断编辑器/LSP/Markdown/Fluent 等重型依赖。
+  - 内化封装：`crates/winc-config`（已裁去 `project`、`state/*`、`plugin/*`、`config/completion.rs`、`build.rs`、`plugin.schema.json`、`miniz_oxide`、`regex` 及外部 `winc-backend`/`winc-syntax` 依赖）、`crates/winc-theme`（已移除 `winc-syntax`、`winc-backend`）、`crates/winc-json`、`crates/winc-core-min` 均为仓库内自包含源码，保留原模块名以截断编辑器/LSP/Markdown/Fluent 等重型依赖。
   - 轻量替代：`crates/winc-i18n`（静态二分词条表，已裁剪未使用词条）、`crates/winc-preview`（macOS ImageIO / Linux `gdk-pixbuf` 图片解码与缩放）、`crates/winc-version`（读取根目录 `VERSION`）；原 `winc-backend`、`winc-editor` 已精简并入 `crates/tinc-app/src/winc_{backend,editor}.rs`。
 - **内化的应用层模块**：`src/field`、`src/icons`、`src/view/{shaped,controls,fields}`、`src/macos/{accessibility,display_link,pasteboard,text_input,files,window,tests}`、`src/linux/{wayland,portal,x11/xim}`、`src/app/terminal/{locate,tab,cursor,images}`、`src/view/terminal/{grid,box_drawing,powerline}` 与 `crates/acp-tty/src/upstream/` 均为普通本地文件，不再使用符号链接或跨子模块 `#[path]` 挂载。
 - **最小适配层**：`crates/tinc-app/src/lib.rs` 提供 `winc::WindowProxy` 与 `pub(crate) use winc_theme as theme;`。

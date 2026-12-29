@@ -6,18 +6,20 @@ pub use lsp_command::LspCommand;
 pub mod files;
 mod font;
 pub(crate) use winc_json as json;
-pub mod plugin;
+mod locate;
 mod problem;
 pub use problem::{ConfigProblem, LspOptionsError};
 #[allow(dead_code)]
 mod run;
 pub use run::{RunConfig, split_tool_command};
 mod state;
+#[allow(dead_code)]
+mod tree;
 mod version;
 
 pub use config::{
     AiProtocol, AutoPair, AutoPairs, AutoSave, BackgroundFit, Backup, BracketGuides,
-    CommandConflict, Config, ConfigFile, CursorStyle, ENVIRONMENT_SELECT, FolderDrop, ForwardPort,
+    CommandConflict, Config, CursorStyle, ENVIRONMENT_SELECT, FolderDrop, ForwardPort,
     Imported, LogPlacement, LspServer, NO_TOOL, OptionAsMeta, OutlinePosition, PathSeparator,
     PullMode, RemoteHost, RenderWhitespace, Saved, SearchStyle, SmoothCaret, SplitPosition,
     StartupView, TerminalRightClick, TextWidth, ThemeChoice, TreeSortOrder, VimClipboard,

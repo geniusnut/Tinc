@@ -145,7 +145,7 @@ pub(super) fn read_servers(
                     let allowed = if project { PROJECT } else { USER };
                     let mut message = unknown_key(server, &entry, &item);
                     if let Some(suggestion) =
-                        crate::plugin::issue::suggestion(key, allowed.iter().copied())
+                        crate::locate::suggestion(key, allowed.iter().copied())
                     {
                         message = t!(
                             "config-lsp-server-suggest",

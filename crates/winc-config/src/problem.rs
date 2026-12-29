@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use winc_i18n::t;
 
 use crate::Json;
-use crate::plugin::authoring::{Lines, locate, tree};
-use crate::plugin::issue::{Spot, Step, display, suggestion};
+use crate::locate::{Lines, Spot, Step, display, locate, suggestion};
+use crate::tree;
 
 /// 一处配置问题。行列从 1 开始，列按 Unicode 标量计算。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,7 +250,7 @@ impl Pending {
                 message = t!("config-found-value", message = message, value = value);
             }
             message = entry_message(tree.as_ref(), &spot.steps, message);
-            let problem = lines.problem(span, true, message);
+            let problem = lines.problem(span, message);
             out.push(ConfigProblem {
                 path: path.into(),
                 line: problem.start.line + 1,

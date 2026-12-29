@@ -11,11 +11,10 @@ name = "winc_config"
 path = "src/lib.rs"
 
 [dependencies]
-regex = { version = "1", default-features = false, features = ["std"] }
 winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
 winc-json = { package = "tinc-winc-json", path = "../winc-json" }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(target_vendor = "apple")'.dependencies]
 libc.workspace = true
 
 [lints]

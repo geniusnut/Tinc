@@ -14,6 +14,7 @@ pub(super) struct Field {
     /// 键名：节内的键（如 `size`），或顶层的键（如 `theme`）。
     pub(super) key: &'static str,
     /// 补全时显示的值类型。
+    #[allow(dead_code)]
     pub(super) hint: Hint,
     /// 把 `value` 读入 `config`；类型不符、超出范围等问题记入 `problems`，文案中用 `name`（如
     /// `editor.size`）指代这一项。
@@ -1367,7 +1368,7 @@ fn language_id(
     on_key: bool,
     problems: &mut Problems,
 ) -> Option<String> {
-    if crate::plugin::valid_language_id(language) {
+    if crate::locate::valid_language_id(language) {
         return Some(language.to_owned());
     }
     problems.language(
