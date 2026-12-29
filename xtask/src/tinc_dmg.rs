@@ -91,7 +91,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
 /// `it32`/`t8mk` 旧式位图块，显著缩小 `.icns` 与 DMG 体积）。
 fn write_compressed_icns(
     output: &Path,
-    render: impl Fn(u32) -> winc_preview::image::Pixels,
+    render: impl Fn(u32) -> crate::dmg::Pixels,
 ) -> Result<(), String> {
     const ENTRIES: [(&[u8; 4], u32); 10] = [
         (b"icp4", 16),
@@ -139,7 +139,7 @@ fn write_compressed_icns(
     std::fs::write(output, out).map_err(|e| format!("{}：{e}", output.display()))
 }
 
-fn encode_compressed_png(pixels: &winc_preview::image::Pixels) -> Result<Vec<u8>, String> {
+fn encode_compressed_png(pixels: &crate::dmg::Pixels) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut buf, pixels.width, pixels.height);

@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 winc-version.workspace = true
-winc-preview.workspace = true
 png.workspace = true
 resvg.workspace = true
 

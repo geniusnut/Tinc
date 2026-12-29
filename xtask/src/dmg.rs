@@ -153,7 +153,7 @@ pub(crate) fn dmg_background(work: &Path, output: &Path) -> Result<(), String> {
         y0 = y - 12,
         y1 = y + 12,
     );
-    let picture = winc_preview::svg::load(&svg, None, None)?;
+    let picture = load_svg_str(&svg)?;
     let one = work.join("background.png");
     let two = work.join("background@2x.png");
     write_png(&one, &picture.render(w, h))?;
@@ -191,22 +191,75 @@ pub(crate) const ICON_TILE: f32 = 920.0;
 /// 大于按模板制作的图标。
 pub(crate) const MACOS_ICON_TILE: f32 = 824.0;
 
+/// 未预乘 RGBA 像素缓冲。
+pub(crate) struct Pixels {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+/// 由 `resvg` 解析后的 SVG 矢量图（替代对 `winc-preview` 的构建期依赖）。
+pub(crate) struct SvgPicture(resvg::usvg::Tree);
+
+impl SvgPicture {
+    /// 将 SVG 渲染为 `width × height` 的未预乘 RGBA 像素。
+    pub(crate) fn render(&self, width: u32, height: u32) -> Pixels {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).expect("valid icon size");
+        let size = self.0.size();
+        let sx = width as f32 / size.width().max(1.0);
+        let sy = height as f32 / size.height().max(1.0);
+        resvg::render(
+            &self.0,
+            resvg::tiny_skia::Transform::from_scale(sx, sy),
+            &mut pixmap.as_mut(),
+        );
+        let rgba = demultiply_pixmap(&pixmap);
+        Pixels {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+/// 将 `tiny_skia` 预乘 RGBA 像素缓冲转换为未预乘 RGBA 字节数组（供 PNG 编码复用）。
+pub(crate) fn demultiply_pixmap(pixmap: &resvg::tiny_skia::Pixmap) -> Vec<u8> {
+    let mut out = vec![0u8; (pixmap.width() * pixmap.height() * 4) as usize];
+    for (i, p) in pixmap.pixels().iter().enumerate() {
+        if p.alpha() == 0 {
+            continue;
+        }
+        let c = p.demultiply();
+        let off = i * 4;
+        out[off] = c.red();
+        out[off + 1] = c.green();
+        out[off + 2] = c.blue();
+        out[off + 3] = c.alpha();
+    }
+    out
+}
+
+fn load_svg_str(text: &str) -> Result<SvgPicture, String> {
+    let options = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers::default();
+    resvg::usvg::Tree::from_str(text, &options, &resolvers)
+        .map(SvgPicture)
+        .map_err(|e| format!("解析 SVG 失败：{e}"))
+}
+
 /// 读取并解析 workspace 根目录下的 SVG 文件 `path`。
-pub(crate) fn load_svg(path: &str) -> Result<winc_preview::image::Picture, String> {
+pub(crate) fn load_svg(path: &str) -> Result<SvgPicture, String> {
     let source = root().join(path);
     let text = std::fs::read_to_string(&source)
         .map_err(|e| format!("读不到 {}：{e}", source.display()))?;
-    winc_preview::svg::load(&text, None, None)
+    load_svg_str(&text)
 }
 
 /// 将应用图标渲染为边长 `size`（像素）的 macOS 图标。
 ///
 /// 整个图标按 [`MACOS_ICON_TILE`] 与 [`ICON_TILE`] 之比缩小后居中放在透明画布上，底板因此位于
 /// 模板规定的位置。
-pub(crate) fn macos_icon(
-    picture: &winc_preview::image::Picture,
-    size: u32,
-) -> winc_preview::image::Pixels {
+pub(crate) fn macos_icon(picture: &SvgPicture, size: u32) -> Pixels {
     let inner = ((size as f32) * MACOS_ICON_TILE / ICON_TILE).round() as u32;
     let art = picture.render(inner, inner);
     let offset = (size - inner) / 2;
@@ -217,7 +270,7 @@ pub(crate) fn macos_icon(
         let at = (y + offset as usize) * row + 4 * offset as usize;
         rgba[at..at + from.len()].copy_from_slice(from);
     }
-    winc_preview::image::Pixels {
+    Pixels {
         width: size,
         height: size,
         rgba,
@@ -225,7 +278,7 @@ pub(crate) fn macos_icon(
 }
 
 /// 把 RGBA 像素（未预乘）写成 PNG。
-fn write_png(path: &Path, pixels: &winc_preview::image::Pixels) -> Result<(), String> {
+fn write_png(path: &Path, pixels: &Pixels) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("{}：{e}", path.display()))?;
     let mut encoder = png::Encoder::new(BufWriter::new(file), pixels.width, pixels.height);
     encoder.set_color(png::ColorType::Rgba);

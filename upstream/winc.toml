@@ -1,0 +1,86 @@
+# Tinc 上游 Winc 追踪清单（用于 `cargo xtask winc-check / winc-diff / winc-mark`）
+# 缓存位置：target/winc-upstream.git（blobless bare clone，不污染工作区）
+
+repo = "https://github.com/DEEIX-AI/Winc"
+branch = "main"
+last_reviewed = "e9d5ecd83c02a314e4cb4dc0d1fb1ba8da83a496"
+
+[groups.terminal]
+priority = "high"
+title = "终端核心（PTY / 网格 / 光标 / 图片 / 链接）"
+paths = [
+  "crates/winc-pty/**",
+  "crates/winc-emoji/**",
+  "crates/winc-core/src/text/fence.rs",
+  "crates/winc-app/src/app/terminal/{tab,locate,cursor,images}*",
+  "crates/winc-app/src/view/terminal/{grid,box_drawing,powerline}*",
+]
+
+[groups.platform_ime]
+priority = "high"
+title = "平台集成与输入法（macOS / Wayland / XIM）"
+paths = [
+  "crates/winc-app/src/macos/{window,display_link,text_input,pasteboard,accessibility,files,tests}*",
+  "crates/winc-app/src/{wayland,portal,x11/xim}*",
+]
+
+[groups.ui_and_render]
+priority = "medium"
+title = "基础控件与帧节奏渲染"
+paths = [
+  "crates/winc-app/src/{field,icons,view/fields,view/shaped,view/controls}*",
+  "crates/winc-app/src/app/{animation,lifecycle/window,lifecycle/damage}.rs",
+  "crates/winc-app/src/frame_log.rs",
+]
+
+[groups.deps]
+priority = "medium"
+title = "共享第三方依赖升级"
+paths = ["Cargo.toml"]
+deps = [
+  "cpui-render",
+  "cpui-icons",
+  "winit",
+  "vte",
+  "zed-xim",
+  "arboard",
+  "zbus",
+  "pulldown-cmark",
+  "roxmltree",
+  "png",
+  "memchr",
+  "unicode-segmentation",
+  "encoding_rs",
+  "miniz_oxide",
+  "ropey",
+]
+
+# 上游路径前缀 -> Tinc 本地路径（供 winc-diff 提示与 check-links 校验）
+[mappings]
+"crates/winc-pty" = "crates/winc-pty"
+"crates/winc-emoji" = "crates/winc-emoji"
+"crates/winc-core" = "crates/winc-core"
+"crates/winc-core/src/text/fence.rs" = "shims/winc-core-min/src/text/fence.rs"
+"crates/winc-config/src/json.rs" = "shims/winc-json/src/json.rs"
+"crates/winc-app/src/app/terminal/tab.rs" = "crates/tinc-app/src/app/terminal/tab.rs"
+"crates/winc-app/src/app/terminal/locate.rs" = "crates/tinc-app/src/app/terminal/locate.rs"
+"crates/winc-app/src/app/terminal/cursor.rs" = "crates/tinc-app/src/app/terminal/cursor.rs"
+"crates/winc-app/src/app/terminal/images.rs" = "crates/tinc-app/src/app/terminal/images.rs"
+"crates/winc-app/src/view/terminal/grid.rs" = "crates/tinc-app/src/view/terminal/grid.rs"
+"crates/winc-app/src/view/terminal/box_drawing.rs" = "crates/tinc-app/src/view/terminal/box_drawing.rs"
+"crates/winc-app/src/view/terminal/powerline.rs" = "crates/tinc-app/src/view/terminal/powerline.rs"
+"crates/winc-app/src/macos/display_link.rs" = "crates/tinc-app/src/macos/display_link.rs"
+"crates/winc-app/src/macos/pasteboard.rs" = "crates/tinc-app/src/macos/pasteboard.rs"
+"crates/winc-app/src/macos/text_input.rs" = "crates/tinc-app/src/macos/text_input.rs"
+"crates/winc-app/src/macos/accessibility.rs" = "crates/tinc-app/src/macos/accessibility.rs"
+"crates/winc-app/src/macos/files.rs" = "crates/tinc-app/src/macos/files.rs"
+"crates/winc-app/src/macos/window.rs" = "crates/tinc-app/src/macos/window.rs"
+"crates/winc-app/src/wayland.rs" = "crates/tinc-app/src/linux/wayland.rs"
+"crates/winc-app/src/portal.rs" = "crates/tinc-app/src/linux/portal.rs"
+"crates/winc-app/src/x11/xim.rs" = "crates/tinc-app/src/linux/x11/xim.rs"
+"crates/winc-app/src/field.rs" = "crates/tinc-app/src/field.rs"
+"crates/winc-app/src/icons.rs" = "crates/tinc-app/src/icons.rs"
+"crates/winc-app/src/view/fields.rs" = "crates/tinc-app/src/view/fields.rs"
+"crates/winc-app/src/view/shaped.rs" = "crates/tinc-app/src/view/shaped.rs"
+"crates/winc-app/src/view/controls.rs" = "crates/tinc-app/src/view/controls.rs"
+"xtask/src/dmg" = "xtask/src/dmg"

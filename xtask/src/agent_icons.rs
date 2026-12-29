@@ -136,20 +136,7 @@ fn rasterize_svg(svg: &str, size: u32) -> Vec<u8> {
         resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-    let n = (size * size) as usize;
-    let mut out = vec![0u8; n * 4];
-    for (i, p) in pixmap.pixels().iter().enumerate() {
-        if p.alpha() == 0 {
-            continue;
-        }
-        let c = p.demultiply();
-        let off = i * 4;
-        out[off] = c.red();
-        out[off + 1] = c.green();
-        out[off + 2] = c.blue();
-        out[off + 3] = c.alpha();
-    }
-    out
+    crate::dmg::demultiply_pixmap(&pixmap)
 }
 
 fn encode_rle_alpha(alpha: &[u8]) -> Vec<u8> {
