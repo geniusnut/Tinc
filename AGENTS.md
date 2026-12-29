@@ -1,6 +1,6 @@
 # Tinc 开发与架构指南（AGENTS.md）
 
-本文档面向参与 **Tinc** 开发的 AI Agent 与开发者，说明项目定位、上游 **Winc** 零侵入边界、代码复用机制、模块布局、性能红线与验证规范。
+本文档面向参与 **Tinc** 开发的 AI Agent 与开发者，说明项目定位、上游 **Winc** 追踪机制、代码复用与模块布局、性能红线与验证规范。
 
 ---
 
@@ -27,32 +27,33 @@
 
 ---
 
-## 2. 上游 Winc 零侵入红线
+## 2. 上游 Winc 追踪与独立演进
 
-主仓（`main`）通过只读 Git Submodule 将上游 `DEEIX-AI/Winc`（`main`）挂载于 `vendor/winc/`，必须始终保持 **`vendor/winc/` 零修改**，随时可干净执行 `git submodule update --remote vendor/winc`：
+Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直接位于本仓内（`crates/winc-{pty,core,emoji}`、`shims/winc-{config,theme,json,core-min}`、`crates/tinc-app/src/`、`crates/acp-tty/src/upstream/`、`xtask/src/dmg/`），可直接修改与维护。
 
-1. **允许修改的目录**：`crates/tinc/`、`crates/tinc-app/`、`crates/tinc-pty/`、`crates/acp-tty/`、`shims/winc-*`、`xtask/`、`.github/workflows/` 及根目录文档/配置。
-2. **严禁修改 `vendor/winc/`**：不得改动子模块内任何文件。
-3. **警惕符号链接**：`crates/tinc-app/src/` 下存在指向 `vendor/winc/crates/winc-app/src/` 的符号链接（见第 3 节），**禁止直接编辑符号链接指向的文件**；扩展行为必须在 Tinc 自有模块中包装或补充。
+为了持续跟进上游 `DEEIX-AI/Winc`（`main`）在终端、IME、基础控件、帧节奏与共享依赖上的改进，仓库通过 **方案 B（本地按需或 `/schedule` 巡检）** 追踪上游：
+
+- **追踪清单**：`upstream/winc.toml`（记录 `last_reviewed` 游标、关注路径分组及上游 → 本地路径映射）。
+- **检查更新**：`cargo xtask winc-check [--markdown] [--no-fetch]`（使用 `target/winc-upstream.git` blobless bare 缓存，自动过滤非相关编辑器/LSP/插件提交）。
+- **导出补丁**：`cargo xtask winc-diff [--no-fetch] <sha...>`（仅导出关注路径的 diff 并提示对应本地文件）。
+- **推进游标**：`cargo xtask winc-mark [sha]`（审阅/移植完成后更新 `last_reviewed`）。
 
 ---
 
 ## 3. 代码复用优先级与机制
 
 ### 复用顺序
-1. **优先复用上游 Winc**（crate 依赖、轻量 shim 封装、符号链接或 `#[path]` 零拷贝挂载）。
+1. **优先复用 `cpui-render` / `cpui-icons` 及本仓内化的 `crates/winc-*` 模块**。
 2. **其次收口 Tinc 自身共享抽象**，避免跨模块复制粘贴。
 
-### 零侵入复用方式
-- **直接路径依赖**：直接复用 `vendor/winc` 中的 `winc-pty`、`winc-core`、`winc-emoji`（以及 `xtask` 打包图标用的 `winc-preview`）与 `cpui-render`、`cpui-icons`。
-- **轻量封装与桩依赖（`shims/winc-*`）**：
-  - 零拷贝封装：`shims/winc-config`、`shims/winc-theme` 直接指向 `vendor/winc/crates/winc-{config,theme}/src/lib.rs`，但链接 Tinc 精简桩依赖，截断编辑器/LSP/Markdown/Fluent 等重型依赖。
-  - 轻量替代与桩：`shims/winc-i18n`（静态二分词条表）、`shims/winc-preview`（macOS ImageIO / Linux `gdk-pixbuf` 图片解码与缩放）、`shims/winc-version`（读取根目录 `VERSION`）、`shims/winc-{backend,editor,syntax}`。
-  - 独立 `acp-tty` 与共享 JSON 设施：`shims/winc-json`（挂载 `winc-config::Json` 并提供 `tinc-app` / `acp-tty` 共用的零分配 `JsonWriter`）与 `shims/winc-core-min`（仅挂载 `winc-core::text::fence`），避免带入完整配置/终端核心依赖链。
-- **源码级零拷贝挂载**：
-  - **符号链接**（保留原目录 `tests.rs` 子模块解析）：`src/field`、`src/icons`、`src/macos/{accessibility,text_input}`、`src/app/terminal/{locate,tab}.rs` 等；`src/macos/{display_link,pasteboard,text_input}.rs` 为文件级链接。
-  - **`#[path]` 挂载**：`src/macos.rs` 挂载上游 `macos/{files,window,tests}.rs`；`src/view.rs` 挂载上游 `view/{shaped,controls,fields}.rs` 与终端渲染核心（`grid.rs`、`powerline.rs`、`cursor.rs`、`images.rs`）；`crates/acp-tty` 零拷贝挂载上游 `winc-preview::markdown`。
-  - **最小适配层**：`crates/tinc-app/src/lib.rs` 提供 `winc::WindowProxy` 与 `pub(crate) use winc_theme as theme;`。
+### 现有复用结构
+- **外部基础依赖**：直接依赖 crates.io 上的 `cpui-render`、`cpui-icons`。
+- **内化基础 crate（`crates/winc-*`）**：`winc-pty`、`winc-core`、`winc-emoji`（保留与上游一致的目录结构，便于对照 `winc-diff` 移植修复）。
+- **精简封装与桩依赖（`shims/winc-*`）**：
+  - 内化封装：`shims/winc-config`（已裁去 `project`、`state/*`、`build.rs`、`plugin.schema.json`、`miniz_oxide` 及外部 `winc-backend`/`winc-syntax` 依赖）、`shims/winc-theme`（已移除 `winc-syntax`）、`shims/winc-json`、`shims/winc-core-min` 均为仓库内自包含源码，链接 Tinc 精简桩依赖，截断编辑器/LSP/Markdown/Fluent 等重型依赖。
+  - 轻量替代与桩：`shims/winc-i18n`（静态二分词条表，已裁剪未使用词条）、`shims/winc-preview`（macOS ImageIO / Linux `gdk-pixbuf` 图片解码与缩放）、`shims/winc-version`（读取根目录 `VERSION`）、`shims/winc-{backend,editor}`。
+- **内化的应用层模块**：`src/field`、`src/icons`、`src/view/{shaped,controls,fields}`、`src/macos/{accessibility,display_link,pasteboard,text_input,files,window,tests}`、`src/linux/{wayland,portal,x11/xim}`、`src/app/terminal/{locate,tab,cursor,images}`、`src/view/terminal/{grid,box_drawing,powerline}` 与 `crates/acp-tty/src/upstream/` 均为普通本地文件，不再使用符号链接或跨子模块 `#[path]` 挂载。
+- **最小适配层**：`crates/tinc-app/src/lib.rs` 提供 `winc::WindowProxy` 与 `pub(crate) use winc_theme as theme;`。
 
 ---
 
@@ -125,7 +126,7 @@
   - 维护 `zh-CN` / `en-US` 双语（已随上游移除内置繁体中文）；共用词条复用 `winc-i18n`（同步上游新增 `t!()` 时保持 `shims/winc-i18n/src/messages.rs` 字典序）。
   - Tinc 专属静态文案用 `i18n::tr(zh, en)`，动态双语格式化统一用两参数 `crate::i18n::tr_fmt!(zh, en)`。
 - **模块治理**：
-  - 单体文件超过 ~1,500–2,000 行时按职责拆分为高内聚子模块，严禁改动指向 `vendor/winc/` 的符号链接；及时清理无调用辅助函数与冗余依赖。
+  - 单体文件超过 ~1,500–2,000 行时按职责拆分为高内聚子模块；及时清理无调用辅助函数与冗余依赖。
 - **必跑验证命令**：
   ```bash
   cargo xtask check-links
@@ -137,5 +138,5 @@
   - 第 3 位补丁号等于自当前次版本基线提交以来的累计非 merge 提交数（不含本次 `bump version` 提交本身；`0.4.x` 基线为 `de73297` `chore(tinc): bump version to 0.4.0`），通过 `git rev-list --count --no-merges de73297..HEAD` 计算。
   - 升级前须通过上述必跑验证命令，随后以 `chore(tinc): bump version to <ver>` 单独提交 `VERSION`；若需发版，使用附注标签 `git tag -a v<ver> -m "<Release Notes>"`（或 `-F <notes_file>`）写入更新日志并推送 `main` 与 `v<ver>`，触发 `.github/workflows/release-tinc-macos.yml` 与 `.github/workflows/release-tinc-linux.yml`（`.tar.gz` / `.rpm` / `.deb`，`x86_64` + `aarch64`），勿提前手动创建 GitHub Release。
 - **Git 提交守则**：
-  - 提交前检查 `git status -s` 与 `git -C vendor/winc status -s`，确保 `vendor/winc/` 内部零改动。
+  - 提交前检查 `git status -s`，确保无意外残留或未跟踪临时文件。
   - 仅在用户明确要求时执行本地 `git commit`；未经明确指示绝不执行 `git push`。

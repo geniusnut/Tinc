@@ -35,7 +35,7 @@
 
 ### AI Agent 协作
 - **行内快捷指令（`?`）**：空提示符按 `?`（或自定义快捷键）原位呼出输入条，向 10 种内置 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标、同窗格续接对话以及自动附带上一条失败命令上下文。
-- **自动发现与自定义 Agent**：在任意终端运行未配置的本机交互式 CLI Agent 时，Tinc 会在后台静默探测其参数能力并弹出 Toast 一键添加；自定义 Agent 与内置 Agent 一样在标签页与侧边栏显示彩色字母徽标。
+- **自动发现与自定义 Agent**：默认按 **OSC 7501** 自动识别未配置的 CLI Agent（可在设置中切换为「关闭 / OSC 7501 / 可 ACP 代理」），在后台静默探测其参数能力并弹出 Toast 一键添加；自定义 Agent 与内置 Agent 一样在标签页与侧边栏显示彩色字母徽标。
 - **Agent 状态边栏（`⇧⌘A`）**：单行紧凑监控本地、SSH、Docker 与 Herdr 窗格中的 Agent 状态（Logo + 标题 + 统一 7px 状态圆点 + 底部进度条，空闲 Agent 不误亮忙碌圆点），支持一键批准、**窗格写入锁定（`⇧⌘L`）**与**一键发送给 Agent（`⇧⌘E`）**。
 - **内置 MCP、CLI 与独立 `acp-tty`**：内置 `tinc mcp`（9 个终端控制工具）、`tinc` 自动化 CLI、`tinc skill` 一键配置，以及独立零 GUI 的通用 ACP 桥接与流式 Markdown 渲染工具 `acp-tty`。
 
@@ -124,16 +124,16 @@ hc machine add user@host
 
 ## 本地构建与开发
 
-> 仓库目录结构、上游 `vendor/winc` 零侵入边界与内部架构说明请参阅 [AGENTS.md](./AGENTS.md)。
+> 仓库目录结构、上游 Winc 追踪机制与内部架构说明请参阅 [AGENTS.md](./AGENTS.md)。
 
 ### 克隆与测试
 ```bash
-git clone --recursive https://github.com/neithern/Tinc.git
+git clone https://github.com/neithern/Tinc.git
 cd Tinc
 
 cargo xtask check-links
-cargo build --offline -p tinc-pty -p tinc -p acp-tty
-cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo build -p tinc-pty -p tinc -p acp-tty
+cargo test -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
 ```
 
 ### 打包与安装
