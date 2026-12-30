@@ -27,6 +27,8 @@ pub(crate) struct WatchGroup {
 pub(crate) struct Manifest {
     pub repo: String,
     pub branch: String,
+    /// 当前内化源码对应的上游基线提交（说明性字段，可为空以兼容旧清单）。
+    pub synced_commit: String,
     pub last_reviewed: String,
     pub groups: Vec<WatchGroup>,
     pub mappings: Vec<(String, String)>,
@@ -242,6 +244,7 @@ pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
             Section::Root => match key {
                 "repo" => manifest.repo = unquote_toml_string(&val)?,
                 "branch" => manifest.branch = unquote_toml_string(&val)?,
+                "synced_commit" => manifest.synced_commit = unquote_toml_string(&val)?,
                 "last_reviewed" => manifest.last_reviewed = unquote_toml_string(&val)?,
                 other => return Err(format!("未知根配置项：{other}")),
             },

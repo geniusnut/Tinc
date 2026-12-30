@@ -33,10 +33,15 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 
 为了持续跟进上游 `DEEIX-AI/Winc`（`main`）在终端、IME、基础控件、帧节奏与共享依赖上的改进，仓库通过 **方案 B（本地按需或 `/schedule` 巡检）** 追踪上游：
 
-- **追踪清单**：`upstream/winc.toml`（记录 `last_reviewed` 游标、关注路径分组及上游 → 本地路径映射）。
+- **追踪清单**：`upstream/winc.toml`（记录 `synced_commit` 当前内化源码基线、`last_reviewed` 审阅游标、关注路径分组及上游 → 本地路径映射）。
 - **检查更新**：`cargo xtask winc-check [--markdown] [--no-fetch]`（使用 `target/winc-upstream.git` blobless bare 缓存，自动过滤非相关编辑器/LSP/插件提交）。
 - **导出补丁**：`cargo xtask winc-diff [--no-fetch] <sha...>`（仅导出关注路径的 diff 并提示对应本地文件）。
-- **推进游标**：`cargo xtask winc-mark [sha]`（审阅/移植完成后更新 `last_reviewed`）。
+- **推进游标**：`cargo xtask winc-mark [sha]`（审阅/移植完成后更新 `last_reviewed`；若内化源码基线同步推进，同时更新 `synced_commit`）。
+
+维护规则：
+- 内化源码可本地修改，但尽量保留上游目录结构、模块边界与函数命名，便于 `winc-diff` 对照移植。
+- 不得未经审阅直接整目录覆盖内化源码；应按 `upstream/winc.toml` 的关注路径分组检查差异后逐项移植，并运行必跑验证。
+- 修改内化源码后需保持 `upstream/winc.toml` 的 `[mappings]` 有效（`cargo xtask check-links` 校验），并维护版权与许可证归属（见 `NOTICE`）。
 
 ---
 

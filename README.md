@@ -29,6 +29,8 @@
 
 > **About the name**: **Tinc** is pronounced like *tink* — the crisp, brief chime of light metal tapping, reflecting a **crisp, snappy, and lightweight** terminal experience.
 
+Tinc is built on the terminal and rendering engine of [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc). Relevant upstream sources are maintained in-tree under `crates/winc-*` and `crates/tinc-app/src/`, trimmed and modified for Tinc's standalone terminal scope (without Winc's editor, LSP, Markdown, or plugin modules). See [`upstream/winc.toml`](./upstream/winc.toml) for the tracked revision and path mappings, and [AGENTS.md](./AGENTS.md) for the maintenance workflow.
+
 ---
 
 ## Key Features

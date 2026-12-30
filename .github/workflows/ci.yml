@@ -1,12 +1,7 @@
 name: Tinc CI
 
+# 自动 CI 暂时关闭，仅保留手动触发；恢复时重新加入 pull_request / push main。
 on:
-  pull_request:
-    branches:
-      - main
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:

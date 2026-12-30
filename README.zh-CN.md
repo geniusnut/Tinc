@@ -29,6 +29,8 @@
 
 > **关于名字**：**Tinc** 读音同 *tink*，摹拟金属轻碰时清脆、短促的「叮当」声——寄托了应用**清脆、干脆、轻快**的产品定位。
 
+Tinc 的终端与渲染实现基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc)，相关上游源码已内化到本仓 `crates/winc-*` 及 `crates/tinc-app/src/` 等目录，并针对独立终端场景进行了裁剪与修改（不包含 Winc 的编辑器、LSP、Markdown 与插件模块）。上游同步基线与路径映射见 [`upstream/winc.toml`](./upstream/winc.toml)，维护流程见 [AGENTS.md](./AGENTS.md)。
+
 ---
 
 ## 核心特性
