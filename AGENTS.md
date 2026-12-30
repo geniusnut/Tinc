@@ -71,14 +71,14 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
   - `shell/state_sync.rs`：多窗口状态快照落盘；配置/偏好与搜索历史/最近远程主机均以 `TincShell` 为权威，由自带基准快照与 `revision`/`change_seq` 的 `SettingsChange` 事件提交合并（丢弃陈旧/乱序提交；MRU 历史三路合并保留并发新增并传播清空）；`shell/tests.rs` 单元测试。
 - **应用状态与业务（`app.rs` & `app/`）**：
   - `app.rs` / `app/init.rs` / `app/ui_state.rs` / `app/clipboard.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、窗口构造与挂载、装箱状态子结构、剪贴板系统句柄、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化；主题与体积守卫测试独立在 `app/palette_tests.rs`。
-  - `app/render_loop.rs` / `app/frame_damage.rs` / `app/scroll_blit.rs`：VSync `DisplayLink` 帧合并、3 矩形/60% 局部脏区聚合、`cpui-render` `scroll_next_frame` 视口像素搬移与单窗格行级增量重绘、防抖刷盘与定时唤醒。
+  - `app/render_loop.rs` / `app/frame_damage.rs` / `app/damage_ink.rs` / `app/activity.rs` / `app/visual_diff.rs` / `app/scroll_blit.rs`：VSync `DisplayLink` 帧合并、3 矩形/60% 局部脏区聚合、CPUI 风格 ink 计算、活动指示器（转菊花步进节拍/不确定进度条）注册、顶栏/侧栏行级视觉差分、`cpui-render` `scroll_next_frame` 视口像素搬移与单窗格行级增量重绘、防抖刷盘与定时唤醒。
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
   - `app/helper.rs` / `app/output.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool` 与崩溃输出录制回放。
   - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` & `app/paste/{ssh_control,ssh_upload}.rs` / `app/remote_collab.rs` / `app/ssh_config.rs` / `app/connect_sources.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传、远端能力静默探测与文件预览、`~/.ssh/config` 与 Docker/`hc` 按需连接源发现。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` & `app/settings/prefs/{agent_probe,persist}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
-  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并在 `app/render_loop.rs` 的 `spinner_targets()` 中按可见性驱动不确定态动画帧。
+  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并通过 `app/activity.rs` 的活动指示器注册表统一记录精确矩形、按 CPUI 步进节拍（8 步/圈、每步 125ms）与 `spinner_targets()` 可见性驱动动画帧。
   - `ipc.rs` & `ipc/{server,client,watch}.rs`（复导出 `winc_json::JsonWriter`，短请求线程池与独立单线程 `WatchBroadcaster` 隔离，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
@@ -100,12 +100,12 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - 无背景动画时设置页复用静帧 `backdrop`（仅光栅层裁剪卡片，不冻结视图层交互状态）；`Page::sections()` 返回静态切片；局部动画与光标闪烁统一经 `app/frame_damage.rs`（`FrameDamage` 安全合并）+ `frame.damaged(rect)` 区域/逐行守门 + `partial_frame` 命中表复用降低 CPU 开销。
 
 ### 新增控件 / 浮层 / 动画接入规范
-- **帧节拍归类**：严禁绕过 `render_loop` 自建高频定时器或直接连续调用 `request_redraw()`。短时过渡/退场动画须接入 `has_active_transition_animation()` + `prepare_frame(now)`（退场清理统一放入 `expire_finished_leaving()`）；持续转菊花/不确定态进度条须登记到 `spinner_targets()`（约 30fps，无过渡动画时独立驱动）。所有动画须尊重 `animations_enabled()`，并在窗口最小化/完全遮挡时停止唤醒（0 FPS）。
-- **局部脏区与安全退化**：持续微动画优先通过 `FrameDamage` / `request_damage_rects()` 申报最小受损矩形（严禁粗暴包围盒合并 L 形区域；总面积 > 60% 或矩形数 > 3 自动退回 `Full`）。**任何新增的跨区浮层、弹窗、遮罩或进出场动画**，必须同步登记到 `has_blocking_overlay_for_partial_damage()`（若遮挡/改变设置页背景还须同步 `settings_overlay_bg_animating()`）；新增顶层区域或长列表须在 `view::draw` 中使用 `if partial && !frame.damaged(rect) { return/continue; }` 守门。
+- **帧节拍归类**：严禁绕过 `render_loop` 自建高频定时器或直接连续调用 `request_redraw()`。短时过渡/退场动画须接入 `has_active_transition_animation()` + `prepare_frame(now)`（退场清理统一放入 `expire_finished_leaving()`）；转菊花与不确定进度条须通过 `app/activity.rs::ActivityRegistry` 在绘制时登记槽位与精确 ink 矩形：转菊花按 CPUI 步进节拍（8 步/圈，每步 125ms，只在步进边界重绘），不确定进度条连续扫过（无过渡动画时独立驱动）。所有动画须尊重 `animations_enabled()`，并在窗口最小化/完全遮挡时停止唤醒（0 FPS）。
+- **局部脏区与安全退化**：持续微动画优先通过 `FrameDamage` / `request_damage_rects()` 申报最小受损矩形（严禁粗暴包围盒合并 L 形区域；总面积 > 60% 或矩形数 > 3 自动退回 `Full`）；脏区必须按 `app/damage_ink.rs` 规则覆盖内容矩形 + 文本 2px 抗锯齿余量 + 描边/焦点环 + 阴影扩散后再与 clip 求交。**任何新增的跨区浮层、弹窗、遮罩或进出场动画**，必须同步登记到 `has_blocking_overlay_for_partial_damage()`（若遮挡/改变设置页背景还须同步 `settings_overlay_bg_animating()`）；新增顶层区域或长列表须在 `view::draw` 中使用 `if partial && !frame.damaged(rect) { return/continue; }` 守门；顶栏/侧栏等行级状态变化可接入 `app/visual_diff.rs`（几何变化必须回退 Full 以重建命中表）。
 - **`scroll_next_frame` 像素搬移兼容**：凡叠加在终端窗格内部或上方的新控件/浮层（角标、浮动栏、吸顶条、Toast、侧轨、引导卡等），须同步接入 `app/scroll_blit.rs`：稳态浮层提供含阴影/描边外扩的外包矩形（与视图层共用几何函数），未建模或动态状态须纳入 `PaneViewportSnapshot::state_hash` 或调用 `scroll_blit.invalidate_content()` 退回整帧，防止像素搬移造成残影；窗格内搬移区域须满足物理像素对齐（`align_rect_inward` / `snap_to_pixel`）与圆角安全内缩。
 - **底色层与渲染器生命周期**：不透明主窗口的窗格底色由 `prepare_pane_base_layer()` 通过 `Renderer::base_next_frame` 统一填充，新控件勿对已声明 `base` 的大面积不透明区域重复铺底（逐像素透明模式保持 `within_rounded` / `surface_clipped`）。新增可独立隐藏/切后台的窗口或全局面板时，显隐切换须同步 `sync_renderer_visibility()`（联动 `set_occluded` / `set_foreground` / `make_idle_purgeable`），并在隐藏或重建时调用 `scroll_blit.reset_baseline()`。
 - **命中表与交互状态解耦**：`app.is_partial_frame()` 为真时，严禁清空、覆写或重复追加任何命中表（`header_hits`、`agent_panel.hits`、`rail_hits`）、滚动条轨道或 `app.ime.cursor`；局部绘制期间若需临时收集容器，须复用 `ScratchState`（如 `header_hits_discard`）并保持零堆分配；凡涉及几何尺寸、增删项、滚动位置或显隐变化的交互帧一律走 `Full` 帧全量重建命中表。
-- **组件与缓冲复用**：文本测量/截断复用 `measure_cached` / `ellipsize_cached` / `ScratchState`；进度条统一复用 `draw_progress_bar` / `draw_settings_row_progress`；滚动条统一复用 `draw_thin_scrollbar` / `draw_scrollbar_thumb`。新增控件的冷状态须装箱并确保 `std::mem::size_of::<TincApp>() <= 4096 B`。
+- **组件与缓冲复用**：文本测量/截断复用 `measure_cached` / `ellipsize_cached` / `ScratchState`；进度条统一复用 `draw_progress_bar` / `draw_settings_row_progress`；滚动条统一复用 `draw_thin_scrollbar` / `draw_scrollbar_thumb`。新增控件的冷状态须装箱并确保 `std::mem::size_of::<TincApp>() <= 4096 B`；`TINC_PERF` 输出含 `dmg_rects(avg/max)` 与 `dmg_area(avg)`，用于核验局部脏区粒度。
 - **`TINC_PERF` 量化核验**：带动画、高频刷新或大面积重绘的新控件上线前，须以 `TINC_PERF=1` 实测确认：静止时 0 FPS、微动画期间高 `partial` 占比、`slow = 0` / `skip = 0`、窗口最小化/遮挡时彻底停帧。
 
 ### 内存紧凑度与启动优化

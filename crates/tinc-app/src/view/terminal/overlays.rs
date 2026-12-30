@@ -285,10 +285,24 @@ pub(super) fn draw_upload_toast(
     damage_out: &mut Option<Rect>,
 ) -> Option<Rect> {
     if app.tabs_state.tabs.is_empty() {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastUpload);
         return None;
     }
-    let up = app.transport_state.paste_state.upload_progress.as_deref()?;
+    let Some(up) = app.transport_state.paste_state.upload_progress.as_deref() else {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastUpload);
+        return None;
+    };
     if !up.visible() {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastUpload);
         return None;
     }
 
@@ -345,6 +359,18 @@ pub(super) fn draw_upload_toast(
     if app.is_partial_frame() && !frame.damaged(damage_box) {
         return Some(Rect::new(x, top.round(), width, height));
     }
+    if up.total == 0 && up.visible_elapsed().is_some() {
+        app.runtime_caches.render_cache.activity.record(
+            crate::app::activity::ActivitySlot::ToastUpload,
+            crate::app::activity::ActivityKind::IndeterminateBar,
+            damage_box,
+        );
+    } else {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastUpload);
+    }
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let title_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
     let detail_row = Rect::new(rect.x, title_row.bottom(), rect.w, detail_h);
@@ -398,6 +424,10 @@ pub(super) fn draw_error_toast(
     damage_out: &mut Option<Rect>,
 ) {
     if app.tabs_state.tabs.is_empty() {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastDownload);
         return;
     }
     let (err, level, raw_action_label, leaving_at) = if let Some(err) = app.tabs_state.header_state.toast.error.as_deref() {
@@ -406,6 +436,10 @@ pub(super) fn draw_error_toast(
     } else if let Some((err, level, action, at)) = app.tabs_state.header_state.toast.leaving.as_ref() {
         (err.as_str(), *level, action.as_ref().map(|a| a.label.as_str()), Some(*at))
     } else {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastDownload);
         return;
     };
 
@@ -481,6 +515,28 @@ pub(super) fn draw_error_toast(
     let damage_box = note_toast_damage(frame, surface, damage_out);
     if app.is_partial_frame() && !frame.damaged(damage_box) {
         return;
+    }
+    let toast_download_progress =
+        app.tabs_state.header_state.toast.tag == crate::app::NoticeTag::UpdateDownload
+            && action_label.is_none()
+            && level == crate::app::NoticeLevel::Info
+            && matches!(
+                app.settings.update_state,
+                crate::app::update::UpdateUiState::Downloading { .. }
+            );
+    if toast_download_progress
+        && app.settings.update_state.download_progress_ratio().is_none()
+    {
+        app.runtime_caches.render_cache.activity.record(
+            crate::app::activity::ActivitySlot::ToastDownload,
+            crate::app::activity::ActivityKind::IndeterminateBar,
+            damage_box,
+        );
+    } else {
+        app.runtime_caches
+            .render_cache
+            .activity
+            .clear(crate::app::activity::ActivitySlot::ToastDownload);
     }
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let message_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);

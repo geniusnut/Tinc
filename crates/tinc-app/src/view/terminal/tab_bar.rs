@@ -213,12 +213,32 @@ fn draw_header_icon_button(
         loading,
         active,
     } = btn;
+    if app.is_partial_frame() && !frame.damaged(rect) {
+        return;
+    }
     let p = &app.theme_state.palette;
     let hovered = app.tabs_state.header_state.hover_state.hover == Some(hit);
     draw_button(frame, p, rect, clip, hovered, active);
+    let spinner_slot = match hit {
+        HeaderHit::NewAgentTab => Some(crate::app::activity::ActivitySlot::HeaderNewAgent),
+        HeaderHit::ConnectMenu => Some(crate::app::activity::ActivitySlot::HeaderConnect),
+        _ => None,
+    };
     if loading {
-        icons::spinner(frame, center(rect), 5.5, super::spinner_turn(app), p.accent, clip);
+        let center = center(rect);
+        icons::spinner(frame, center, 5.5, super::spinner_turn(app), p.accent, clip);
+        if let Some(slot) = spinner_slot {
+            let ink = crate::app::damage_ink::spinner_ink_rect(center, 5.5, clip);
+            app.runtime_caches.render_cache.activity.record(
+                slot,
+                crate::app::activity::ActivityKind::Spinner,
+                ink,
+            );
+        }
     } else {
+        if let Some(slot) = spinner_slot {
+            app.runtime_caches.render_cache.activity.clear(slot);
+        }
         let color = if hovered || active { p.text } else { p.text_muted };
         draw_icon(frame, center(rect), color, clip);
     }
@@ -815,8 +835,7 @@ pub(super) fn draw_tab_label(
                 anim,
                 icon_clip,
             );
-            if !app.is_partial_frame()
-                && anim.animated
+            if anim.animated
                 && let Some((_, anim_state)) = non_agent_dot_spec
                 && anim_state.is_animated()
             {
@@ -853,7 +872,7 @@ pub(super) fn draw_tab_label(
                     anim,
                     icon_clip,
                 );
-                if !app.is_partial_frame() && anim.animated && badge.visual_state.is_animated() {
+                if anim.animated && badge.visual_state.is_animated() {
                     crate::app::ui_state::union_damage_rect(
                         &app.runtime_caches.render_cache.animated_header_dot_damage,
                         corner_status_dot_damage((cx, cy), ICON_SIZE, icon_clip),

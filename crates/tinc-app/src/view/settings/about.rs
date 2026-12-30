@@ -399,7 +399,15 @@ fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
         Hit::AutoCheckUpdates,
     );
     if show_progress {
-        widgets::draw_settings_row_progress(app, frame, p, row, progress_ratio, clip);
+        widgets::draw_settings_row_progress(
+            app,
+            frame,
+            p,
+            row,
+            progress_ratio,
+            clip,
+            crate::app::activity::ActivitySlot::SettingsAbout,
+        );
     }
 }
 

@@ -349,7 +349,15 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
         );
     }
     if busy {
-        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
+        widgets::draw_settings_row_progress(
+            app,
+            frame,
+            p,
+            row,
+            None,
+            clip,
+            crate::app::activity::ActivitySlot::SettingsIntegrationShell,
+        );
     }
 }
 
@@ -519,6 +527,14 @@ fn draw_agent_skill_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: R
     }
     app.settings.agent_skill_notice = notice;
     if busy {
-        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
+        widgets::draw_settings_row_progress(
+            app,
+            frame,
+            p,
+            row,
+            None,
+            clip,
+            crate::app::activity::ActivitySlot::SettingsIntegrationSkill,
+        );
     }
 }

@@ -202,6 +202,7 @@ pub(in crate::view) mod editor {
 /// 绘制一帧 Tinc 窗口：独立设置窗口只绘制设置界面；主窗口绘制左侧 Agent 边栏、顶栏标签、终端窗格、查找条及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
+    app.runtime_caches.render_cache.activity.begin_frame(app.is_partial_frame());
     // 由 `Renderer::base_next_frame` 预声明的窗格底色必须作为帧首绘制；匹配时立即返回，
     // 否则由 `Frame::base` 在当前裁剪区域内补画一次，保证与纯视图层渲染结果一致。
     if !app.runtime_caches.render_cache.scratch.base_surfaces.is_empty() {
@@ -857,16 +858,30 @@ pub(in crate::view) fn draw_progress_bar(
             }
         }
         None => {
-            let phase = if app.animations_enabled() {
-                (icons::spin_turn() * 0.75).fract()
+            // 对齐 CPUI 不确定进度条：1.5s 一个扫过周期，扫过段占轨道 40%。
+            let position = if app.animations_enabled() {
+                let elapsed = app
+                    .runtime_caches
+                    .render_cache
+                    .activity
+                    .elapsed(std::time::Instant::now())
+                    .as_secs_f32();
+                (elapsed / 1.5).fract()
             } else {
                 0.5
             };
-            let seg_w = (track.w * 0.30).max(track.h * 3.0).min(track.w);
-            let travel = track.w + seg_w;
-            let start = track.x - seg_w + travel * phase.clamp(0.0, 1.0);
-            let x0 = start.max(track.x);
-            let x1 = (start + seg_w).min(track.right());
+            let sweep = 0.4_f32;
+            let start = position * (1.0 + sweep) - sweep;
+            let x0 = (track.x + track.w * start.max(0.0)).max(track.x);
+            let x1 = (track.x + track.w * (start + sweep).min(1.0)).min(track.right());
+            // 扫描段窄于圆角直径时夹到最小可见宽度（保留 Tinc 的小轨道可读性）。
+            let min_w = track.h * 2.0;
+            let (x0, x1) = if x1 - x0 < min_w && track.w >= min_w {
+                let shift = (min_w - (x1 - x0)) * 0.5;
+                ((x0 - shift).max(track.x), (x1 + shift).min(track.right()))
+            } else {
+                (x0, x1)
+            };
             if x1 > x0 {
                 frame.rect_clipped(Rect::new(x0, track.y, x1 - x0, track.h), radius, p.accent, clip);
             }

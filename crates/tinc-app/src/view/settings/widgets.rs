@@ -416,6 +416,7 @@ pub(super) fn draw_settings_row_progress(
     row: Rect,
     ratio: Option<f32>,
     clip: Rect,
+    slot: crate::app::activity::ActivitySlot,
 ) {
     let track = Rect::new(
         row.x + SETTINGS_INSET,
@@ -423,6 +424,29 @@ pub(super) fn draw_settings_row_progress(
         (row.w - SETTINGS_INSET * 2.0).max(0.0),
         2.5,
     );
+    if ratio.is_none() {
+        let scale = app
+            .window_host
+            .renderer
+            .as_ref()
+            .map_or(1.0, |renderer| renderer.scale());
+        let ink = crate::app::damage_ink::ink_rect(
+            track,
+            clip,
+            crate::app::damage_ink::VisualInk {
+                pad: 1.0,
+                ..Default::default()
+            },
+            scale,
+        );
+        app.runtime_caches.render_cache.activity.record(
+            slot,
+            crate::app::activity::ActivityKind::IndeterminateBar,
+            ink,
+        );
+    } else {
+        app.runtime_caches.render_cache.activity.clear(slot);
+    }
     draw_progress_bar(app, frame, p, track, ratio, clip);
 }
 

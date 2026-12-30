@@ -984,8 +984,7 @@ impl TincApp {
                 if outcome.needs_redraw(
                     self.tabs_state.agent_panel.open || self.tabs_state.agent_panel.popover_anchor.is_some(),
                 ) {
-                    changed = true;
-                    non_frame_change = true;
+                    self.try_queue_visual_diff();
                 }
             } else if self.runtime_caches.agent_panel_inval_due.is_none()
                 && let Some(last) = self.runtime_caches.last_agent_panel_frame_inval

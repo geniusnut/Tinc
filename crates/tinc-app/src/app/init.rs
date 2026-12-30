@@ -309,6 +309,8 @@ impl TincApp {
                     toast_damage_rect: None,
                     animated_header_dot_damage: std::cell::Cell::new(None),
                     animated_sidebar_dot_damage: std::cell::Cell::new(None),
+                    activity: super::activity::ActivityRegistry::default(),
+                    visual_diff: super::visual_diff::VisualDiff::default(),
                     scroll_blit: scroll_blit::ScrollBlitState::default(),
                     perf: perf::PerfStats::from_env(window_key).map(Box::new),
                 }),

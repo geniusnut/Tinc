@@ -36,6 +36,10 @@ pub(crate) struct PerfStats {
     slow_frames: u64,
     partial_frames: u64,
     full_frames: u64,
+    damage_rects: u64,
+    damage_rects_max: usize,
+    damage_area: f64,
+    damage_samples: u64,
     req_total: u64,
     req_dup: u64,
     pty_msgs_active: u64,
@@ -82,6 +86,10 @@ impl PerfStats {
             slow_frames: 0,
             partial_frames: 0,
             full_frames: 0,
+            damage_rects: 0,
+            damage_rects_max: 0,
+            damage_area: 0.0,
+            damage_samples: 0,
             req_total: 0,
             req_dup: 0,
             pty_msgs_active: 0,
@@ -146,6 +154,14 @@ impl PerfStats {
         self.maybe_report(Instant::now());
     }
 
+    /// 记录一帧最终提交的局部脏区矩形数量与面积占比（full 帧记 0 个局部矩形、占比 1.0）。
+    pub(crate) fn record_damage(&mut self, rects: usize, area_ratio: f32) {
+        self.damage_rects += rects as u64;
+        self.damage_rects_max = self.damage_rects_max.max(rects);
+        self.damage_area += area_ratio.clamp(0.0, 1.0) as f64;
+        self.damage_samples += 1;
+    }
+
     /// 记录一帧完整绘制耗时（微秒）。
     pub(crate) fn record_frame(
         &mut self,
@@ -197,10 +213,20 @@ impl PerfStats {
                 let (p_p50, p_p95, p_max, _) = summarize_ms(&mut self.pointer_to_paint_us);
                 format!(" ptr_ms(p50={p_p50:.2} p95={p_p95:.2} max={p_max:.2})")
             };
+            let damage_summary = if self.damage_samples > 0 {
+                format!(
+                    " dmg_rects(avg={:.2} max={}) dmg_area(avg={:.1}%)",
+                    self.damage_rects as f64 / self.damage_samples as f64,
+                    self.damage_rects_max,
+                    self.damage_area / self.damage_samples as f64 * 100.0,
+                )
+            } else {
+                String::new()
+            };
             let line = format!(
                 "[TINC_PERF w={}] fps={fps:.1} frames={frames} skip={} slow={} partial={}/{} panes={} rows={} \
                  draw_ms(avg={d_avg:.2} p50={d_p50:.2} p95={d_p95:.2} max={d_max:.2}) \
-                 redraw_ms(p50={r_p50:.2} p95={r_p95:.2} max={r_max:.2}){ptr_summary} \
+                 redraw_ms(p50={r_p50:.2} p95={r_p95:.2} max={r_max:.2}){ptr_summary}{damage_summary} \
                  req={}(dup={}) pty(act={}/f{} bg={}/f{}) \
                  src(pty={} in={} move={} wheel={} timer={} other={})",
                 self.window_key,
@@ -233,6 +259,10 @@ impl PerfStats {
         self.slow_frames = 0;
         self.partial_frames = 0;
         self.full_frames = 0;
+        self.damage_rects = 0;
+        self.damage_rects_max = 0;
+        self.damage_area = 0.0;
+        self.damage_samples = 0;
         self.req_total = 0;
         self.req_dup = 0;
         self.pty_msgs_active = 0;
@@ -289,6 +319,10 @@ mod tests {
             slow_frames: 0,
             partial_frames: 0,
             full_frames: 0,
+            damage_rects: 0,
+            damage_rects_max: 0,
+            damage_area: 0.0,
+            damage_samples: 0,
             req_total: 0,
             req_dup: 0,
             pty_msgs_active: 0,

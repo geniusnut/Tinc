@@ -48,7 +48,10 @@ const MIN_SHOWN_DURATION: u32 = 50;
 /// 当前帧转菊花图标的归一化角度（关闭动画时固定为 `0.0`）。
 pub(super) fn spinner_turn(app: &App) -> f32 {
     if app.animations_enabled() {
-        icons::spin_turn()
+        app.runtime_caches
+            .render_cache
+            .activity
+            .spinner_turn(std::time::Instant::now())
     } else {
         0.0
     }
@@ -930,6 +933,10 @@ fn draw_inline_agent_capsule(
     cursor_rect: Rect,
 ) -> Option<Rect> {
     let mut prompt = app.tabs_state.agent_panel.inline_agent.active.take()?;
+    app.runtime_caches
+        .render_cache
+        .activity
+        .clear(crate::app::activity::ActivitySlot::InlineAgentDetect);
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
 
@@ -1110,13 +1117,20 @@ fn draw_inline_agent_capsule(
         }
     } else if app.runtime_caches.probes.agents_probe_started_at.is_some() {
         // 首次按需异步检测本机已安装 Agent 进行中：在左侧绘制转菊花，探测完成后自动切换为输入框。
+        let spinner_center = (card.x + 11.0, card.y + card.h * 0.5);
         icons::spinner(
             frame,
-            (card.x + 11.0, card.y + card.h * 0.5),
+            spinner_center,
             4.5,
             spinner_turn(app),
             p.accent,
             card,
+        );
+        let ink = crate::app::damage_ink::spinner_ink_rect(spinner_center, 4.5, card);
+        app.runtime_caches.render_cache.activity.record(
+            crate::app::activity::ActivitySlot::InlineAgentDetect,
+            crate::app::activity::ActivityKind::Spinner,
+            ink,
         );
         let label = tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…");
         let text_rect = Rect::new(card.x + 21.0, card.y, (card.w - 25.0).max(40.0), card.h);

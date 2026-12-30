@@ -74,6 +74,8 @@ pub(crate) struct RuntimeTimers {
     pub(crate) frame_damage: super::frame_damage::FrameDamage,
     /// 上次 `renderer.draw` 返回 `false`（呈现缓冲忙）后安排的重试重绘时刻。
     pub(crate) retry_redraw_at: Option<Instant>,
+    /// 上次绘制转菊花时的步进序号（CPUI 式 8 步/圈节拍，用于只在步进边界重绘）。
+    pub(crate) last_spinner_step: Option<u64>,
 }
 
 /// 鼠标指针、拖动、连击判定与滚轮/捏合缩放的运行时状态。
@@ -453,6 +455,10 @@ pub(crate) struct RenderCache {
     pub(crate) animated_header_dot_damage: std::cell::Cell<Option<Rect>>,
     /// 上一全帧左侧 Agent 边栏中带呼吸动画的状态圆点外包矩形（含抗锯齿外扩）。
     pub(crate) animated_sidebar_dot_damage: std::cell::Cell<Option<Rect>>,
+    /// 活动指示器（转菊花 / 不确定进度条）注册与 CPUI 式节拍。
+    pub(crate) activity: super::activity::ActivityRegistry,
+    /// 顶栏/侧栏行级视觉差分缓存。
+    pub(crate) visual_diff: super::visual_diff::VisualDiff,
     /// 终端视口像素搬移与单窗格局部行增量重绘状态。
     pub(crate) scroll_blit: super::scroll_blit::ScrollBlitState,
     /// 按需启用的渲染性能采样器（`TINC_PERF`）。

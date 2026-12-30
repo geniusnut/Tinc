@@ -346,7 +346,7 @@ fn draw_entry_row(
         if cx - dot_r > text_x + 16.0 {
             let anim = super::terminal::AgentAnim::from_app(app);
             draw_right_status_dot(frame, (cx, mid_y), dc, anim_state, anim, clip);
-            if !app.is_partial_frame() && anim.animated && anim_state.is_animated() {
+            if anim.animated && anim_state.is_animated() {
                 let pad = dot_r + 3.0;
                 let dot_damage = Rect::new(cx - pad, mid_y - pad, pad * 2.0, pad * 2.0)
                     .intersect(clip);
