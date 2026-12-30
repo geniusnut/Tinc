@@ -14,6 +14,7 @@ mod osc;
 mod registry;
 #[cfg(unix)]
 mod slash;
+mod store;
 mod tty;
 mod ui;
 mod upstream_md;
@@ -40,6 +41,8 @@ struct RunArgs {
     app_override: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    resume: Option<String>,
+    continue_last: bool,
     cwd: PathBuf,
     name: Option<String>,
     skip_permissions: bool,
@@ -57,6 +60,8 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
         app_override: None,
         model: None,
         effort: None,
+        resume: None,
+        continue_last: false,
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         name: None,
         skip_permissions: false,
@@ -102,6 +107,8 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
                             "--app"
                                 | "--model"
                                 | "--effort"
+                                | "--resume"
+                                | "--continue"
                                 | "--cwd"
                                 | "--name"
                                 | "--approve"
@@ -144,6 +151,15 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
                         .clone(),
                 );
             }
+            "--resume" => {
+                i += 1;
+                args.resume = Some(
+                    argv.get(i)
+                        .ok_or_else(|| "--resume requires a session id".to_owned())?
+                        .clone(),
+                );
+            }
+            "--continue" | "-c" => args.continue_last = true,
             "--cwd" => {
                 i += 1;
                 args.cwd = PathBuf::from(
@@ -198,6 +214,8 @@ OPTIONS:
   --app <name>                      Override OSC 7501 app identifier (default: derived from command)
   --model <id>                      Initial model id or substring
   --effort <level>                  Initial reasoning effort (low|medium|high|max)
+  --resume <session_id>             Resume a previous ACP session (load -> resume fallback)
+  -c, --continue                    Resume the most recent session for this directory
   --cwd <dir>                       Working directory (default: current directory)
   --name <title>                    Initial terminal window/tab title
   --approve, --dangerously-skip-permissions
@@ -352,14 +370,21 @@ fn run_session(argv: &[String]) -> ExitCode {
         resolve_tinc_binary()
     };
     let result: Result<(), String> = (|| {
+        if !args.once {
+            ui.set_scope(&cwd_str, &spec.app_name);
+        }
         let init = initialize_session(
             &bridge,
             &cwd_str,
+            &spec.app_name,
+            args.resume.as_deref(),
+            args.continue_last,
             args.model.as_deref(),
             args.effort.as_deref(),
             tinc_mcp_bin.as_deref(),
         )?;
         ui.set_session_id(&init.session_id);
+        ui.set_auth_methods(init.auth_methods);
         ui.set_session_state(init.config_opts, init.modes);
 
         let initial_prompt = args
@@ -713,5 +738,40 @@ mod tests {
 
         let help: Vec<String> = ["--help"].into_iter().map(str::to_owned).collect();
         assert!(parse_probe_args(&help).unwrap().show_help);
+    }
+
+    #[test]
+    fn parse_run_args_supports_resume_and_continue() {
+        let argv: Vec<String> = ["--cmd", "dsh", "--resume", "sess-42", "--continue"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parsed = parse_run_args(&argv).unwrap();
+        assert_eq!(parsed.resume.as_deref(), Some("sess-42"));
+        assert!(parsed.continue_last);
+
+        let short: Vec<String> = ["--cmd", "dsh", "-c"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parsed_short = parse_run_args(&short).unwrap();
+        assert_eq!(parsed_short.cmd_parts, vec!["dsh", "-c"]);
+        assert!(!parsed_short.continue_last);
+
+        let nested: Vec<String> = ["--cmd", "my-agent", "-c", "cfg.toml", "--continue"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parsed_nested = parse_run_args(&nested).unwrap();
+        assert_eq!(parsed_nested.cmd_parts, vec!["my-agent", "-c", "cfg.toml"]);
+        assert!(parsed_nested.continue_last);
+
+        let leading: Vec<String> = ["-c", "--cmd", "dsh"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parsed_leading = parse_run_args(&leading).unwrap();
+        assert!(parsed_leading.continue_last);
+        assert!(parsed_leading.resume.is_none());
     }
 }

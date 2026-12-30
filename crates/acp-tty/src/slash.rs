@@ -10,9 +10,10 @@ use std::sync::Arc;
 use winc_json::Json;
 
 use super::acp::{
-    AcpBridge, PickerOption, create_session, find_mode_config_id, list_config_picker_options,
-    list_effort_picker_options, list_extra_config_options, list_model_picker_options,
-    resolve_config_option, resolve_effort_value, resolve_model_value, resolve_picker_option,
+    AcpBridge, PickerOption, authenticate_acp, create_session, find_mode_config_id,
+    list_config_picker_options, list_effort_picker_options, list_extra_config_options,
+    list_model_picker_options, list_sessions, resolve_config_option, resolve_effort_value,
+    resolve_model_value, resolve_picker_option, restore_session, restore_session_config,
     set_acp_config_option, set_acp_mode,
 };
 use super::i18n::{tr, tr_fmt};
@@ -51,6 +52,12 @@ pub(super) const SLASH_COMMANDS: &[SlashItem] = &[
         desc_en: "Start a new ACP session (reset context)",
     },
     SlashItem {
+        cmd: "/resume [id]",
+        insert: "/resume ",
+        desc_zh: "列出或恢复历史 ACP 会话",
+        desc_en: "List or resume a previous ACP session",
+    },
+    SlashItem {
         cmd: "/model [name]",
         insert: "/model ",
         desc_zh: "查看或切换当前 ACP 模型",
@@ -85,6 +92,30 @@ pub(super) const SLASH_COMMANDS: &[SlashItem] = &[
         insert: "/approve",
         desc_zh: "切换会话内自动审批工具调用",
         desc_en: "Toggle auto-approval for tool calls",
+    },
+    SlashItem {
+        cmd: "/thought [full|compact]",
+        insert: "/thought ",
+        desc_zh: "切换思考过程（单行/完整）",
+        desc_en: "Toggle thought display (compact/full)",
+    },
+    SlashItem {
+        cmd: "/retry",
+        insert: "/retry",
+        desc_zh: "重新发送上一条提示",
+        desc_en: "Resend the last prompt",
+    },
+    SlashItem {
+        cmd: "/login [method]",
+        insert: "/login",
+        desc_zh: "执行 ACP 认证登录",
+        desc_en: "Authenticate with the ACP agent",
+    },
+    SlashItem {
+        cmd: "/debug [lines]",
+        insert: "/debug",
+        desc_zh: "查看最近 ACP RPC 诊断日志",
+        desc_en: "Show recent ACP RPC diagnostic logs",
     },
     SlashItem {
         cmd: "/clear",
@@ -209,6 +240,8 @@ enum PickerKind {
     Mode,
     ConfigCategory,
     Skill,
+    Login,
+    Resume,
 }
 
 pub(super) enum PickerConfirmOutcome {
@@ -269,6 +302,25 @@ impl ActivePicker {
             title: tr("技能", "Skills").to_owned(),
             options,
             selected: 0,
+        }
+    }
+
+    pub(super) fn new_login(options: Vec<PickerOption>) -> Self {
+        Self {
+            kind: PickerKind::Login,
+            title: tr("登录方式", "Auth Method").to_owned(),
+            options,
+            selected: 0,
+        }
+    }
+
+    pub(super) fn new_resume(options: Vec<PickerOption>) -> Self {
+        let selected = options.iter().position(|o| o.is_current).unwrap_or(0);
+        Self {
+            kind: PickerKind::Resume,
+            title: tr("恢复会话", "Resume Session").to_owned(),
+            options,
+            selected,
         }
     }
 
@@ -367,6 +419,7 @@ impl ActivePicker {
         ui: &Arc<TerminalUI>,
         bridge: &Arc<AcpBridge>,
         session_id: &str,
+        ctx: &SessionContext,
     ) -> PickerConfirmOutcome {
         ui.write_stdout("\r\x1b[J\x1b[?25h");
         let chosen = self.options.get(self.selected);
@@ -386,6 +439,7 @@ impl ActivePicker {
                         apply_acp_config_option(
                             ui,
                             bridge,
+                            ctx,
                             session_id,
                             &config_id,
                             &kind_label,
@@ -442,6 +496,20 @@ impl ActivePicker {
                 chosen
                     .map(|opt| format_skill_prefill(&opt.label, &opt.value))
                     .map_or(PickerConfirmOutcome::Done, PickerConfirmOutcome::Prefill)
+            }
+            PickerKind::Login => {
+                if let Some(chosen) = chosen {
+                    apply_acp_authenticate(ui, bridge, &chosen.value, &chosen.label);
+                }
+                ui.emit_prompt();
+                PickerConfirmOutcome::Done
+            }
+            PickerKind::Resume => {
+                if let Some(chosen) = chosen {
+                    apply_restore_session(ui, bridge, ctx, &chosen.value);
+                }
+                ui.emit_prompt();
+                PickerConfirmOutcome::Done
             }
         }
     }
@@ -576,10 +644,68 @@ fn discover_local_skills(cwd: &Path, agent_id: &str) -> Vec<PickerOption> {
     out
 }
 
-/// 统一应用 ACP 配置项变更、刷新底部微状态栏并输出结果（供 `/model`、`/thinking`、`/mode`、`/config` 与内联选择器共用）。
+/// 统一执行 ACP `authenticate` 并输出双语结果（供 `/login` 与内联登录选择器共用）。
+fn apply_acp_authenticate(
+    ui: &Arc<TerminalUI>,
+    bridge: &Arc<AcpBridge>,
+    method_id: &str,
+    label: &str,
+) {
+    match authenticate_acp(bridge, method_id) {
+        Ok(()) => {
+            let name = sanitize_inline(label);
+            ui.print_line(&tr_fmt!(
+                "\x1b[32m✓ 已完成认证：{name}\x1b[0m",
+                "\x1b[32m✓ Authenticated via {name}\x1b[0m"
+            ));
+        }
+        Err(err) => {
+            ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
+        }
+    }
+}
+
+/// 统一恢复历史 ACP 会话并重放本地记住的 `model` / `reasoning_effort` 等配置项。
+fn apply_restore_session(
+    ui: &Arc<TerminalUI>,
+    bridge: &Arc<AcpBridge>,
+    ctx: &SessionContext,
+    target_sid: &str,
+) {
+    let cwd_str = ctx.cwd.to_string_lossy();
+    let prev_sid = ui.current_session_id();
+    // 提前切换 session_id 与清空旧命令，确保 `session/load` 期间回放的更新与动态命令不会被当作过期会话丢弃。
+    ui.clear_remote_commands();
+    ui.set_session_id(target_sid);
+    match restore_session(bridge, target_sid, &cwd_str, ctx.tinc_mcp_bin.as_deref()) {
+        Ok(mut init) => {
+            ui.set_session_id(&init.session_id);
+            let remembered = crate::store::load_session_config(&cwd_str, &ctx.agent_id, &init.session_id);
+            if !remembered.is_empty() {
+                restore_session_config(bridge, &init.session_id, &mut init.config_opts, &remembered);
+            }
+            ui.set_session_state(init.config_opts, init.modes);
+            ui.reset_usage();
+            ui.clear_last_prompt();
+            let sid_short = sanitize_inline(&init.session_id);
+            ui.print_line(&tr_fmt!(
+                "\x1b[32m✓ 已恢复会话：{sid_short}\x1b[0m",
+                "\x1b[32m✓ Resumed session: {sid_short}\x1b[0m"
+            ));
+        }
+        Err(err) => {
+            ui.set_session_id(&prev_sid);
+            ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
+        }
+    }
+}
+
+/// 统一应用 ACP 配置项变更、记忆选择、刷新底部微状态栏并输出结果（供 `/model`、`/thinking`、`/mode`、`/config` 与内联选择器共用）。
+#[allow(clippy::too_many_arguments)]
 fn apply_acp_config_option(
     ui: &Arc<TerminalUI>,
     bridge: &Arc<AcpBridge>,
+    ctx: &SessionContext,
     session_id: &str,
     config_id: &str,
     kind_label: &str,
@@ -590,6 +716,14 @@ fn apply_acp_config_option(
     match set_acp_config_option(bridge, session_id, config_id, value, &mut config_opts) {
         Ok(()) => {
             ui.set_config_opts(config_opts);
+            let cwd_str = ctx.cwd.to_string_lossy();
+            crate::store::remember_session_config(
+                &cwd_str,
+                &ctx.agent_id,
+                session_id,
+                config_id,
+                value,
+            );
             let shown_raw = display_override
                 .map(str::to_owned)
                 .unwrap_or_else(|| ui.status_model_label());
@@ -706,6 +840,7 @@ pub(super) fn handle_slash_command(
                     ui.set_skip_permissions(false);
                     ui.set_session_state(init.config_opts, init.modes);
                     ui.reset_usage();
+                    ui.clear_last_prompt();
                     ui.emit_title(&ctx.default_title);
                     ui.write_stdout("\x1b[2J\x1b[H");
                     ui.emit_session_header(&ctx.cwd, false);
@@ -720,6 +855,50 @@ pub(super) fn handle_slash_command(
             }
             ui.emit_prompt();
             SlashOutcome::Handled
+        }
+        "/resume" => {
+            echo_slash_cmd(ui, trimmed);
+            if !arg.is_empty() {
+                apply_restore_session(ui, bridge, ctx, arg);
+                ui.emit_prompt();
+                return SlashOutcome::Handled;
+            }
+            let cwd_str = ctx.cwd.to_string_lossy();
+            match list_sessions(bridge, &cwd_str) {
+                Ok((sessions, _)) if sessions.is_empty() => {
+                    ui.print_line(tr(
+                        "\x1b[2m当前目录暂无可恢复的历史 ACP 会话。\x1b[0m",
+                        "\x1b[2mNo previous ACP sessions found for this directory.\x1b[0m",
+                    ));
+                    ui.emit_prompt();
+                    SlashOutcome::Handled
+                }
+                Ok((sessions, _)) => {
+                    let options = sessions
+                        .into_iter()
+                        .map(|s| {
+                            let detail = if s.updated_at.is_empty() {
+                                s.id.clone()
+                            } else {
+                                format!("{} · {}", s.updated_at, s.id)
+                            };
+                            let is_current = !session_id.is_empty() && s.id == session_id;
+                            PickerOption {
+                                value: s.id,
+                                label: s.title,
+                                detail,
+                                is_current,
+                            }
+                        })
+                        .collect();
+                    SlashOutcome::OpenPicker(ActivePicker::new_resume(options))
+                }
+                Err(err) => {
+                    ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
+                    ui.emit_prompt();
+                    SlashOutcome::Handled
+                }
+            }
         }
         "/skills" => {
             echo_slash_cmd(ui, trimmed);
@@ -767,6 +946,11 @@ pub(super) fn handle_slash_command(
             match next {
                 Some(enabled) => {
                     ui.set_skip_permissions(enabled);
+                    crate::store::remember_auto_approve(
+                        &ctx.cwd.to_string_lossy(),
+                        &ctx.agent_id,
+                        enabled,
+                    );
                     if enabled {
                         ui.print_line(tr(
                             "\x1b[32m✓ 自动审批已开启（本会话免确认）\x1b[0m",
@@ -783,6 +967,114 @@ pub(super) fn handle_slash_command(
                     "\x1b[31m✗ 用法: /approve [on|off]\x1b[0m",
                     "\x1b[31m✗ Usage: /approve [on|off]\x1b[0m",
                 )),
+            }
+            ui.emit_prompt();
+            SlashOutcome::Handled
+        }
+        "/thought" => {
+            echo_slash_cmd(ui, trimmed);
+            let next = match arg.to_ascii_lowercase().as_str() {
+                "" => Some(!ui.full_thought()),
+                "full" | "on" | "true" | "1" => Some(true),
+                "compact" | "single" | "off" | "false" | "0" => Some(false),
+                _ => None,
+            };
+            match next {
+                Some(full) => {
+                    ui.set_full_thought(full);
+                    if full {
+                        ui.print_line(tr(
+                            "\x1b[32m✓ 思考过程：完整输出\x1b[0m",
+                            "\x1b[32m✓ Thought display: full\x1b[0m",
+                        ));
+                    } else {
+                        ui.print_line(tr(
+                            "\x1b[2m✓ 思考过程：底部单行\x1b[0m",
+                            "\x1b[2m✓ Thought display: compact\x1b[0m",
+                        ));
+                    }
+                }
+                None => ui.print_line(tr(
+                    "\x1b[31m✗ 用法: /thought [full|compact]\x1b[0m",
+                    "\x1b[31m✗ Usage: /thought [full|compact]\x1b[0m",
+                )),
+            }
+            ui.emit_prompt();
+            SlashOutcome::Handled
+        }
+        "/retry" if arg.is_empty() => {
+            echo_slash_cmd(ui, trimmed);
+            if let Some(prev) = ui.last_prompt() {
+                return SlashOutcome::Forward(prev);
+            }
+            ui.print_line(tr(
+                "\x1b[2m暂无可重试的上一条提示。\x1b[0m",
+                "\x1b[2mNo previous prompt to retry.\x1b[0m",
+            ));
+            ui.emit_prompt();
+            SlashOutcome::Handled
+        }
+        "/login" => {
+            echo_slash_cmd(ui, trimmed);
+            let methods = ui.auth_methods();
+            if methods.is_empty() {
+                ui.print_line(tr(
+                    "\x1b[2m当前 ACP Agent 未声明可用认证方式。\x1b[0m",
+                    "\x1b[2mThis ACP agent advertised no authentication methods.\x1b[0m",
+                ));
+                ui.emit_prompt();
+                return SlashOutcome::Handled;
+            }
+            if !arg.is_empty() {
+                let target = methods.iter().find(|m| {
+                    m.id.eq_ignore_ascii_case(arg) || m.name.eq_ignore_ascii_case(arg)
+                });
+                match target {
+                    Some(m) => apply_acp_authenticate(ui, bridge, &m.id, &m.name),
+                    None => ui.print_line(&tr_fmt!(
+                        "\x1b[31m✗ 未找到认证方式：{arg}\x1b[0m",
+                        "\x1b[31m✗ Unknown auth method: {arg}\x1b[0m"
+                    )),
+                }
+                ui.emit_prompt();
+                return SlashOutcome::Handled;
+            }
+            if methods.len() == 1 {
+                let m = &methods[0];
+                apply_acp_authenticate(ui, bridge, &m.id, &m.name);
+                ui.emit_prompt();
+                return SlashOutcome::Handled;
+            }
+            let options = methods
+                .into_iter()
+                .map(|m| PickerOption {
+                    value: m.id,
+                    label: m.name,
+                    detail: m.description,
+                    is_current: false,
+                })
+                .collect();
+            SlashOutcome::OpenPicker(ActivePicker::new_login(options))
+        }
+        "/debug" => {
+            echo_slash_cmd(ui, trimmed);
+            let limit = if arg.is_empty() {
+                20
+            } else {
+                arg.parse::<usize>().unwrap_or(20).clamp(1, 200)
+            };
+            let logs = bridge.recent_rpc_logs(limit);
+            if logs.is_empty() {
+                ui.print_line(tr(
+                    "\x1b[2m暂无 RPC 诊断日志。\x1b[0m",
+                    "\x1b[2mNo RPC diagnostic logs yet.\x1b[0m",
+                ));
+            } else {
+                let mut out = String::new();
+                for line in logs {
+                    let _ = writeln!(out, "\x1b[2m{line}\x1b[0m");
+                }
+                ui.print_line(out.trim_end_matches('\n'));
             }
             ui.emit_prompt();
             SlashOutcome::Handled
@@ -844,6 +1136,7 @@ pub(super) fn handle_slash_command(
                 Ok(val) => apply_acp_config_option(
                     ui,
                     bridge,
+                    ctx,
                     &session_id,
                     "model",
                     tr("模型", "model"),
@@ -877,6 +1170,7 @@ pub(super) fn handle_slash_command(
                 Ok(val) => apply_acp_config_option(
                     ui,
                     bridge,
+                    ctx,
                     &session_id,
                     "reasoning_effort",
                     tr("思考强度", "thinking"),
@@ -916,6 +1210,7 @@ pub(super) fn handle_slash_command(
                     Ok(opt) => apply_acp_config_option(
                         ui,
                         bridge,
+                        ctx,
                         &session_id,
                         &mode_cfg_id,
                         tr("模式", "mode"),
@@ -1036,6 +1331,7 @@ pub(super) fn handle_slash_command(
                 Ok(opt) => apply_acp_config_option(
                     ui,
                     bridge,
+                    ctx,
                     &session_id,
                     &item_id,
                     &item_name,
@@ -1065,8 +1361,9 @@ mod tests {
         assert_eq!(m[0].insert, "/model ");
         assert_eq!(m[1].insert, "/mode ");
         let t = filter_slash_commands("/t", &[]);
-        assert_eq!(t.len(), 1);
+        assert_eq!(t.len(), 2);
         assert_eq!(t[0].insert, "/thinking ");
+        assert_eq!(t[1].insert, "/thought ");
         assert!(filter_slash_commands("/model deepseek", &[]).is_empty());
         assert!(filter_slash_commands("hello", &[]).is_empty());
 
@@ -1090,9 +1387,11 @@ mod tests {
         let all = filter_slash_commands("/", &remote);
         assert_eq!(all.len(), SLASH_COMMANDS.len() + 3);
         let rv = filter_slash_commands("/re", &remote);
-        assert_eq!(rv.len(), 1);
-        assert_eq!(rv[0].cmd, "/review <target>");
-        assert_eq!(rv[0].insert, "/review ");
+        assert_eq!(rv.len(), 3);
+        assert_eq!(rv[0].insert, "/resume ");
+        assert_eq!(rv[1].insert, "/retry");
+        assert_eq!(rv[2].cmd, "/review <target>");
+        assert_eq!(rv[2].insert, "/review ");
         let pl = filter_slash_commands("/pl", &remote);
         assert_eq!(pl.len(), 1);
         assert_eq!(pl[0].cmd, "/plugins");
@@ -1181,5 +1480,15 @@ mod tests {
         picker.move_down();
         assert_eq!(picker.selected, 0);
         assert_eq!(picker.visible_window(), (0, 8));
+    }
+
+    #[test]
+    fn retry_debug_login_and_thought_commands_are_registered_locally() {
+        for name in ["/resume", "/thought", "/retry", "/login", "/debug"] {
+            assert!(
+                SLASH_COMMANDS.iter().any(|item| item.insert.trim() == name),
+                "missing local slash command {name}"
+            );
+        }
     }
 }

@@ -487,6 +487,7 @@ impl TtyEditor {
         ui: &Arc<TerminalUI>,
         bridge: &Arc<AcpBridge>,
         session_id: &str,
+        ctx: &SessionContext,
     ) {
         self.raw_buf.drain(..1);
         if b == 0x0D && self.raw_buf.first() == Some(&b'\n') {
@@ -495,7 +496,7 @@ impl TtyEditor {
         match b {
             0x0D | 0x0A => {
                 if let Some(picker) = self.picker.take() {
-                    match picker.confirm(ui, bridge, session_id) {
+                    match picker.confirm(ui, bridge, session_id, ctx) {
                         PickerConfirmOutcome::Done => {}
                         PickerConfirmOutcome::Prefill(prefill) => {
                             self.prefill_composer(ui, &prefill);
@@ -906,7 +907,7 @@ impl TtyEditor {
             let b = self.raw_buf[0];
             if self.picker.is_some() {
                 let sid = ui.current_session_id();
-                self.handle_picker_byte(b, ui, bridge, &sid);
+                self.handle_picker_byte(b, ui, bridge, &sid, ctx);
                 continue;
             }
             if ui.has_pending_permission() {

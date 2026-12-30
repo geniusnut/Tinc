@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use winc_json::Json;
 
 use super::acp::{
-    AcpBridge, SessionModes, format_mode_label, format_model_label, resolve_mode_label_for_id,
+    AcpBridge, AuthMethod, SessionModes, format_mode_label, format_model_label,
+    resolve_mode_label_for_id,
 };
 use super::format::{format_tool_input_block, summarize_tool_input_plain};
 use super::i18n::{tr, tr_fmt};
@@ -352,8 +353,60 @@ impl OutputState {
     }
 }
 
+const COMPACT_THOUGHT_LINE_CAP: usize = 512;
+
+#[derive(Default)]
+struct CompactThought {
+    current_line: String,
+    latest_line: Option<String>,
+}
+
+impl CompactThought {
+    fn push_capped(&mut self, text: &str) {
+        let remaining = COMPACT_THOUGHT_LINE_CAP.saturating_sub(self.current_line.len());
+        if remaining == 0 {
+            return;
+        }
+        let mut end = text.len().min(remaining);
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.current_line.push_str(&text[..end]);
+    }
+
+    fn push_chunk(&mut self, chunk: &str) -> bool {
+        let prev = self.latest_line.clone();
+        let mut first = true;
+        for seg in chunk.split('\n') {
+            if !first {
+                let line = sanitize_inline(self.current_line.trim());
+                if !line.is_empty() {
+                    self.latest_line = Some(line);
+                }
+                self.current_line.clear();
+            }
+            first = false;
+            let seg = seg.trim_end_matches('\r');
+            if !seg.is_empty() {
+                self.push_capped(seg);
+            }
+        }
+        let line = sanitize_inline(self.current_line.trim());
+        if !line.is_empty() {
+            self.latest_line = Some(line);
+        }
+        self.latest_line != prev
+    }
+
+    fn clear(&mut self) {
+        self.current_line.clear();
+        self.latest_line = None;
+    }
+}
+
 struct PermPending {
     slot: Arc<(Mutex<Option<Option<String>>>, Condvar)>,
+    elicitation_id: Option<String>,
 }
 
 /// 待执行的提示词入队项。
@@ -454,6 +507,12 @@ pub(super) struct TerminalUI {
     session_modes: Mutex<SessionModes>,
     status_usage: Mutex<Option<String>>,
     remote_commands: Mutex<Vec<RemoteSlashCommand>>,
+    auth_methods: Mutex<Vec<AuthMethod>>,
+    last_prompt: Mutex<Option<String>>,
+    compact_thought: Mutex<CompactThought>,
+    full_thought: AtomicBool,
+    scope: Mutex<Option<(String, String)>>,
+    allowed_signatures: Mutex<VecDeque<String>>,
     #[cfg(unix)]
     pub(super) wake_r: libc::c_int,
     #[cfg(unix)]
@@ -638,6 +697,12 @@ impl TerminalUI {
             session_modes: Mutex::new(SessionModes::default()),
             status_usage: Mutex::new(None),
             remote_commands: Mutex::new(Vec::new()),
+            auth_methods: Mutex::new(Vec::new()),
+            last_prompt: Mutex::new(None),
+            compact_thought: Mutex::new(CompactThought::default()),
+            full_thought: AtomicBool::new(false),
+            scope: Mutex::new(None),
+            allowed_signatures: Mutex::new(VecDeque::new()),
             #[cfg(unix)]
             wake_r,
             #[cfg(unix)]
@@ -737,6 +802,102 @@ impl TerminalUI {
 
     pub(super) fn status_usage_label(&self) -> Option<String> {
         self.status_usage.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(super) fn set_auth_methods(&self, methods: Vec<AuthMethod>) {
+        if let Ok(mut g) = self.auth_methods.lock() {
+            *g = methods;
+        }
+    }
+
+    pub(super) fn set_scope(&self, workspace: &str, service: &str) {
+        if let Ok(mut g) = self.scope.lock() {
+            *g = Some((workspace.to_owned(), service.to_owned()));
+        }
+        let saved = crate::store::load_scope(workspace, service);
+        if let Ok(mut sigs) = self.allowed_signatures.lock() {
+            sigs.clear();
+            for sig in saved.permission_allow {
+                sigs.push_back(sig);
+            }
+        }
+        if !self.skip_permissions() && saved.auto_approve == Some(true) {
+            self.set_skip_permissions(true);
+        }
+    }
+
+    fn is_signature_allowed(&self, sig: &str) -> bool {
+        self.allowed_signatures
+            .lock()
+            .map(|g| g.iter().any(|s| s == sig))
+            .unwrap_or(false)
+    }
+
+    fn remember_signature(&self, sig: &str) {
+        if let Ok(mut g) = self.allowed_signatures.lock()
+            && !g.iter().any(|s| s == sig)
+        {
+            if g.len() >= 500 {
+                g.pop_front();
+            }
+            g.push_back(sig.to_owned());
+        }
+        let scope = self.scope.lock().ok().and_then(|g| g.clone());
+        if let Some((ws, svc)) = scope {
+            crate::store::remember_permission_allowed(&ws, &svc, sig);
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn auth_methods(&self) -> Vec<AuthMethod> {
+        self.auth_methods
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn last_prompt(&self) -> Option<String> {
+        self.last_prompt.lock().ok().and_then(|g| g.clone())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn clear_last_prompt(&self) {
+        if let Ok(mut g) = self.last_prompt.lock() {
+            *g = None;
+        }
+    }
+
+    pub(super) fn full_thought(&self) -> bool {
+        self.full_thought.load(Ordering::Relaxed)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn set_full_thought(&self, on: bool) {
+        self.full_thought.store(on, Ordering::Relaxed);
+        if on {
+            self.clear_thought();
+        }
+    }
+
+    fn push_thought_chunk(&self, chunk: &str) -> bool {
+        self.compact_thought
+            .lock()
+            .map(|mut g| g.push_chunk(chunk))
+            .unwrap_or(false)
+    }
+
+    fn clear_thought(&self) {
+        if let Ok(mut g) = self.compact_thought.lock() {
+            g.clear();
+        }
+    }
+
+    fn latest_thought(&self) -> Option<String> {
+        self.compact_thought
+            .lock()
+            .ok()
+            .and_then(|g| g.latest_line.clone())
     }
 
     pub(super) fn set_remote_commands(&self, cmds: Vec<RemoteSlashCommand>) {
@@ -903,6 +1064,18 @@ impl TerminalUI {
 
     /// 格式化底部 1 行运行中微状态栏（在获取 `self.out` 锁之前调用）。
     pub(super) fn format_busy_footer(&self, cols: usize) -> String {
+        if !self.full_thought()
+            && let Some(line) = self.latest_thought()
+            && !line.is_empty()
+        {
+            let rest = format!(" {line}");
+            return Self::format_status_footer(
+                "\x1b[2m",
+                tr("◌ 思考中…", "◌ Thinking…"),
+                &rest,
+                cols,
+            );
+        }
         let mut meta = self.footer_meta_prefix();
         let queued = self.queue.pending_count();
         if queued > 0 {
@@ -970,6 +1143,9 @@ impl TerminalUI {
         let dock_meta = self.busy_footer_for_tty();
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
+            if st.busy_dock_shown != BusyDockShown::None {
+                st.suspend_busy_dock(&mut stdout);
+            }
             st.resume_busy_dock_opt(&mut stdout, dock_meta.as_ref());
             let _ = stdout.flush();
         }
@@ -1053,9 +1229,41 @@ impl TerminalUI {
                 if text.is_empty() {
                     return;
                 }
+                if self.is_tty && self.interactive && !self.full_thought() {
+                    if self.push_thought_chunk(text) {
+                        let action = {
+                            let Ok(mut st) = self.out.lock() else {
+                                return;
+                            };
+                            let now = Instant::now();
+                            if !st.busy_dock_active {
+                                BusyDockAction::None
+                            } else if let Some(last) = st.busy_dock_last_drawn
+                                && now.saturating_duration_since(last) < BUSY_DOCK_COALESCE
+                                && self.tty_loop_active.load(Ordering::Relaxed)
+                            {
+                                if st.busy_dock_resume_at.is_none() {
+                                    st.busy_dock_resume_at = Some(last + BUSY_DOCK_COALESCE);
+                                    BusyDockAction::WakeForDeferred
+                                } else {
+                                    BusyDockAction::None
+                                }
+                            } else {
+                                BusyDockAction::ResumeNow
+                            }
+                        };
+                        match action {
+                            BusyDockAction::None => {}
+                            BusyDockAction::WakeForDeferred => self.wake(),
+                            BusyDockAction::ResumeNow => self.resume_busy_dock_now(),
+                        }
+                    }
+                    return;
+                }
                 self.emit_stream_output(|st, stdout| st.write_thought_chunk(stdout, self.is_tty, text));
             }
             "tool_call" => {
+                self.clear_thought();
                 let dock_meta = self.busy_footer_for_tty();
                 let Ok(mut st) = self.out.lock() else {
                     return;
@@ -1106,22 +1314,12 @@ impl TerminalUI {
                     upd.get("status").and_then(Json::as_str).unwrap_or(""),
                 );
                 let mut extra = String::new();
-                if status == "failed"
-                    && let Some(items) = upd.get("content").and_then(Json::as_array)
-                {
-                    let mut parts = Vec::new();
-                    for item in items {
-                        if let Some(c) = item.get("content")
-                            && c.get("type").and_then(Json::as_str) == Some("text")
-                            && let Some(t) = c.get("text").and_then(Json::as_str)
-                            && !t.is_empty()
-                        {
-                            parts.push(t);
-                        }
-                    }
-                    if !parts.is_empty() {
+                if let Some(items) = upd.get("content").and_then(Json::as_array) {
+                    let include_text = status == "failed";
+                    let summary = extract_tool_content_summary(items, include_text);
+                    if !summary.is_empty() {
                         extra.push(' ');
-                        extra.push_str(&preview_text(&parts.join(" "), 180));
+                        extra.push_str(&summary);
                     }
                 }
                 if status.is_empty() && extra.is_empty() {
@@ -1182,6 +1380,7 @@ impl TerminalUI {
                 if text.is_empty() {
                     return;
                 }
+                self.clear_thought();
                 self.emit_stream_output(|st, stdout| {
                     let wrote = if self.is_tty {
                         let rendered = st.md.push(&text);
@@ -1317,7 +1516,10 @@ impl TerminalUI {
     }
 
     pub(super) fn on_permission(&self, params: &Json) -> Option<String> {
-        if self.skip_permissions() {
+        let sig = permission_signature(params);
+        if self.skip_permissions()
+            || sig.as_deref().is_some_and(|s| self.is_signature_allowed(s))
+        {
             return pick_auto_approve_option(params);
         }
         if !self.is_tty || !self.interactive {
@@ -1335,7 +1537,9 @@ impl TerminalUI {
         {
             return pick_permission_option(params, PermissionDecision::Reject);
         }
-        if self.skip_permissions() {
+        if self.skip_permissions()
+            || sig.as_deref().is_some_and(|s| self.is_signature_allowed(s))
+        {
             return pick_auto_approve_option(params);
         }
         let tc = params.get("toolCall");
@@ -1351,6 +1555,7 @@ impl TerminalUI {
         if let Ok(mut guard) = self.perm.lock() {
             *guard = Some(PermPending {
                 slot: Arc::clone(&slot),
+                elicitation_id: None,
             });
         }
         if let Ok(mut st) = self.out.lock() {
@@ -1380,23 +1585,14 @@ impl TerminalUI {
         }
         self.wake();
 
-        let (lock, cvar) = &*slot;
-        let choice: Option<String> = if let Ok(mut g) = lock.lock() {
-            loop {
-                if let Some(v) = g.take() {
-                    break v;
-                }
-                g = match cvar.wait(g) {
-                    Ok(v) => v,
-                    Err(_) => break None,
-                };
-            }
-        } else {
-            None
-        };
+        let choice = wait_permission_slot(&slot);
         let (option_id, enable_auto) = decide_permission(params, choice.as_deref());
         if enable_auto {
-            self.set_skip_permissions(true);
+            if let Some(s) = sig.as_deref() {
+                self.remember_signature(s);
+            } else {
+                self.set_skip_permissions(true);
+            }
         }
         if let Some(choice) = choice.as_deref() {
             if option_id.is_some() {
@@ -1417,6 +1613,11 @@ impl TerminalUI {
                 ));
             }
         }
+        self.restore_after_blocked();
+        option_id
+    }
+
+    fn restore_after_blocked(&self) {
         let next_state = if self.busy.load(Ordering::SeqCst) {
             if self.interactive
                 && let Some(dock_meta) = self.busy_footer_for_tty()
@@ -1433,11 +1634,114 @@ impl TerminalUI {
             "idle"
         };
         self.emit_status(next_state, None, None, None);
-        option_id
     }
 
     pub(super) fn has_pending_permission(&self) -> bool {
         self.perm.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub(super) fn on_elicitation(&self, params: &Json) -> &'static str {
+        if !self.is_tty || !self.interactive {
+            return "decline";
+        }
+        let mode = params.get("mode").and_then(Json::as_str).unwrap_or("form");
+        if mode != "url" {
+            return "decline";
+        }
+        let _permission_gate = match self.perm_gate.lock() {
+            Ok(gate) => gate,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if self.stop.load(Ordering::SeqCst) || !self.is_tty || !self.interactive {
+            return "cancel";
+        }
+        let message = sanitize_title(
+            params
+                .get("message")
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| tr("请完成外部认证", "Complete external authentication")),
+        );
+        let url = params
+            .get("url")
+            .and_then(Json::as_str)
+            .map(sanitize_inline)
+            .unwrap_or_default();
+        let elicitation_id = params
+            .get("elicitationId")
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+            .filter(|s| !s.is_empty());
+
+        let slot = Arc::new((Mutex::new(None), Condvar::new()));
+        if let Ok(mut guard) = self.perm.lock() {
+            *guard = Some(PermPending {
+                slot: Arc::clone(&slot),
+                elicitation_id,
+            });
+        }
+        if let Ok(mut st) = self.out.lock() {
+            let mut stdout = io::stdout().lock();
+            st.deactivate_busy_dock();
+            st.begin_block_line(&mut stdout, self.is_tty);
+            let osc = format_osc7501(
+                &self.app_name,
+                "blocked",
+                Some("elicitation"),
+                Some(&message),
+                None,
+            );
+            let _ = stdout.write_all(osc.as_bytes());
+            let _ = writeln!(stdout, "\x1b[J\x1b[1;33m▲ {message}\x1b[0m");
+            if !url.is_empty() {
+                let _ = writeln!(stdout, "\x1b[33m│\x1b[0m \x1b[4;36m{url}\x1b[0m");
+            }
+            let _ = write!(
+                stdout,
+                "{}",
+                tr(
+                    "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m 已完成   \x1b[1;31m[n]\x1b[0m 拒绝   \x1b[2m(单键确认 · ^C 取消)\x1b[0m ",
+                    "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m Done   \x1b[1;31m[n]\x1b[0m Decline   \x1b[2m(single key · ^C cancel)\x1b[0m ",
+                )
+            );
+            let _ = stdout.flush();
+            st.stream_mode = StreamMode::None;
+        }
+        self.wake();
+
+        let choice = wait_permission_slot(&slot);
+        let action = match choice.as_deref() {
+            Some("allow-once" | "allow-always") => {
+                self.write_stdout(tr("\x1b[32m✓ 已确认\x1b[0m\n", "\x1b[32m✓ confirmed\x1b[0m\n"));
+                "accept"
+            }
+            Some(_) => {
+                self.write_stdout(tr("\x1b[31m✗ 已拒绝\x1b[0m\n", "\x1b[31m✗ declined\x1b[0m\n"));
+                "decline"
+            }
+            None => "cancel",
+        };
+        self.restore_after_blocked();
+        action
+    }
+
+    pub(super) fn complete_elicitation(&self, elicitation_id: &str) {
+        let pending = self.perm.lock().ok().and_then(|mut g| {
+            let matched = g
+                .as_ref()
+                .and_then(|p| p.elicitation_id.as_deref())
+                == Some(elicitation_id);
+            if matched { g.take() } else { None }
+        });
+        if let Some(p) = pending {
+            let (lock, cvar) = &*p.slot;
+            if let Ok(mut g) = lock.lock() {
+                *g = Some(Some("allow-once".to_owned()));
+                cvar.notify_one();
+            }
+            self.wake();
+        }
     }
 
     pub(super) fn resolve_permission_input(&self, answer: &str) -> bool {
@@ -1480,6 +1784,9 @@ impl TerminalUI {
     pub(super) fn submit(&self, text: &str) {
         let cleaned = text.trim();
         if !cleaned.is_empty() {
+            if let Ok(mut g) = self.last_prompt.lock() {
+                *g = Some(cleaned.to_owned());
+            }
             self.queue.push(Some(QueuedPrompt {
                 text: cleaned.to_owned(),
                 queued_followup: false,
@@ -1509,6 +1816,9 @@ impl TerminalUI {
         let cleaned = text.trim();
         if cleaned.is_empty() {
             return 0;
+        }
+        if let Ok(mut g) = self.last_prompt.lock() {
+            *g = Some(cleaned.to_owned());
         }
         let pos = self.queue.push(Some(QueuedPrompt {
             text: cleaned.to_owned(),
@@ -1554,6 +1864,7 @@ impl TerminalUI {
                 break;
             };
             let session_id = self.current_session_id();
+            self.clear_thought();
             self.busy.store(true, Ordering::SeqCst);
             let prompt_preview = preview_text(&text, 80);
             if self.interactive {
@@ -1664,6 +1975,7 @@ impl TerminalUI {
                 }
             };
             self.busy.store(false, Ordering::SeqCst);
+            self.clear_thought();
             if let Ok(mut st) = self.out.lock() {
                 let mut stdout = io::stdout().lock();
                 st.deactivate_busy_dock();
@@ -1710,6 +2022,142 @@ impl Drop for TerminalUI {
             libc::close(self.wake_r);
             libc::close(self.wake_w);
         }
+    }
+}
+
+/// 生成用于 `allow_always` 本地记忆的稳定权限签名（上限 120 字符）。
+pub(crate) fn permission_signature(params: &Json) -> Option<String> {
+    let tc = params.get("toolCall")?;
+    let kind = tc
+        .get("kind")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let title = tc
+        .get("title")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut parsed_raw = None;
+    let raw_obj = tc.get("rawInput").and_then(|raw| {
+        if let Json::String(s) = raw {
+            let trimmed = s.trim();
+            if trimmed.starts_with('{') {
+                parsed_raw = Json::parse(trimmed);
+                return parsed_raw.as_ref().and_then(Json::as_object);
+            }
+        }
+        raw.as_object()
+    });
+    let sig_raw = if let Some(cmd) = raw_obj.and_then(|map| {
+        map.get("command")
+            .or_else(|| map.get("cmd"))
+            .and_then(Json::as_str)
+    }) {
+        let norm_cmd = sanitize_inline(cmd.trim());
+        if !norm_cmd.is_empty() {
+            format!("{}:{norm_cmd}", kind.unwrap_or("execute"))
+        } else if let (Some(k), Some(t)) = (kind, title) {
+            format!("{k}:{t}")
+        } else if let Some(t) = title {
+            t.to_owned()
+        } else {
+            kind?.to_owned()
+        }
+    } else if let (Some(k), Some(t)) = (kind, title) {
+        format!("{k}:{t}")
+    } else if let Some(t) = title {
+        t.to_owned()
+    } else {
+        kind?.to_owned()
+    };
+    let clean = sanitize_inline(&sig_raw);
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.chars().count() > 120 {
+        Some(clean.chars().take(120).collect())
+    } else {
+        Some(clean)
+    }
+}
+
+fn wait_permission_slot(slot: &Arc<(Mutex<Option<Option<String>>>, Condvar)>) -> Option<String> {
+    let (lock, cvar) = &**slot;
+    let Ok(mut g) = lock.lock() else {
+        return None;
+    };
+    loop {
+        if let Some(v) = g.take() {
+            return v;
+        }
+        g = match cvar.wait(g) {
+            Ok(v) => v,
+            Err(_) => return None,
+        };
+    }
+}
+
+/// 从 ACP `tool_call_update.content` 提取可读摘要（支持 `text`、`resource_link` 与嵌入 `resource`）。
+/// 当 `include_text` 为 `false` 时仅提取 `resource_link` 与 `resource`，用于成功状态的紧凑补充提示。
+fn extract_tool_content_summary(items: &[Json], include_text: bool) -> String {
+    let mut parts = Vec::new();
+    for item in items {
+        let inner = item.get("content").unwrap_or(item);
+        let typ = inner.get("type").and_then(Json::as_str).unwrap_or("");
+        match typ {
+            "text" if include_text => {
+                if let Some(t) = inner.get("text").and_then(Json::as_str)
+                    && !t.is_empty()
+                {
+                    parts.push(t.to_owned());
+                }
+            }
+            "resource_link" => {
+                let name = inner
+                    .get("name")
+                    .or_else(|| inner.get("title"))
+                    .and_then(Json::as_str)
+                    .map(|s| sanitize_inline(s.trim()))
+                    .unwrap_or_default();
+                let uri = inner
+                    .get("uri")
+                    .and_then(Json::as_str)
+                    .map(|s| sanitize_inline(s.trim()))
+                    .unwrap_or_default();
+                if !name.is_empty() && !uri.is_empty() {
+                    parts.push(format!("[{name}] {uri}"));
+                } else if !uri.is_empty() {
+                    parts.push(uri);
+                } else if !name.is_empty() {
+                    parts.push(name);
+                }
+            }
+            "resource" => {
+                let res = inner.get("resource").unwrap_or(inner);
+                if let Some(t) = res
+                    .get("text")
+                    .and_then(Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parts.push(preview_text(t, 100));
+                } else if let Some(uri) = res
+                    .get("uri")
+                    .and_then(Json::as_str)
+                    .map(|s| sanitize_inline(s.trim()))
+                    .filter(|s| !s.is_empty())
+                {
+                    parts.push(uri);
+                }
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        preview_text(&parts.join(" "), 180)
     }
 }
 
@@ -2051,5 +2499,102 @@ mod tests {
             BusyDockAction::ResumeNow
         );
         assert!(st.busy_dock_resume_at.is_none());
+    }
+
+    #[test]
+    fn extract_tool_content_summary_formats_text_resource_link_and_embedded_resource() {
+        let items = Json::parse(
+            r#"[
+                {"content":{"type":"text","text":"boom"}},
+                {"content":{"type":"resource_link","name":"report.md","uri":"file:///tmp/report.md"}},
+                {"content":{"type":"resource","resource":{"uri":"mem://note","text":"inline body"}}}
+            ]"#,
+        )
+        .unwrap();
+        let arr = items.as_array().unwrap();
+        let full = extract_tool_content_summary(arr, true);
+        assert!(full.contains("boom"));
+        assert!(full.contains("[report.md] file:///tmp/report.md"));
+        assert!(full.contains("inline body"));
+
+        let refs_only = extract_tool_content_summary(arr, false);
+        assert!(!refs_only.contains("boom"));
+        assert!(refs_only.contains("[report.md] file:///tmp/report.md"));
+        assert!(refs_only.contains("inline body"));
+    }
+
+    #[test]
+    fn compact_thought_updates_busy_footer_and_clears_on_message() {
+        let ui = TerminalUI::new("demo".to_owned(), false, true, false, true).unwrap();
+        let tok1 = Json::parse(
+            r#"{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Analyzing"}}}"#,
+        )
+        .unwrap();
+        let tok2 = Json::parse(
+            r#"{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":" the bug"}}}"#,
+        )
+        .unwrap();
+        ui.on_update(&tok1);
+        ui.on_update(&tok2);
+        let mid_footer = ui.format_busy_footer(80);
+        assert!(
+            mid_footer.contains("Analyzing the bug"),
+            "mid-line streaming thought should accumulate, got: {mid_footer}"
+        );
+
+        let next = Json::parse(
+            r#"{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"\n\nstep 2\n"}}}"#,
+        )
+        .unwrap();
+        ui.on_update(&next);
+        let footer = ui.format_busy_footer(80);
+        assert!(footer.contains("step 2"), "footer was: {footer}");
+
+        // 切换到完整思考模式时清除紧凑单行思考摘要
+        ui.set_full_thought(true);
+        let normal = ui.format_busy_footer(80);
+        assert!(!normal.contains("step 2"), "footer was: {normal}");
+    }
+
+    #[test]
+    fn permission_signature_extracts_command_program_and_tool_title() {
+        let cmd_test = Json::parse(
+            r#"{"toolCall":{"kind":"execute","title":"Run tests","rawInput":{"command":"cargo test --workspace"}}}"#,
+        )
+        .unwrap();
+        let cmd_pub = Json::parse(
+            r#"{"toolCall":{"kind":"execute","title":"Publish","rawInput":{"command":"cargo publish"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            permission_signature(&cmd_test).as_deref(),
+            Some("execute:cargo test --workspace")
+        );
+        assert_ne!(
+            permission_signature(&cmd_test),
+            permission_signature(&cmd_pub)
+        );
+
+        let sh_ls = Json::parse(
+            r#"{"toolCall":{"kind":"execute","rawInput":{"cmd":"bash -c \"ls\""}}}"#,
+        )
+        .unwrap();
+        let sh_rm = Json::parse(
+            r#"{"toolCall":{"kind":"execute","rawInput":{"cmd":"bash -c \"rm -rf /\""}}}"#,
+        )
+        .unwrap();
+        assert_ne!(permission_signature(&sh_ls), permission_signature(&sh_rm));
+
+        let edit_req = Json::parse(
+            r#"{"toolCall":{"kind":"edit","title":"src/main.rs"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            permission_signature(&edit_req).as_deref(),
+            Some("edit:src/main.rs")
+        );
+
+        let empty_req = Json::parse(r#"{"toolCall":{}}"#).unwrap();
+        assert_eq!(permission_signature(&empty_req), None);
     }
 }

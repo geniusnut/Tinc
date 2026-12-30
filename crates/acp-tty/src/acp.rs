@@ -52,11 +52,68 @@ impl SessionModes {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuthMethod {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SessionInit {
     pub(crate) session_id: String,
     pub(crate) config_opts: Vec<Json>,
     pub(crate) modes: SessionModes,
+    pub(crate) auth_methods: Vec<AuthMethod>,
+}
+
+/// 解析 ACP `initialize` 响应中的 `authMethods` 数组。
+pub(crate) fn parse_auth_methods(init_result: &Json) -> Vec<AuthMethod> {
+    let Some(arr) = init_result.get("authMethods").and_then(Json::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(raw_id) = item.get("id").and_then(Json::as_str) else {
+            continue;
+        };
+        let id = sanitize_inline(raw_id.trim());
+        if id.is_empty() {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(Json::as_str)
+            .map(|s| sanitize_inline(s.trim()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.clone());
+        let description = item
+            .get("description")
+            .and_then(Json::as_str)
+            .map(|s| sanitize_inline(s.trim()))
+            .unwrap_or_default();
+        out.push(AuthMethod {
+            id,
+            name,
+            description,
+        });
+    }
+    out
+}
+
+/// 校验服务端下发的 `params.sessionId` 是否与当前活动会话一致（缺失或任一为空时放行，兼容省略字段的服务端）。
+fn session_id_matches(params: &Json, active_sid: &str) -> bool {
+    if active_sid.is_empty() {
+        return true;
+    }
+    match params
+        .get("sessionId")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sid) => sid == active_sid,
+        None => true,
+    }
 }
 
 #[cfg(unix)]
@@ -690,10 +747,15 @@ fn read_line_capped(reader: &mut impl BufRead, max: usize) -> std::io::Result<Ca
     }
 }
 
+const RPC_LOG_CAP: usize = 400;
+const RPC_LOG_LINE_MAX: usize = 240;
+
 pub(super) struct AcpBridge {
     stdin: Mutex<Option<ChildStdin>>,
     pending: Mutex<PendingState>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    rpc_log: Mutex<VecDeque<String>>,
+    started_at: Instant,
 }
 
 impl AcpBridge {
@@ -747,6 +809,8 @@ impl AcpBridge {
                 slots: HashMap::new(),
             }),
             stderr_tail: Arc::clone(&stderr_tail),
+            rpc_log: Mutex::new(VecDeque::with_capacity(64)),
+            started_at: Instant::now(),
         });
 
         // stderr 尾部缓存线程
@@ -808,6 +872,34 @@ impl AcpBridge {
             .unwrap_or_default()
     }
 
+    pub(super) fn push_rpc_log(&self, line: &str) {
+        let elapsed = self.started_at.elapsed().as_secs_f64();
+        let clean = sanitize_inline(line);
+        let entry = format!("+{elapsed:.1}s {clean}");
+        let entry = if entry.chars().count() > RPC_LOG_LINE_MAX {
+            let mut s: String = entry.chars().take(RPC_LOG_LINE_MAX.saturating_sub(1)).collect();
+            s.push('…');
+            s
+        } else {
+            entry
+        };
+        if let Ok(mut log) = self.rpc_log.lock() {
+            if log.len() >= RPC_LOG_CAP {
+                log.pop_front();
+            }
+            log.push_back(entry);
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn recent_rpc_logs(&self, limit: usize) -> Vec<String> {
+        let Ok(log) = self.rpc_log.lock() else {
+            return Vec::new();
+        };
+        let keep = limit.min(log.len());
+        log.iter().skip(log.len() - keep).cloned().collect()
+    }
+
     #[cfg(test)]
     pub(super) fn dummy_for_test() -> Self {
         Self {
@@ -818,6 +910,8 @@ impl AcpBridge {
                 slots: HashMap::new(),
             }),
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+            rpc_log: Mutex::new(VecDeque::new()),
+            started_at: Instant::now(),
         }
     }
 
@@ -870,11 +964,13 @@ impl AcpBridge {
             w.field_str("method", method);
             w.field_object("params", write_params);
         });
+        let req_started = Instant::now();
         let payload = w.into_string();
         if let Err(err) = self.send_raw_line(&payload) {
             if let Ok(mut st) = self.pending.lock() {
                 st.slots.remove(&req_id);
             }
+            self.push_rpc_log(&format!("-> {method} send err: {err}"));
             return Err(err);
         }
 
@@ -893,6 +989,8 @@ impl AcpBridge {
                     if let Ok(mut st) = self.pending.lock() {
                         st.slots.remove(&req_id);
                     }
+                    let ms = req_started.elapsed().as_millis();
+                    self.push_rpc_log(&format!("-> {method} timeout ({ms}ms)"));
                     return Err(format!("ACP {method} timed out"));
                 }
                 let (g, _) = cvar
@@ -905,9 +1003,29 @@ impl AcpBridge {
                     .map_err(|_| "condvar wait poisoned".to_owned())?;
             }
         }
+        let ms = req_started.elapsed().as_millis();
         match std::mem::replace(&mut *guard, PendingSlot::Eof) {
-            PendingSlot::Response(msg) => Ok(msg),
-            PendingSlot::Eof | PendingSlot::Waiting => Err("ACP connection closed".to_owned()),
+            PendingSlot::Response(msg) => {
+                if let Some(err) = msg.get("error") {
+                    let code = err
+                        .get("code")
+                        .and_then(Json::as_number)
+                        .map(|n| n as i64)
+                        .unwrap_or(0);
+                    let detail = err
+                        .get("message")
+                        .and_then(Json::as_str)
+                        .unwrap_or("error");
+                    self.push_rpc_log(&format!("-> {method} err {code} ({ms}ms): {detail}"));
+                } else {
+                    self.push_rpc_log(&format!("-> {method} ok ({ms}ms)"));
+                }
+                Ok(msg)
+            }
+            PendingSlot::Eof | PendingSlot::Waiting => {
+                self.push_rpc_log(&format!("-> {method} closed ({ms}ms)"));
+                Err("ACP connection closed".to_owned())
+            }
         }
     }
 
@@ -941,6 +1059,19 @@ impl AcpBridge {
                         w.field_str("outcome", "cancelled");
                     }
                 });
+            });
+        });
+        let _ = self.send_raw_line(&w.into_string());
+    }
+
+    fn reply_elicitation(&self, req_id: &Json, action: &str) {
+        let id_raw = req_id.compact();
+        let mut w = JsonWriter::with_capacity(128);
+        w.object(|w| {
+            w.field_str("jsonrpc", "2.0");
+            w.field_raw("id", &id_raw);
+            w.field_object("result", |w| {
+                w.field_str("action", action);
             });
         });
         let _ = self.send_raw_line(&w.into_string());
@@ -989,21 +1120,56 @@ impl AcpBridge {
                 }
             }
         } else if let (Some(req_id), Some(method_name)) = (id.cloned(), method) {
-            if method_name == "session/request_permission" {
-                let params = obj.get("params").cloned().unwrap_or(Json::Null);
-                let bridge = Arc::clone(self);
-                let ui_clone = Arc::clone(ui);
-                thread::spawn(move || {
-                    let option_id = ui_clone.on_permission(&params);
-                    bridge.reply_permission(&req_id, option_id.as_deref());
-                });
-            } else {
-                self.reply_error(&req_id, -32601, &format!("Method not found: {method_name}"));
+            self.push_rpc_log(&format!("<- req {method_name}"));
+            let params = obj.get("params").cloned().unwrap_or(Json::Null);
+            let active_sid = ui.current_session_id();
+            match method_name {
+                "session/request_permission" => {
+                    if !session_id_matches(&params, &active_sid) {
+                        self.push_rpc_log("<- drop stale session/request_permission");
+                        self.reply_permission(&req_id, None);
+                        return;
+                    }
+                    let bridge = Arc::clone(self);
+                    let ui_clone = Arc::clone(ui);
+                    thread::spawn(move || {
+                        let option_id = ui_clone.on_permission(&params);
+                        bridge.reply_permission(&req_id, option_id.as_deref());
+                    });
+                }
+                "elicitation/create" => {
+                    if !session_id_matches(&params, &active_sid) {
+                        self.push_rpc_log("<- drop stale elicitation/create");
+                        self.reply_error(&req_id, -32602, "Unknown session");
+                        return;
+                    }
+                    let bridge = Arc::clone(self);
+                    let ui_clone = Arc::clone(ui);
+                    thread::spawn(move || {
+                        let action = ui_clone.on_elicitation(&params);
+                        bridge.reply_elicitation(&req_id, action);
+                    });
+                }
+                _ => {
+                    self.reply_error(&req_id, -32601, &format!("Method not found: {method_name}"));
+                }
             }
         } else if method == Some("session/update")
             && let Some(params) = obj.get("params")
         {
+            if !session_id_matches(params, &ui.current_session_id()) {
+                self.push_rpc_log("<- drop stale session/update");
+                return;
+            }
             ui.on_update(params);
+        } else if method == Some("elicitation/complete")
+            && let Some(eid) = obj
+                .get("params")
+                .and_then(|p| p.get("elicitationId"))
+                .and_then(Json::as_str)
+        {
+            self.push_rpc_log("<- notif elicitation/complete");
+            ui.complete_elicitation(eid);
         }
     }
 
@@ -1046,6 +1212,21 @@ pub(crate) fn set_acp_mode(bridge: &AcpBridge, session_id: &str, mode_id: &str) 
     Ok(())
 }
 
+#[cfg(unix)]
+pub(crate) fn authenticate_acp(bridge: &AcpBridge, method_id: &str) -> Result<(), String> {
+    let resp = bridge.request(
+        "authenticate",
+        |w| {
+            w.field_str("methodId", method_id);
+        },
+        Some(Duration::from_secs(30)),
+    )?;
+    if let Some(err) = resp.get("error") {
+        return Err(format!("ACP authenticate failed: {}", err.compact()));
+    }
+    Ok(())
+}
+
 pub(super) fn set_acp_config_option(
     bridge: &AcpBridge,
     sid: &str,
@@ -1053,6 +1234,11 @@ pub(super) fn set_acp_config_option(
     value: &str,
     config_opts: &mut Vec<Json>,
 ) -> Result<(), String> {
+    if !config_opts.is_empty() && find_config_item(config_opts, config_id).is_none() {
+        return Err(format!(
+            "Config option `{config_id}` is no longer available in this session"
+        ));
+    }
     let resp = bridge.request(
         "session/set_config_option",
         |w| {
@@ -1095,7 +1281,11 @@ pub(super) fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<J
         "initialize",
         |w| {
             w.field_display("protocolVersion", 1);
-            w.field_object("clientCapabilities", |_| {});
+            w.field_object("clientCapabilities", |w| {
+                w.field_object("elicitation", |w| {
+                    w.field_object("url", |_| {});
+                });
+            });
             w.field_object("clientInfo", |w| {
                 w.field_str("name", "acp-tty");
                 w.field_str("version", winc_version::VERSION);
@@ -1111,16 +1301,20 @@ pub(super) fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<J
         .ok_or_else(|| "ACP initialize response missing result".to_owned())
 }
 
-/// 仅发送 ACP `session/new`（按需注入 Tinc MCP 服务），
-/// 返回 [`SessionInit`]；供首次启动与交互式 `/new` 重置会话共用。
-pub(super) fn create_session(
+/// 仅发送 ACP `session/new` / `session/load` / `session/resume`（按需注入 Tinc MCP 服务）。
+fn open_session_rpc(
     bridge: &AcpBridge,
+    method: &str,
+    session_id: Option<&str>,
     cwd_str: &str,
     tinc_mcp_bin: Option<&Path>,
 ) -> Result<SessionInit, String> {
     let r_new = bridge.request(
-        "session/new",
+        method,
         |w| {
+            if let Some(sid) = session_id {
+                w.field_str("sessionId", sid);
+            }
             w.field_str("cwd", cwd_str);
             w.field_array("mcpServers", |w| {
                 if let Some(tinc_bin) = tinc_mcp_bin {
@@ -1139,15 +1333,17 @@ pub(super) fn create_session(
         Some(Duration::from_secs(30)),
     )?;
     if let Some(err) = r_new.get("error") {
-        return Err(format!("ACP session/new failed: {}", err.compact()));
+        return Err(format!("ACP {method} failed: {}", err.compact()));
     }
     let res_new = r_new
         .get("result")
-        .ok_or_else(|| "ACP session/new missing result".to_owned())?;
+        .ok_or_else(|| format!("ACP {method} missing result"))?;
     let sid = res_new
         .get("sessionId")
         .and_then(Json::as_str)
-        .ok_or_else(|| "ACP session/new missing sessionId".to_owned())?
+        .filter(|s| !s.is_empty())
+        .or(session_id)
+        .ok_or_else(|| format!("ACP {method} missing sessionId"))?
         .to_owned();
     let config_opts: Vec<Json> = res_new
         .get("configOptions")
@@ -1159,20 +1355,215 @@ pub(super) fn create_session(
         session_id: sid,
         config_opts,
         modes,
+        auth_methods: Vec::new(),
     })
 }
 
-/// 完成 ACP `initialize` + `session/new` 握手（按需注入 Tinc MCP 服务并应用 `--model` / `--effort` 覆盖），
-/// 返回 [`SessionInit`]。
+/// 仅发送 ACP `session/new`（按需注入 Tinc MCP 服务），
+/// 返回 [`SessionInit`]；供首次启动与交互式 `/new` 重置会话共用。
+pub(super) fn create_session(
+    bridge: &AcpBridge,
+    cwd_str: &str,
+    tinc_mcp_bin: Option<&Path>,
+) -> Result<SessionInit, String> {
+    open_session_rpc(bridge, "session/new", None, cwd_str, tinc_mcp_bin)
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionSummary {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) updated_at: String,
+}
+
+const MAX_LIST_PAGES: usize = 100;
+const MAX_LIST_SESSIONS: usize = 5000;
+
+/// 解析单页 `session/list` 响应，返回 `(sessions, next_cursor)`。
+#[cfg(unix)]
+fn parse_session_list_page(result: &Json) -> (Vec<SessionSummary>, Option<String>) {
+    let mut out = Vec::new();
+    if let Some(arr) = result.get("sessions").and_then(Json::as_array) {
+        for item in arr {
+            let Some(raw_id) = item.get("sessionId").and_then(Json::as_str) else {
+                continue;
+            };
+            let id = sanitize_inline(raw_id.trim());
+            if id.is_empty() {
+                continue;
+            }
+            let title = item
+                .get("title")
+                .and_then(Json::as_str)
+                .map(|s| sanitize_inline(s.trim()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| id.clone());
+            let updated_at = item
+                .get("updatedAt")
+                .or_else(|| item.get("updated_at"))
+                .and_then(Json::as_str)
+                .map(|s| sanitize_inline(s.trim()))
+                .unwrap_or_default();
+            out.push(SessionSummary {
+                id,
+                title,
+                updated_at,
+            });
+        }
+    }
+    let next_cursor = result
+        .get("nextCursor")
+        .or_else(|| result.get("next_cursor"))
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (out, next_cursor)
+}
+
+/// 分页调用 ACP `session/list`（最多 100 页 / 5000 个会话，自动按 `sessionId` 去重）。
+#[cfg(unix)]
+pub(crate) fn list_sessions(
+    bridge: &AcpBridge,
+    cwd_str: &str,
+) -> Result<(Vec<SessionSummary>, bool), String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut sessions = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut complete = false;
+
+    for _ in 0..MAX_LIST_PAGES {
+        let resp = bridge.request(
+            "session/list",
+            |w| {
+                w.field_str("cwd", cwd_str);
+                if let Some(cur) = cursor.as_deref() {
+                    w.field_str("cursor", cur);
+                }
+            },
+            Some(Duration::from_secs(15)),
+        )?;
+        if let Some(err) = resp.get("error") {
+            return Err(format!("ACP session/list failed: {}", err.compact()));
+        }
+        let result = resp
+            .get("result")
+            .ok_or_else(|| "ACP session/list missing result".to_owned())?;
+        let (page, next) = parse_session_list_page(result);
+        for item in page {
+            if seen.insert(item.id.clone()) {
+                sessions.push(item);
+                if sessions.len() >= MAX_LIST_SESSIONS {
+                    break;
+                }
+            }
+        }
+        if sessions.len() >= MAX_LIST_SESSIONS {
+            complete = next.is_none();
+            break;
+        }
+        match next {
+            Some(next_cur) if cursor.as_deref() != Some(next_cur.as_str()) => {
+                cursor = Some(next_cur);
+            }
+            Some(_) => break,
+            None => {
+                complete = true;
+                break;
+            }
+        }
+    }
+    bridge.push_rpc_log(&format!(
+        "history list sessions={} complete={complete}",
+        sessions.len()
+    ));
+    Ok((sessions, complete))
+}
+
+/// 恢复指定历史会话（优先 `session/load`，失败后自动降级 `session/resume`）。
+pub(super) fn restore_session(
+    bridge: &AcpBridge,
+    session_id: &str,
+    cwd_str: &str,
+    tinc_mcp_bin: Option<&Path>,
+) -> Result<SessionInit, String> {
+    match open_session_rpc(bridge, "session/load", Some(session_id), cwd_str, tinc_mcp_bin) {
+        Ok(init) => Ok(init),
+        Err(load_err) => {
+            bridge.push_rpc_log(&format!("session/load fallback to resume: {load_err}"));
+            open_session_rpc(bridge, "session/resume", Some(session_id), cwd_str, tinc_mcp_bin)
+                .map_err(|resume_err| format!("{load_err}; {resume_err}"))
+        }
+    }
+}
+
+/// 将本地记住的会话配置项（如 `model` / `reasoning_effort`）逐项重放到已恢复的会话。
+pub(super) fn restore_session_config(
+    bridge: &AcpBridge,
+    session_id: &str,
+    config_opts: &mut Vec<Json>,
+    remembered: &[(String, String)],
+) {
+    for (config_id, value) in remembered {
+        let Some(item) = find_config_item(config_opts, config_id) else {
+            continue;
+        };
+        if item.get("currentValue").and_then(Json::as_str) == Some(value.as_str()) {
+            continue;
+        }
+        if let Err(err) = set_acp_config_option(bridge, session_id, config_id, value, config_opts) {
+            bridge.push_rpc_log(&format!("restore config {config_id} skipped: {err}"));
+        }
+    }
+}
+
+/// 完成 ACP `initialize` + `session/new`（或 `--resume` / `--continue` 会话恢复），
+/// 重放记住的会话配置并应用显式 `--model` / `--effort` 覆盖，返回 [`SessionInit`]。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn initialize_session(
     bridge: &AcpBridge,
     cwd_str: &str,
+    service_id: &str,
+    resume: Option<&str>,
+    continue_last: bool,
     model: Option<&str>,
     effort: Option<&str>,
     tinc_mcp_bin: Option<&Path>,
 ) -> Result<SessionInit, String> {
-    let _ = send_initialize(bridge, Duration::from_secs(30))?;
-    let mut init = create_session(bridge, cwd_str, tinc_mcp_bin)?;
+    let init_result = send_initialize(bridge, Duration::from_secs(30))?;
+    let auth_methods = parse_auth_methods(&init_result);
+    let (mut init, restored) = if let Some(sid) = resume.map(str::trim).filter(|s| !s.is_empty()) {
+        (restore_session(bridge, sid, cwd_str, tinc_mcp_bin)?, true)
+    } else if continue_last {
+        #[cfg(unix)]
+        let last_id = list_sessions(bridge, cwd_str)
+            .ok()
+            .and_then(|(items, _)| items.into_iter().next())
+            .map(|s| s.id);
+        #[cfg(not(unix))]
+        let last_id: Option<String> = None;
+        if let Some(sid) = last_id {
+            match restore_session(bridge, &sid, cwd_str, tinc_mcp_bin) {
+                Ok(init) => (init, true),
+                Err(err) => {
+                    bridge.push_rpc_log(&format!("--continue fallback to session/new: {err}"));
+                    (create_session(bridge, cwd_str, tinc_mcp_bin)?, false)
+                }
+            }
+        } else {
+            (create_session(bridge, cwd_str, tinc_mcp_bin)?, false)
+        }
+    } else {
+        (create_session(bridge, cwd_str, tinc_mcp_bin)?, false)
+    };
+    init.auth_methods = auth_methods;
+    if restored {
+        let remembered = crate::store::load_session_config(cwd_str, service_id, &init.session_id);
+        if !remembered.is_empty() {
+            restore_session_config(bridge, &init.session_id, &mut init.config_opts, &remembered);
+        }
+    }
     if let Some(target_model) = model {
         let val = resolve_model_value(&init.config_opts, target_model)?;
         set_acp_config_option(bridge, &init.session_id, "model", &val, &mut init.config_opts)?;
@@ -1530,5 +1921,65 @@ mod tests {
         );
         assert!(resolve_config_option(opts, "sandbox", "read").is_err());
         assert!(resolve_config_option(opts, "output_style", "missing").is_err());
+    }
+
+    #[test]
+    fn session_id_matches_filters_stale_session_and_allows_missing_id() {
+        let same = Json::parse(r#"{"sessionId":"s1"}"#).unwrap();
+        let other = Json::parse(r#"{"sessionId":"s2"}"#).unwrap();
+        let missing = Json::parse(r#"{}"#).unwrap();
+        assert!(session_id_matches(&same, "s1"));
+        assert!(!session_id_matches(&other, "s1"));
+        assert!(session_id_matches(&missing, "s1"));
+        assert!(session_id_matches(&other, ""));
+    }
+
+    #[test]
+    fn set_acp_config_option_rejects_unknown_config_id_before_sending() {
+        let bridge = AcpBridge::dummy_for_test();
+        let mut opts = vec![Json::parse(r#"{"id":"model","currentValue":"m1"}"#).unwrap()];
+        let err = set_acp_config_option(&bridge, "s1", "nonexistent", "v", &mut opts)
+            .expect_err("should reject unknown config id before sending");
+        assert!(err.contains("no longer available"));
+    }
+
+    #[test]
+    fn parse_auth_methods_extracts_id_name_and_description() {
+        let init = Json::parse(
+            r#"{"authMethods":[
+                {"id":"oauth","name":"OAuth Login","description":"Sign in via browser"},
+                {"id":"api-key"},
+                {"name":"missing-id"}
+            ]}"#,
+        )
+        .unwrap();
+        let methods = parse_auth_methods(&init);
+        assert_eq!(methods.len(), 2);
+        assert_eq!(methods[0].id, "oauth");
+        assert_eq!(methods[0].name, "OAuth Login");
+        assert_eq!(methods[0].description, "Sign in via browser");
+        assert_eq!(methods[1].id, "api-key");
+        assert_eq!(methods[1].name, "api-key");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_session_list_page_extracts_entries_and_cursor() {
+        let page = Json::parse(
+            r#"{"sessions":[
+                {"sessionId":"s1","title":"Fix bug","updatedAt":"2026-12-30T01:00:00Z"},
+                {"sessionId":"s2"},
+                {"title":"missing-id"}
+            ],"nextCursor":"cur-2"}"#,
+        )
+        .unwrap();
+        let (items, cursor) = parse_session_list_page(&page);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "s1");
+        assert_eq!(items[0].title, "Fix bug");
+        assert_eq!(items[0].updated_at, "2026-12-30T01:00:00Z");
+        assert_eq!(items[1].id, "s2");
+        assert_eq!(items[1].title, "s2");
+        assert_eq!(cursor.as_deref(), Some("cur-2"));
     }
 }
