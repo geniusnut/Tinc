@@ -1304,7 +1304,7 @@ pub(crate) fn pane_agent_info_with_custom<'a>(
     Some((kind, display))
 }
 
-/// 判断 `custom_agents` 中是否已存在同名或同可执行命令的自定义 Agent（忽略大小写）。
+/// 判断 `customAgents` 中是否已存在同名或同可执行命令的自定义 Agent（忽略大小写）。
 pub(crate) fn has_custom_agent(
     custom_agents: &[super::settings::prefs::CustomAgentConfig],
     name: &str,

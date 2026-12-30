@@ -1,4 +1,4 @@
-//! Tinc 独立交互偏好模型与 `config.json` 内 `"tinc"` 节稀疏持久化（下拉终端、快捷键、Agent 通知、OSC 52、响铃等）。
+//! Tinc 独立交互偏好模型与 `config.json` 根字段稀疏持久化（兼容读取旧版 `"tinc"` 子节；下拉终端、快捷键、Agent 通知、OSC 52、响铃等）。
 
 use std::collections::BTreeMap;
 
@@ -446,7 +446,7 @@ impl WindowVibrancyMode {
     }
 }
 
-/// Tinc 独立交互与窗口偏好（稀疏持久化在 `config.json` 的 `"tinc"` 顶层节，零侵入 `winc-config`）。
+/// Tinc 独立交互与窗口偏好（稀疏持久化在 `config.json` 根对象，兼容读取旧版 `"tinc"` 子节）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
@@ -548,36 +548,49 @@ impl Default for TincPrefs {
     }
 }
 
+/// 按 key 读取 Tinc 偏好：根对象优先，根上缺失时回退到旧版 `"tinc"` 子对象。
+struct PrefSource<'a> {
+    root: &'a BTreeMap<String, winc_config::Json>,
+    tinc: Option<&'a BTreeMap<String, winc_config::Json>>,
+}
+
+impl<'a> PrefSource<'a> {
+    fn get(&self, key: &str) -> Option<&'a winc_config::Json> {
+        self.root
+            .get(key)
+            .or_else(|| self.tinc.and_then(|tinc| tinc.get(key)))
+    }
+}
+
 impl TincPrefs {
-    /// 从已读入内存的完整 `config.json` 文本单次解析 `TincPrefs`（`"tinc"` 节），
-    /// 供冷启动路径复用 `Config::load_with_source` 源码，避免重复读盘与重复 JSONC 解析。
+    /// 从已读入内存的完整 `config.json` 文本单次解析 `TincPrefs`：
+    /// 根对象字段优先，缺失字段回退到旧版 `"tinc"` 子节；仅在按 key 取字段时做根优先回退，
+    /// 不转换/拍平整个 JSON 对象。
     pub(crate) fn from_config_json_str(text: &str) -> Self {
         let Some(json) = parse_jsonc(text) else {
             return Self::default();
         };
-        let Some(tinc_obj) = json
-            .as_object()
-            .and_then(|root| root.get("tinc"))
-            .and_then(winc_config::Json::as_object)
-        else {
+        let Some(root) = json.as_object() else {
             return Self::default();
         };
-        Self::from_json_object(tinc_obj)
+        Self::from_pref_source(PrefSource {
+            root,
+            tinc: root.get("tinc").and_then(winc_config::Json::as_object),
+        })
     }
 
-    /// 从单个 JSON 对象文本解析偏好（供单测直接解析 `"tinc"` 节内容）。
-    #[cfg(test)]
+    /// 从单个扁平 JSON 对象文本解析偏好（用于根字段对象或旧版 `"tinc"` 节内容）。
     pub(crate) fn from_json_str(text: &str) -> Self {
         let Some(json) = parse_jsonc(text) else {
             return Self::default();
         };
-        let Some(obj) = json.as_object() else {
+        let Some(root) = json.as_object() else {
             return Self::default();
         };
-        Self::from_json_object(obj)
+        Self::from_pref_source(PrefSource { root, tinc: None })
     }
 
-    fn from_json_object(obj: &BTreeMap<String, winc_config::Json>) -> Self {
+    fn from_pref_source(obj: PrefSource<'_>) -> Self {
         let click_to_move_cursor = obj
             .get("clickToMoveCursor")
             .and_then(winc_config::Json::as_bool)
@@ -586,16 +599,11 @@ impl TincPrefs {
             .get("windowOpacity")
             .and_then(winc_config::Json::as_number)
             .map_or(DEFAULT_WINDOW_OPACITY, |v| (v.round() as i64).clamp(40, 100) as u8);
-        // 兼容旧版 bool `windowVibrancy` + `windowVibrancyScope` 与新版三态字符串 `windowVibrancy`。
-        let legacy_scope = obj
-            .get("windowVibrancyScope")
+        let window_vibrancy = obj
+            .get("windowVibrancy")
             .and_then(winc_config::Json::as_str)
-            .map(WindowVibrancyMode::parse);
-        let window_vibrancy = match obj.get("windowVibrancy") {
-            Some(v) if v.as_str().is_some() => WindowVibrancyMode::parse(v.as_str().unwrap_or("")),
-            Some(v) if v.as_bool() == Some(false) => WindowVibrancyMode::Off,
-            _ => legacy_scope.unwrap_or(WindowVibrancyMode::Chrome),
-        };
+            .map(WindowVibrancyMode::parse)
+            .unwrap_or(WindowVibrancyMode::Chrome);
         let quick_terminal_hotkey = obj
             .get("quickTerminalHotkey")
             .and_then(winc_config::Json::as_str)
@@ -629,7 +637,6 @@ impl TincPrefs {
             .unwrap_or(AgentNotifyMode::Sound);
         let agent_auto_detect = obj
             .get("agentAutoDetect")
-            .or_else(|| obj.get("agent_auto_detect"))
             .and_then(winc_config::Json::as_str)
             .map(AgentAutoDetectMode::parse)
             .unwrap_or(AgentAutoDetectMode::Osc7501);
@@ -684,13 +691,6 @@ impl TincPrefs {
             .get("localKeepAlive")
             .and_then(winc_config::Json::as_str)
             .and_then(LocalKeepAlive::parse)
-            .or_else(|| {
-                obj.get("hc")
-                    .and_then(winc_config::Json::as_object)
-                    .and_then(|hc| hc.get("localKeepAlive"))
-                    .and_then(winc_config::Json::as_str)
-                    .and_then(LocalKeepAlive::parse)
-            })
             .unwrap_or(LocalKeepAlive::BusyOnly);
         let inline_agent_enabled = obj
             .get("inlineAgentEnabled")
@@ -700,17 +700,7 @@ impl TincPrefs {
             .get("inlineAgentPermissionMode")
             .and_then(winc_config::Json::as_str)
             .map(crate::agent::AgentPermissionMode::parse)
-            .unwrap_or_else(|| {
-                if obj
-                    .get("inlineAgentAllowWrite")
-                    .and_then(winc_config::Json::as_bool)
-                    .unwrap_or(false)
-                {
-                    crate::agent::AgentPermissionMode::WorkspaceWrite
-                } else {
-                    crate::agent::AgentPermissionMode::Safe
-                }
-            });
+            .unwrap_or(crate::agent::AgentPermissionMode::Safe);
         let inline_agent_extra_args = obj
             .get("inlineAgentExtraArgs")
             .and_then(winc_config::Json::as_str)
@@ -726,8 +716,7 @@ impl TincPrefs {
             .unwrap_or(true);
         let mut custom_agents: Vec<CustomAgentConfig> = Vec::new();
         if let Some(arr) = obj
-            .get("custom_agents")
-            .or_else(|| obj.get("customAgents"))
+            .get("customAgents")
             .and_then(winc_config::Json::as_array)
         {
             for item in arr {
@@ -761,22 +750,19 @@ impl TincPrefs {
                     continue;
                 }
                 let acp_command = map
-                    .get("acp_command")
-                    .or_else(|| map.get("acpCommand"))
+                    .get("acpCommand")
                     .and_then(winc_config::Json::as_str)
                     .map(str::trim)
                     .filter(|s| CustomAgentConfig::is_safe_acp_command(s))
                     .map(str::to_owned)
                     .unwrap_or_default();
                 let inline_args = map
-                    .get("inline_args")
-                    .or_else(|| map.get("inlineArgs"))
+                    .get("inlineArgs")
                     .and_then(winc_config::Json::as_str)
                     .map(|s| s.trim().to_owned())
                     .unwrap_or_default();
                 let continue_args = map
-                    .get("continue_args")
-                    .or_else(|| map.get("continueArgs"))
+                    .get("continueArgs")
                     .and_then(winc_config::Json::as_str)
                     .map(|s| s.trim().to_owned())
                     .unwrap_or_default();
@@ -856,7 +842,7 @@ impl TincPrefs {
         Self::window_alpha_for(self.window_opacity)
     }
 
-    /// 序列化为 `"tinc"` 节 JSON 文本（稀疏写入：仅输出偏离默认值的字段，全部为默认时输出 `{}\n`）。
+    /// 序列化为 `config.json` 根字段的稀疏 Tinc 偏好对象文本（仅输出偏离默认值的字段，全部为默认时输出 `{}\n`）。
     pub(crate) fn to_json_string(&self) -> String {
         let def = Self::default();
         let mut w = crate::ipc::JsonWriter::with_capacity_pretty(128 + self.shortcuts.len() * 32);
@@ -953,7 +939,7 @@ impl TincPrefs {
                 w.field_bool("inlineAgentContinue", self.inline_agent_continue);
             }
             if !self.custom_agents.is_empty() {
-                w.field_array("custom_agents", |w| {
+                w.field_array("customAgents", |w| {
                     for agent in &self.custom_agents {
                         let name: String = agent
                             .name
@@ -970,15 +956,15 @@ impl TincPrefs {
                             w.field_str("command", command);
                             let acp = agent.acp_command.trim();
                             if !acp.is_empty() && CustomAgentConfig::is_safe_acp_command(acp) {
-                                w.field_str("acp_command", acp);
+                                w.field_str("acpCommand", acp);
                             }
                             let args = agent.inline_args.trim();
                             if !args.is_empty() {
-                                w.field_str("inline_args", args);
+                                w.field_str("inlineArgs", args);
                             }
                             let cont = agent.continue_args.trim();
                             if !cont.is_empty() {
-                                w.field_str("continue_args", cont);
+                                w.field_str("continueArgs", cont);
                             }
                         });
                     }
@@ -995,11 +981,11 @@ impl TincPrefs {
         w.into_string()
     }
 
-    /// 仅测试/离线工具使用：把当前偏好合并写回指定 `config.json` 的 `"tinc"` 顶层节。
+    /// 仅测试/离线工具使用：把当前偏好合并写回指定 `config.json` 的根对象。
     #[cfg(test)]
     pub(crate) fn save_to_config(&self, path: &std::path::Path) -> std::io::Result<()> {
         let existing = read_existing_config(path)?;
-        let Some(merged) = merge_tinc_section(&existing, self) else {
+        let Some(merged) = merge_tinc_root(&existing, self) else {
             return Ok(());
         };
         crate::paths::write_atomic(path, &merged, file_is_private(path))

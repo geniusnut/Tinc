@@ -320,8 +320,7 @@ fn merge_prefs(base: &TincPrefs, current: &TincPrefs, target: &TincPrefs) -> Opt
     let current_json = Json::parse(&current.to_json_string())?;
     let target_json = Json::parse(&target.to_json_string())?;
     let merged = merge_json_value(Some(&base_json), Some(&current_json), Some(&target_json))?;
-    let text = format!("{{\"tinc\":{}}}", merged.compact());
-    Some(TincPrefs::from_config_json_str(&text))
+    Some(TincPrefs::from_json_str(&merged.compact()))
 }
 
 fn merge_json_value(base: Option<&Json>, current: Option<&Json>, target: Option<&Json>) -> Option<Json> {

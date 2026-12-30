@@ -1,4 +1,4 @@
-//! `config.json` 权威合并落盘与 JSONC 局部替换引擎（从 `prefs.rs` 拆出）。
+//! `config.json` 权威合并落盘与 JSONC 局部替换引擎（从 `prefs.rs` 拆出；Tinc 偏好按 key 惰性迁出旧版 `"tinc"` 子节到根字段）。
 
 use super::TincPrefs;
 
@@ -153,11 +153,11 @@ pub(crate) fn flush_canonical_save() {
     }
 }
 
-/// 将权威 `Config` / `TincPrefs` / `HcConfig` 作为同一份快照一次性原子写入 `config.json`。
+/// 将权威 `Config` / `TincPrefs` 作为同一份快照一次性原子写入 `config.json`。
 ///
 /// - `Config` 部分沿用 `Config::save_to` 的增量字段语义：只覆盖相对 `base_config` 改动过的字段，
 ///   未改字段保留磁盘内容（含未知键）；`base_config` 必须是上次成功落盘的配置。
-/// - `tinc` 节（prefs + hc）由同一快照整体生成，不会出现 prefs 与 hc 分别用磁盘旧值回填对方。
+/// - Tinc 偏好只对相对旧文件发生变化的 key 写根字段，并移除旧版 `"tinc"` 中同名 key；未改字段保持原处。
 /// - 最终只做一次 `write_atomic` 替换真正的 `config.json`，避免进程内或崩溃窗口看到半新文件。
 ///
 /// 返回写入后文件对应的 `Config`，供下一次写入作为增量基线。
@@ -176,9 +176,9 @@ pub(crate) fn write_canonical_config(
     };
     let private = file_is_private(path);
     if config == base_config && !old.trim().is_empty() {
-        // 只有 prefs 变化时保留原文件文本（含注释、未知键与未改的 Config 节），只替换 `tinc` 节；
+        // 只有 prefs 变化时保留原文件文本（含注释、未知键与未改的 Config 节），只更新 Tinc 根字段；
         // 避免每次改偏好都走 Config 全量 render 而丢掉用户注释。
-        let final_text = merge_tinc_section(&old, prefs).unwrap_or_else(|| old.clone());
+        let final_text = merge_tinc_root(&old, prefs).unwrap_or_else(|| old.clone());
         let final_text = if final_text.trim().is_empty() {
             "{}\n".to_owned()
         } else {
@@ -225,7 +225,7 @@ pub(crate) fn write_canonical_config(
         if saved.backup.is_some() {
             crate::paths::write_atomic(&path.with_extension("json.bak"), &old, private)?;
         }
-        let final_text = match merge_tinc_section(&rendered, prefs) {
+        let final_text = match merge_tinc_root(&rendered, prefs) {
             Some(text) => text,
             None => rendered,
         };
@@ -270,91 +270,162 @@ pub(super) fn file_is_private(_path: &std::path::Path) -> bool {
     false
 }
 
-/// 将 `prefs` 合并到现有 `config.json`（支持 JSONC 注释与尾逗号）的 `"tinc"` 顶层节；
-/// 若现有文件已无需改动（或非空但语法损坏）返回 `None`。
-pub(crate) fn merge_tinc_section(existing: &str, prefs: &TincPrefs) -> Option<String> {
-    let raw_obj = prefs.to_json_string();
-    let trimmed_obj = raw_obj.trim();
-    let is_empty = trimmed_obj == "{}";
-
+/// 将 `prefs` 的变化字段合并到现有 `config.json`（支持 JSONC 注释与尾逗号）：
+/// - 只按 key 比较旧文件解析出的 `TincPrefs` 与当前 `prefs` 的稀疏字段；
+/// - 根字段优先，旧版 `"tinc"` 子对象作为回退；修改/删除某 key 时同步从 `"tinc"` 中移除同名 key；
+/// - 未改动的 `"tinc"` 字段原地保留（惰性迁移），不批量搬移；
+/// - 保留 Winc 配置节、注释和未知键。若无需改动（或非空但语法损坏）返回 `None`。
+pub(crate) fn merge_tinc_root(existing: &str, prefs: &TincPrefs) -> Option<String> {
+    let new_raw = prefs.to_json_string();
+    let new_json = parse_jsonc(&new_raw)?;
+    let new_map = new_json.as_object()?;
     let trimmed_existing = existing.trim();
     if trimmed_existing.is_empty() {
-        if is_empty {
+        if new_map.is_empty() {
             return None;
         }
-        let indented = indent_block(trimmed_obj, "  ");
-        return Some(format!("{{\n  \"tinc\": {indented}\n}}\n"));
-    }
-    // 现有文件非空但无法解析为合法 JSON 对象（例如用户手改语法出错）时，拒绝覆写以保护原文件
-    parse_jsonc(existing)?.as_object()?;
-
-    if let Some(span) = find_top_level_key_span(existing, "tinc") {
-        if is_empty {
-            // 移除整条 `"tinc": { ... }` 及其关联逗号，保留其他节与注释
-            let mut out = String::with_capacity(existing.len());
-            let (cut_start, cut_end) = expand_removal_span(existing, span.key_start, span.val_end);
-            out.push_str(&existing[..cut_start]);
-            out.push_str(&existing[cut_end..]);
-            return Some(out);
+        let mut out = new_raw.trim().to_owned();
+        if !out.ends_with('\n') {
+            out.push('\n');
         }
-        let indented = indent_block(trimmed_obj, "  ");
-        let mut out = String::with_capacity(existing.len() + indented.len());
-        out.push_str(&existing[..span.val_start]);
-        out.push_str(&indented);
-        out.push_str(&existing[span.val_end..]);
         return Some(out);
     }
+    // 现有文件非空但无法解析为合法 JSON 对象（例如用户手改语法出错）时，拒绝覆写以保护原文件。
+    parse_jsonc(existing)?.as_object()?;
 
-    if is_empty {
-        return None;
-    }
-
-    // 在根对象闭合 `}` 之前插入 `"tinc": { ... }`
-    let close_brace = find_root_close_brace(existing)?;
-    let open_brace = find_root_open_brace(existing)?;
-    let inner = &existing[open_brace + 1..close_brace];
-    let has_prev = has_non_comment_content(inner);
-    let indented = indent_block(trimmed_obj, "  ");
-
-    let mut out = String::with_capacity(existing.len() + indented.len() + 32);
-    if !has_prev {
-        out.push_str(&existing[..open_brace + 1]);
-        if inner.contains('/') {
-            out.push_str(inner);
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str("  \"tinc\": ");
-        } else {
-            out.push_str("\n  \"tinc\": ");
+    let old_prefs = TincPrefs::from_config_json_str(existing);
+    let old_raw = old_prefs.to_json_string();
+    let old_json = parse_jsonc(&old_raw)?;
+    let old_map = old_json.as_object()?;
+    let keys: std::collections::BTreeSet<&str> = old_map
+        .keys()
+        .chain(new_map.keys())
+        .map(String::as_str)
+        .collect();
+    let mut out = existing.to_owned();
+    let mut changed = false;
+    for key in keys {
+        let old_value = old_map.get(key);
+        let new_value = new_map.get(key);
+        if old_value == new_value {
+            continue;
         }
-        out.push_str(&indented);
-        out.push('\n');
-        out.push_str(&existing[close_brace..]);
+        changed = true;
+        if let Some(value) = new_value {
+            set_root_field(&mut out, key, value)?;
+        } else {
+            remove_root_key(&mut out, key);
+        }
+        remove_tinc_key(&mut out, key);
+    }
+    changed.then_some(out)
+}
+
+/// 在根对象上写入（更新或插入）一个 Tinc 字段。
+fn set_root_field(text: &mut String, key: &str, value: &winc_config::Json) -> Option<()> {
+    let open = find_root_open_brace(text)?;
+    let close = find_root_close_brace(text)?;
+    if let Some(span) = find_key_span_in_object(text, open, close, key) {
+        text.replace_range(span.val_start..span.val_end, &value.write(1));
+        return Some(());
+    }
+    insert_root_field(text, key, value)
+}
+
+/// 在根对象闭合 `}` 前插入一个字段（字段行缩进 2 空格，值按缩进 1 层排版）。
+fn insert_root_field(text: &mut String, key: &str, value: &winc_config::Json) -> Option<()> {
+    let open = find_root_open_brace(text)?;
+    let close = find_root_close_brace(text)?;
+    let quoted_key = winc_config::Json::String(key.to_owned()).compact();
+    let field = format!("  {quoted_key}: {}", value.write(1));
+    let inner_existing = &text[open + 1..close];
+    let mut result = String::with_capacity(text.len() + field.len() + 8);
+    if !has_non_comment_content(inner_existing) {
+        result.push_str(&text[..=open]);
+        if inner_existing.contains('/') {
+            result.push_str(inner_existing);
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+        } else {
+            result.push('\n');
+        }
+        result.push_str(&field);
+        result.push('\n');
+        result.push_str(&text[close..]);
     } else {
-        let last_tok = last_non_trivia_byte(existing, open_brace + 1, close_brace);
-        if let Some(pos) = last_tok {
-            out.push_str(&existing[..=pos]);
-            if existing.as_bytes()[pos] != b',' {
-                out.push(',');
-            }
-            out.push_str(&existing[pos + 1..close_brace]);
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str("  \"tinc\": ");
-            out.push_str(&indented);
-            out.push('\n');
-            out.push_str(&existing[close_brace..]);
-        } else {
-            out.push_str(&existing[..close_brace]);
-            out.push_str("  \"tinc\": ");
-            out.push_str(&indented);
-            out.push('\n');
-            out.push_str(&existing[close_brace..]);
+        let last_tok = last_non_trivia_byte(text, open + 1, close)?;
+        result.push_str(&text[..=last_tok]);
+        let bytes = text.as_bytes();
+        let after = skip_trivia(bytes, last_tok + 1);
+        let has_comma = bytes[last_tok] == b',' || bytes.get(after) == Some(&b',');
+        if !has_comma {
+            result.push(',');
         }
+        result.push_str(&text[last_tok + 1..close]);
+        if !result.ends_with('\n') {
+            result.push('\n');
+        }
+        result.push_str(&field);
+        result.push('\n');
+        result.push_str(&text[close..]);
     }
-    Some(out)
+    *text = result;
+    Some(())
+}
+
+/// 从根对象移除指定 key（含重复项）。
+fn remove_root_key(text: &mut String, key: &str) -> bool {
+    let mut removed = false;
+    while let Some(open) = find_root_open_brace(text) {
+        let Some(close) = find_root_close_brace(text) else {
+            break;
+        };
+        let Some(span) = find_key_span_in_object(text, open, close, key) else {
+            break;
+        };
+        let (cut_start, cut_end) =
+            expand_removal_span(text, open, span.key_start, span.val_end);
+        text.replace_range(cut_start..cut_end, "");
+        removed = true;
+    }
+    removed
+}
+
+/// 从旧版 `"tinc"` 子对象中移除指定 key；若子对象因此变空，移除整个 `"tinc"` 节。
+fn remove_tinc_key(text: &mut String, key: &str) -> bool {
+    let mut removed = false;
+    while let Some(open) = find_root_open_brace(text) {
+        let Some(close) = find_root_close_brace(text) else {
+            break;
+        };
+        let Some(tinc_span) = find_key_span_in_object(text, open, close, "tinc") else {
+            break;
+        };
+        if text.as_bytes().get(tinc_span.val_start) != Some(&b'{') {
+            break;
+        }
+        let tinc_open = tinc_span.val_start;
+        if text.as_bytes().get(tinc_span.val_end.wrapping_sub(1)) != Some(&b'}') {
+            break;
+        }
+        let tinc_close = tinc_span.val_end - 1;
+        if let Some(span) = find_key_span_in_object(text, tinc_open, tinc_close, key) {
+            let (cut_start, cut_end) =
+                expand_removal_span(text, tinc_open, span.key_start, span.val_end);
+            text.replace_range(cut_start..cut_end, "");
+            removed = true;
+            continue;
+        }
+        if !has_non_comment_content(&text[tinc_open + 1..tinc_close]) {
+            let (cut_start, cut_end) =
+                expand_removal_span(text, open, tinc_span.key_start, tinc_span.val_end);
+            text.replace_range(cut_start..cut_end, "");
+            removed = true;
+        }
+        break;
+    }
+    removed
 }
 
 /// 解析 JSONC（允许 `//`、`/* */` 注释与 `}` / `]` 前尾逗号），供 `config.json` 读写复用。
@@ -408,19 +479,7 @@ pub(crate) fn parse_jsonc(text: &str) -> Option<winc_config::Json> {
     winc_config::Json::parse(&cleaned)
 }
 
-fn indent_block(s: &str, prefix: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 32);
-    for (i, line) in s.lines().enumerate() {
-        if i > 0 {
-            out.push('\n');
-            out.push_str(prefix);
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-struct TopLevelSpan {
+struct KeySpan {
     key_start: usize,
     val_start: usize,
     val_end: usize,
@@ -533,13 +592,17 @@ fn find_root_close_brace(text: &str) -> Option<usize> {
     (end > open && bytes.get(end - 1) == Some(&b'}')).then_some(end - 1)
 }
 
-fn find_top_level_key_span(text: &str, target: &str) -> Option<TopLevelSpan> {
+fn find_key_span_in_object(
+    text: &str,
+    open: usize,
+    close: usize,
+    target: &str,
+) -> Option<KeySpan> {
     let bytes = text.as_bytes();
-    let open = find_root_open_brace(text)?;
     let mut i = open + 1;
     loop {
         i = skip_trivia(bytes, i);
-        if i >= bytes.len() || bytes[i] == b'}' {
+        if i >= close || bytes[i] == b'}' {
             return None;
         }
         if bytes[i] == b',' {
@@ -556,7 +619,7 @@ fn find_top_level_key_span(text: &str, target: &str) -> Option<TopLevelSpan> {
         let val_start = skip_trivia(bytes, colon + 1);
         let val_end = skip_value(bytes, val_start)?;
         if key_raw == target {
-            return Some(TopLevelSpan {
+            return Some(KeySpan {
                 key_start,
                 val_start,
                 val_end,
@@ -592,7 +655,12 @@ fn last_non_trivia_byte(text: &str, start: usize, end: usize) -> Option<usize> {
     last
 }
 
-fn expand_removal_span(text: &str, key_start: usize, val_end: usize) -> (usize, usize) {
+fn expand_removal_span(
+    text: &str,
+    object_open: usize,
+    key_start: usize,
+    val_end: usize,
+) -> (usize, usize) {
     let bytes = text.as_bytes();
     let after = skip_trivia(bytes, val_end);
     // 优先吞掉后置逗号与行尾换行
@@ -615,8 +683,7 @@ fn expand_removal_span(text: &str, key_start: usize, val_end: usize) -> (usize, 
     while cut_start > 0 && matches!(bytes[cut_start - 1], b' ' | b'\t') {
         cut_start -= 1;
     }
-    if let Some(open) = find_root_open_brace(text)
-        && let Some(prev_pos) = last_non_trivia_byte(text, open + 1, cut_start)
+    if let Some(prev_pos) = last_non_trivia_byte(text, object_open + 1, cut_start)
         && bytes[prev_pos] == b','
         && bytes[prev_pos + 1..cut_start]
             .iter()
@@ -709,7 +776,7 @@ mod canonical_tests {
         assert_eq!(parsed.terminal_size, Some(15.0));
         assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
 
-        // 相对已落盘基线恢复默认：字段应从文件中删除，tinc 节也一并移除（不再残留旧值）。
+        // 相对已落盘基线恢复默认：字段应从文件中删除，旧 tinc 节也一并移除（不再残留旧值）。
         schedule_canonical_save(path.clone(), Config::default(), base, TincPrefs::default(), 3);
         flush_canonical_save();
         let cleared = std::fs::read_to_string(&path).unwrap();
@@ -752,12 +819,5 @@ mod canonical_tests {
         let (parsed, _) = Config::parse(&text);
         assert_eq!(parsed.ui_zoom, Some(110));
         assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
-    }
-
-    #[test]
-    fn legacy_hc_local_keep_alive_migrates_cleanly() {
-        let legacy = r#"{ "tinc": { "hc": { "localKeepAlive": "all" } } }"#;
-        let parsed = TincPrefs::from_config_json_str(legacy);
-        assert_eq!(parsed.local_keep_alive, LocalKeepAlive::All);
     }
 }

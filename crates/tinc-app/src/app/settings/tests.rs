@@ -229,15 +229,12 @@ fn prefs_roundtrips_inline_agent_fields() {
     let parsed = TincPrefs::from_json_str(&json);
     assert_eq!(parsed, prefs);
 
-    // 兼容旧配置里残留的 "defaultAgent"、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
+    // 未知旧字段 "defaultAgent"/"inlineAgentSplit" 与已放弃的 "inlineAgentAllowWrite" 均被忽略
     let legacy = TincPrefs::from_json_str(
         r#"{ "defaultAgent": "gemini", "inlineAgentSplit": true, "inlineAgentAllowWrite": true, "sessionHistory": "off" }"#,
     );
     assert!(!legacy.session_history);
-    assert_eq!(
-        legacy.inline_agent_permission,
-        AgentPermissionMode::WorkspaceWrite
-    );
+    assert_eq!(legacy.inline_agent_permission, AgentPermissionMode::Safe);
 }
 
 #[test]
@@ -415,7 +412,7 @@ fn quick_terminal_position_roundtrips_and_defaults_to_top() {
 }
 
 #[test]
-fn window_vibrancy_mode_roundtrips_and_supports_legacy_fields() {
+fn window_vibrancy_mode_roundtrips_and_ignores_legacy_fields() {
     use super::WindowVibrancyMode;
 
     for mode in [
@@ -439,10 +436,10 @@ fn window_vibrancy_mode_roundtrips_and_supports_legacy_fields() {
     assert!(json.contains("\"windowVibrancy\": \"whole\""));
     assert_eq!(TincPrefs::from_json_str(&json), prefs);
 
-    // 兼容旧版 bool windowVibrancy 与 windowVibrancyScope 字段
+    // 不再兼容旧版 bool windowVibrancy 与 windowVibrancyScope 字段
     assert_eq!(
         TincPrefs::from_json_str(r#"{ "windowVibrancy": false }"#).window_vibrancy,
-        WindowVibrancyMode::Off
+        WindowVibrancyMode::Chrome
     );
     assert_eq!(
         TincPrefs::from_json_str(r#"{ "windowVibrancy": true }"#).window_vibrancy,
@@ -450,10 +447,14 @@ fn window_vibrancy_mode_roundtrips_and_supports_legacy_fields() {
     );
     assert_eq!(
         TincPrefs::from_json_str(
-            r#"{ "windowVibrancy": true, "windowVibrancyScope": "whole" }"#
+            r#"{ "windowVibrancy": "whole", "windowVibrancyScope": "off" }"#
         )
         .window_vibrancy,
         WindowVibrancyMode::Whole
+    );
+    assert_eq!(
+        TincPrefs::from_json_str(r#"{ "windowVibrancyScope": "whole" }"#).window_vibrancy,
+        WindowVibrancyMode::Chrome
     );
 }
 
@@ -529,38 +530,41 @@ fn prefs_roundtrips_sparse_shortcuts_and_legacy_quick_hotkey() {
 }
 
 #[test]
-fn merge_tinc_section_preserves_other_sections_comments_and_roundtrips_with_winc_config() {
-    use super::prefs::merge_tinc_section;
+fn merge_tinc_root_preserves_other_sections_comments_and_roundtrips_with_winc_config() {
+    use super::prefs::merge_tinc_root;
 
     let base = "{\n  // 用户注释\n  \"appearance\": {\n    \"theme\": \"dark\"\n  }\n}\n";
     let mut prefs = TincPrefs::default();
-    // 全默认且无 tinc 节时无需改写
-    assert_eq!(merge_tinc_section(base, &prefs), None);
+    // 全默认且无旧 tinc 节时无需改写
+    assert_eq!(merge_tinc_root(base, &prefs), None);
 
-    // 插入 tinc 节：保留注释与 appearance 节
-    prefs.window_opacity = 85;
+    // 插入根级 Tinc 字段：保留注释与 Winc 节，不写 tinc 子节
+    prefs.window_opacity = 90;
     prefs
         .shortcuts
         .insert("tab.new".to_owned(), "Opt+Cmd+T".to_owned());
-    let inserted = merge_tinc_section(base, &prefs).expect("should insert tinc section");
+    let inserted = merge_tinc_root(base, &prefs).expect("should insert root tinc fields");
     assert!(inserted.contains("// 用户注释"));
     assert!(inserted.contains("\"appearance\""));
-    assert!(inserted.contains("\"tinc\": {"));
+    assert!(!inserted.contains("\"tinc\""));
+    assert!(inserted.contains("\"windowOpacity\": 90"));
     assert_eq!(TincPrefs::from_config_json_str(&inserted), prefs);
 
-    // 原地更新 tinc 节
-    prefs.window_opacity = 90;
-    let updated = merge_tinc_section(&inserted, &prefs).expect("should update tinc section");
+    // 原地更新根字段，未改动的根字段保持原地
+    prefs.window_opacity = 95;
+    let updated = merge_tinc_root(&inserted, &prefs).expect("should update root tinc fields");
     assert!(updated.contains("// 用户注释"));
-    assert!(updated.contains("\"windowOpacity\": 90"));
+    assert!(updated.contains("\"windowOpacity\": 95"));
     assert_eq!(TincPrefs::from_config_json_str(&updated), prefs);
 
-    // 恢复全默认时自动移除 tinc 节，剩余 JSON 合法且保留原节与注释
-    let removed = merge_tinc_section(&updated, &TincPrefs::default())
-        .expect("should remove tinc section");
+    // 恢复全默认时自动移除全部 Tinc 根字段，剩余 JSON 合法且保留原节与注释
+    let removed = merge_tinc_root(&updated, &TincPrefs::default())
+        .expect("should remove root tinc fields");
     assert!(removed.contains("// 用户注释"));
     assert!(removed.contains("\"appearance\""));
     assert!(!removed.contains("\"tinc\""));
+    assert!(!removed.contains("\"windowOpacity\""));
+    assert!(!removed.contains("\"shortcuts\""));
     assert!(super::prefs::parse_jsonc(&removed).is_some());
     assert_eq!(TincPrefs::from_config_json_str(&removed), TincPrefs::default());
 
@@ -576,22 +580,66 @@ fn merge_tinc_section_preserves_other_sections_comments_and_roundtrips_with_winc
     cfg2.save_to(&cfg_path, &saved.config).unwrap();
     let final_text = std::fs::read_to_string(&cfg_path).unwrap();
     assert_eq!(TincPrefs::from_config_json_str(&final_text), prefs);
+    assert!(!final_text.contains("\"tinc\""));
     let (reloaded_cfg, _) = winc_config::Config::parse(&final_text);
     assert_eq!(reloaded_cfg.ui_zoom, Some(110));
     assert_eq!(reloaded_cfg.terminal_size, Some(15.0));
 
     // 1. 损坏的 JSONC 文件不会被静默清空或覆写
     let broken = "{\n  \"appearance\": { \"theme\": \"dark\" \n";
-    assert_eq!(merge_tinc_section(broken, &prefs), None);
-    assert_eq!(merge_tinc_section(broken, &TincPrefs::default()), None);
+    assert_eq!(merge_tinc_root(broken, &prefs), None);
+    assert_eq!(merge_tinc_root(broken, &TincPrefs::default()), None);
 
-    // 2. 空对象内的注释在插入 tinc 节时完整保留
+    // 2. 空对象内的注释与 JSONC 尾逗号在插入根字段时保持合法
     let comment_only = "{\n  // 仅含注释\n}\n";
-    let with_tinc = merge_tinc_section(comment_only, &prefs).expect("should insert");
-    assert!(with_tinc.contains("// 仅含注释"));
-    assert_eq!(TincPrefs::from_config_json_str(&with_tinc), prefs);
+    let with_root = merge_tinc_root(comment_only, &prefs).expect("should insert");
+    assert!(with_root.contains("// 仅含注释"));
+    assert_eq!(TincPrefs::from_config_json_str(&with_root), prefs);
 
-    // 3. 恢复默认后，tinc 节整体移除
+    let trailing_comma = "{\n  \"terminal\": { \"size\": 14.0 },\n}\n";
+    let with_trailing = merge_tinc_root(trailing_comma, &prefs).expect("should insert");
+    assert!(super::prefs::parse_jsonc(&with_trailing).is_some());
+    assert_eq!(TincPrefs::from_config_json_str(&with_trailing), prefs);
+
+    // 3. 旧版 tinc 子节：读取时根字段优先，写入时只迁移发生变化的 key
+    let legacy = "{\n  \"ui\": { \"zoom\": 110 },\n  // tinc comment\n  \"tinc\": { \"windowOpacity\": 88, \"quickTerminalWidth\": 70 }\n}\n";
+    let legacy_prefs = TincPrefs::from_config_json_str(legacy);
+    assert_eq!(legacy_prefs.window_opacity, 88);
+    assert_eq!(legacy_prefs.quick_terminal_width, 70);
+    let mixed = "{\n  \"windowOpacity\": 95,\n  \"tinc\": { \"windowOpacity\": 88, \"quickTerminalWidth\": 70 }\n}\n";
+    let mixed_prefs = TincPrefs::from_config_json_str(mixed);
+    assert_eq!(mixed_prefs.window_opacity, 95);
+    assert_eq!(mixed_prefs.quick_terminal_width, 70);
+
+    // 只改 quickTerminalWidth：该 key 迁到根并从 tinc 删除，未改的 windowOpacity 继续留在 tinc
+    let mut migrated = legacy_prefs.clone();
+    migrated.quick_terminal_width = 80;
+    let partial = merge_tinc_root(legacy, &migrated).expect("should migrate changed key");
+    assert!(partial.contains("// tinc comment"));
+    assert!(partial.contains("\"quickTerminalWidth\": 80"));
+    let (cfg_partial, _) = winc_config::Config::parse(&partial);
+    assert_eq!(cfg_partial.ui_zoom, Some(110));
+    assert_eq!(TincPrefs::from_config_json_str(&partial), migrated);
+    let partial_json = super::prefs::parse_jsonc(&partial).expect("valid json");
+    let tinc_obj = partial_json
+        .get("tinc")
+        .and_then(winc_config::Json::as_object)
+        .expect("tinc kept");
+    assert_eq!(
+        tinc_obj.get("windowOpacity").and_then(winc_config::Json::as_number),
+        Some(88.0)
+    );
+    assert!(!tinc_obj.contains_key("quickTerminalWidth"));
+
+    // 再改 windowOpacity：从 tinc 迁出后 tinc 变空被整体移除
+    migrated.window_opacity = 95;
+    let flattened = merge_tinc_root(&partial, &migrated).expect("should migrate last key");
+    assert!(!flattened.contains("\"tinc\""));
+    assert!(flattened.contains("\"windowOpacity\": 95"));
+    assert!(flattened.contains("\"quickTerminalWidth\": 80"));
+    assert_eq!(TincPrefs::from_config_json_str(&flattened), migrated);
+
+    // 4. 恢复默认后，根字段与旧 tinc 节均移除
     TincPrefs::default().save_to_config(&cfg_path).unwrap();
     let after_reset = std::fs::read_to_string(&cfg_path).unwrap();
     assert!(!after_reset.contains("\"tinc\""));
@@ -818,7 +866,7 @@ fn disabled_dependent_settings_ignore_hits_and_resets() {
 }
 
 #[test]
-fn from_config_json_str_parses_tinc_section_and_legacy_keep_alive() {
+fn from_config_json_str_parses_tinc_section_fallback() {
     use super::prefs::LocalKeepAlive;
 
     let raw = r#"{
@@ -826,15 +874,17 @@ fn from_config_json_str_parses_tinc_section_and_legacy_keep_alive() {
         "tinc": {
             "bellMode": "sound",
             "bellSound": "Ping",
-            "hc": {
-                "localKeepAlive": "all"
-            }
+            "localKeepAlive": "all"
         }
     }"#;
     let prefs = TincPrefs::from_config_json_str(raw);
     assert_eq!(prefs.bell_mode, BellMode::Sound);
     assert_eq!(prefs.bell_sound, "Ping");
     assert_eq!(prefs.local_keep_alive, LocalKeepAlive::All);
+
+    // 只兼容 tinc 子对象，不再读取 hc 嵌套旧结构
+    let hc_only = TincPrefs::from_config_json_str(r#"{"tinc":{"hc":{"localKeepAlive":"all"}}}"#);
+    assert_eq!(hc_only.local_keep_alive, LocalKeepAlive::BusyOnly);
 
     // 缺失或非法内容时回退默认值
     let empty_prefs = TincPrefs::from_config_json_str("");
@@ -975,7 +1025,7 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
 
     let def = TincPrefs::default();
     assert!(def.custom_agents.is_empty());
-    assert!(!def.to_json_string().contains("custom_agents"));
+    assert!(!def.to_json_string().contains("customAgents"));
 
     let mut prefs = TincPrefs::default();
     prefs.custom_agents.push(CustomAgentConfig {
@@ -993,12 +1043,19 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
         continue_args: String::new(),
     });
     let json = prefs.to_json_string();
-    assert!(json.contains("\"custom_agents\""));
-    assert!(json.contains("\"acp_command\""));
-    assert!(json.contains("\"inline_args\""));
-    assert!(json.contains("\"continue_args\""));
+    assert!(json.contains("\"customAgents\""));
+    assert!(json.contains("\"acpCommand\""));
+    assert!(json.contains("\"inlineArgs\""));
+    assert!(json.contains("\"continueArgs\""));
+    assert!(!json.contains("custom_agents"));
     let parsed = TincPrefs::from_json_str(&json);
     assert_eq!(parsed.custom_agents, prefs.custom_agents);
+
+    // 旧下划线 key 不再兼容读取
+    let legacy = TincPrefs::from_json_str(
+        r#"{"custom_agents":[{"name":"Old","command":"old","acp_command":"old acp","inline_args":"-p","continue_args":"--continue"}]}"#,
+    );
+    assert!(legacy.custom_agents.is_empty());
 
     // 忽略大小写去重与上限 16 条校验
     let mut many = TincPrefs::default();
@@ -1251,7 +1308,7 @@ fn agent_auto_detect_mode_defaults_roundtrips_and_resets() {
     );
     assert_eq!(
         TincPrefs::from_json_str(r#"{"agent_auto_detect":"off"}"#).agent_auto_detect,
-        AgentAutoDetectMode::Off
+        AgentAutoDetectMode::Osc7501
     );
 
     assert_eq!(

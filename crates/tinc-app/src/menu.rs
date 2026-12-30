@@ -157,7 +157,7 @@ pub enum MenuCommand {
     SettingChoice(usize),
     /// 切换行内快捷指令的目标 Agent 为 [`crate::agent::AgentKind::ALL`] 中指定下标的 Agent。
     InlineAgentTarget(usize),
-    /// 切换行内快捷指令的目标 Agent 为 `custom_agents` 中指定下标的自定义 Agent。
+    /// 切换行内快捷指令的目标 Agent 为 `customAgents` 中指定下标的自定义 Agent。
     InlineCustomAgentTarget(usize),
     /// 新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
     NewAgentTab(usize),
