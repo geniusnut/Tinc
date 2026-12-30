@@ -476,10 +476,12 @@ pub(crate) struct RenderCache {
     pub(crate) partial_frame: bool,
     /// 上一帧右上角 Toast（上传进度卡与消息/下载 Toast）含阴影外扩的外包矩形，供局部重绘与 `scroll_blit` 复用。
     pub(crate) toast_damage_rect: Option<Rect>,
-    /// 上一全帧顶栏中带呼吸动画的状态圆点外包矩形（含抗锯齿/描边外扩）。
-    pub(crate) animated_header_dot_damage: std::cell::Cell<Option<Rect>>,
-    /// 上一全帧左侧 Agent 边栏中带呼吸动画的状态圆点外包矩形（含抗锯齿外扩）。
-    pub(crate) animated_sidebar_dot_damage: std::cell::Cell<Option<Rect>>,
+    /// 顶栏中带呼吸动画的状态圆点槽位（按 `tab_id` 分键存储，避免首尾标签外包盒膨胀与旧圆点残留）。
+    pub(crate) animated_header_dots: AnimatedDotSlots,
+    /// 左侧 Agent 边栏中带呼吸动画的状态圆点槽位（按 `pane_id` 分键存储）。
+    pub(crate) animated_sidebar_dots: AnimatedDotSlots,
+    /// 上一帧打开设置浮层时是否存在卡片外浮层（或背景快照不可用），确保关闭后至少整窗清理一次。
+    pub(crate) prev_frame_had_settings_outer_overlay: bool,
     /// 活动指示器（转菊花 / 不确定进度条）注册与 CPUI 式节拍。
     pub(crate) activity: super::activity::ActivityRegistry,
     /// 顶栏/侧栏行级视觉差分缓存。
@@ -494,22 +496,59 @@ pub(crate) struct RenderCache {
     pub(crate) perf: Option<Box<perf::PerfStats>>,
 }
 
-/// 将非空矩形并入可选的局部脏区包围盒槽位（零堆分配）。
-pub(crate) fn union_damage_rect(slot: &std::cell::Cell<Option<Rect>>, rect: Rect) {
-    if !(rect.w > 0.0 && rect.h > 0.0) {
-        return;
+/// 按 ID 分键记录呼吸状态圆点的局部脏区矩形（同一键内合并外包盒，不同键保持独立矩形）。
+#[derive(Default)]
+pub(crate) struct AnimatedDotSlots(std::cell::RefCell<Vec<(u16, Rect)>>);
+
+impl AnimatedDotSlots {
+    /// 清空全部已记录槽位（整帧绘制开始时调用）。
+    pub(crate) fn clear_all(&self) {
+        self.0.borrow_mut().clear();
     }
-    let next = match slot.get() {
-        None => rect,
-        Some(prev) => {
-            let x0 = prev.x.min(rect.x);
-            let y0 = prev.y.min(rect.y);
-            let x1 = prev.right().max(rect.right());
-            let y1 = prev.bottom().max(rect.bottom());
-            Rect::new(x0, y0, x1 - x0, y1 - y0)
+
+    /// 清除单个键的记录（局部重绘某标签/侧栏行时调用，确保状态消退后不残留旧圆点脏区）。
+    pub(crate) fn clear_key(&self, key: u16) {
+        self.0.borrow_mut().retain(|(k, _)| *k != key);
+    }
+
+    /// 将非空矩形并入指定键对应的脏区槽位。
+    pub(crate) fn record_union(&self, key: u16, rect: Rect) {
+        if !(rect.w > 0.0 && rect.h > 0.0) {
+            return;
         }
-    };
-    slot.set(Some(next));
+        let mut slots = self.0.borrow_mut();
+        if let Some((_, prev)) = slots.iter_mut().find(|(k, _)| *k == key) {
+            *prev = super::frame_damage::union_rect(*prev, rect);
+        } else {
+            slots.push((key, rect));
+        }
+    }
+
+    /// 当前已记录的键数量。
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+
+    /// 计算所有槽位的联合外包盒（仅在槽位数超出局部脏区预算时作退化兜底）。
+    pub(crate) fn union_all(&self) -> Option<Rect> {
+        let slots = self.0.borrow();
+        let mut acc: Option<Rect> = None;
+        for &(_, rect) in slots.iter() {
+            acc = Some(match acc {
+                None => rect,
+                Some(prev) => super::frame_damage::union_rect(prev, rect),
+            });
+        }
+        acc
+    }
+
+    /// 将每个键的独立脏区矩形写入 `damage`。
+    pub(crate) fn add_to_damage(&self, damage: &mut super::frame_damage::FrameDamage) {
+        let slots = self.0.borrow();
+        for &(_, rect) in slots.iter() {
+            damage.add_rect(rect);
+        }
+    }
 }
 
 
@@ -660,4 +699,23 @@ pub(crate) struct PreferenceState {
     pub(crate) shortcuts: Arc<crate::app::shortcuts::ShortcutMap>,
     /// 配置/偏好/hc/共享历史的同步基线、已应用快照与版本信息。
     pub(crate) settings_sync: Box<SettingsSync>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnimatedDotSlots;
+    use cpui_render::Rect;
+
+    #[test]
+    fn animated_dot_slots_clear_key_and_union_per_key() {
+        let slots = AnimatedDotSlots::default();
+        slots.record_union(1, Rect::new(10.0, 10.0, 12.0, 12.0));
+        slots.record_union(1, Rect::new(30.0, 10.0, 12.0, 12.0));
+        slots.record_union(2, Rect::new(500.0, 10.0, 12.0, 12.0));
+        assert_eq!(slots.len(), 2);
+
+        slots.clear_key(1);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots.union_all(), Some(Rect::new(500.0, 10.0, 12.0, 12.0)));
+    }
 }

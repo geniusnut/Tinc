@@ -472,6 +472,7 @@ pub(super) fn draw_terminal_tab(
         rect,
         clip,
         TabLabelSpec {
+            tab_id: tab.id,
             label: tab_display_heading(app, tab),
             color,
             cutout_bg,
@@ -794,6 +795,7 @@ pub(in crate::view) fn tab_display_heading<'a>(app: &'a App, tab: &'a TermTab) -
 /// 标签标题与徽标绘制参数。
 #[derive(Clone, Copy)]
 pub(super) struct TabLabelSpec<'a> {
+    pub(super) tab_id: u16,
     pub(super) label: &'a str,
     pub(super) color: Color,
     pub(super) cutout_bg: Color,
@@ -812,12 +814,14 @@ pub(super) fn draw_tab_label(
     const FIRST_CX: f32 = 13.5;
 
     let TabLabelSpec {
+        tab_id,
         label,
         color,
         cutout_bg,
         badges,
         non_agent_dot_spec,
     } = spec;
+    app.runtime_caches.render_cache.animated_header_dots.clear_key(tab_id);
 
     let icon_clip = rect.intersect(clip);
     let text_left = if badges.is_empty() {
@@ -839,8 +843,8 @@ pub(super) fn draw_tab_label(
                 && let Some((_, anim_state)) = non_agent_dot_spec
                 && anim_state.is_animated()
             {
-                crate::app::ui_state::union_damage_rect(
-                    &app.runtime_caches.render_cache.animated_header_dot_damage,
+                app.runtime_caches.render_cache.animated_header_dots.record_union(
+                    tab_id,
                     corner_status_dot_damage(center, ICON_SIZE, icon_clip),
                 );
             }
@@ -873,8 +877,8 @@ pub(super) fn draw_tab_label(
                     icon_clip,
                 );
                 if anim.animated && badge.visual_state.is_animated() {
-                    crate::app::ui_state::union_damage_rect(
-                        &app.runtime_caches.render_cache.animated_header_dot_damage,
+                    app.runtime_caches.render_cache.animated_header_dots.record_union(
+                        tab_id,
                         corner_status_dot_damage((cx, cy), ICON_SIZE, icon_clip),
                     );
                 }

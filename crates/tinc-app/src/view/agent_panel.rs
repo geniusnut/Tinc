@@ -219,6 +219,10 @@ fn draw_entry_row(
         selected,
         picking_target,
     } = state;
+    app.runtime_caches
+        .render_cache
+        .animated_sidebar_dots
+        .clear_key(entry.pane_id);
     let p = &*app.theme_state.palette;
     let row_hovered = matches!(
         app.tabs_state.agent_panel.hover,
@@ -350,10 +354,10 @@ fn draw_entry_row(
                 let pad = dot_r + 3.0;
                 let dot_damage = Rect::new(cx - pad, mid_y - pad, pad * 2.0, pad * 2.0)
                     .intersect(clip);
-                crate::app::ui_state::union_damage_rect(
-                    &app.runtime_caches.render_cache.animated_sidebar_dot_damage,
-                    dot_damage,
-                );
+                app.runtime_caches
+                    .render_cache
+                    .animated_sidebar_dots
+                    .record_union(entry.pane_id, dot_damage);
             }
             right_limit = cx - dot_r - 8.0;
         }

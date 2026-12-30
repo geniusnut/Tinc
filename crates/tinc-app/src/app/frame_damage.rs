@@ -11,7 +11,7 @@
 use cpui_render::Rect;
 
 /// 单个渲染帧允许保留的最大独立脏区矩形数量；超过后升级为整帧重绘。
-const MAX_PARTIAL_RECTS: usize = 3;
+pub(crate) const MAX_PARTIAL_RECTS: usize = 3;
 /// 局部脏区总面积占窗口面积的比例上限；与 `cpui-render` 的 `PARTIAL_LIMIT`（60%）一致。
 const MAX_PARTIAL_AREA_RATIO: f32 = 0.60;
 /// 同水平/垂直带判定容差（逻辑像素）。

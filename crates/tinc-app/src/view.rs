@@ -31,7 +31,7 @@ pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod popup_menu;
 pub(in crate::view) mod settings;
-pub(crate) use settings::about_logo_visible;
+pub(crate) use settings::about_logo_rect;
 pub(crate) use settings::clear_about_logo_caches;
 pub(crate) use settings::overlay_card_shadow_rect as settings_overlay_shadow_rect;
 pub(crate) use settings::settings_layout_geom as settings_layout_geom;
@@ -308,8 +308,8 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     draw_window_chrome_bg(app, frame, full);
     let partial = app.is_partial_frame();
     if !partial {
-        app.runtime_caches.render_cache.animated_header_dot_damage.set(None);
-        app.runtime_caches.render_cache.animated_sidebar_dot_damage.set(None);
+        app.runtime_caches.render_cache.animated_header_dots.clear_all();
+        app.runtime_caches.render_cache.animated_sidebar_dots.clear_all();
     }
     if !partial || app.agent_sidebar_card_rect().is_some_and(|r| frame.damaged(r)) {
         agent_panel::draw(app, frame);

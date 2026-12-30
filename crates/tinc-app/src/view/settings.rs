@@ -97,6 +97,17 @@ impl SettingsFrameGeom {
             (self.right.h - SETTINGS_HEADER).max(0.0),
         )
     }
+
+    /// 正文内容列 `(x, w)`（独立窗口在宽屏下居中限制阅读宽度）。
+    fn content_x_w(&self, body: Rect) -> (f32, f32) {
+        let avail_w = (body.w - SETTINGS_PAD * 2.0).max(200.0);
+        if self.standalone {
+            let w = avail_w.min(STANDALONE_CONTENT_MAX_W);
+            (body.x + ((body.w - w) / 2.0).round(), w)
+        } else {
+            (body.x + SETTINGS_PAD, avail_w)
+        }
+    }
 }
 
 fn settings_frame_geom(app: &App) -> SettingsFrameGeom {
@@ -146,14 +157,20 @@ pub(crate) fn settings_body_y_bounds(app: &App) -> (f32, f32) {
     (body.y, body.bottom())
 }
 
-/// 「关于」页 Logo 当前是否落在设置正文可见视口内（滚出视口时暂停 Logo 动画帧调度）。
-pub(crate) fn about_logo_visible(app: &App) -> bool {
+/// 「关于」页 Logo 当前落在正文视口内时的局部脏区矩形（含抗锯齿外扩；滚出视口时返回 `None`）。
+pub(crate) fn about_logo_rect(app: &App) -> Option<Rect> {
     if !app.settings.open || app.settings.page != Page::About || app.settings.searching() {
-        return false;
+        return None;
     }
-    let body = settings_frame_geom(app).body();
+    let geom = settings_frame_geom(app);
+    let body = geom.body();
+    let (x, w) = geom.content_x_w(body);
+    let logo_x = (x + (w - SETTINGS_LOGO) / 2.0).round();
     let logo_y = body.y - app.settings.scroll + 12.0;
-    logo_y < body.bottom() && logo_y + SETTINGS_LOGO > body.y
+    let logo = Rect::new(logo_x, logo_y, SETTINGS_LOGO, SETTINGS_LOGO)
+        .inset(-2.0, -2.0)
+        .intersect(body);
+    (logo.w > 0.0 && logo.h > 0.0).then_some(logo)
 }
 
 /// 设置行/卡片是否与本帧裁剪区有交集（用于长列表视口裁剪，跳过屏外行布局与绘制）。
@@ -425,7 +442,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         (12.0, 12.0)
     };
     #[cfg(not(target_os = "macos"))]
-    if has_left_win_controls {
+    if has_left_win_controls
+        && (!partial || frame.damaged(Rect::new(nav.x, nav.y, nav.w, SETTINGS_HEADER)))
+    {
         let mut lx = nav.x + 12.0;
         let ly = nav.y + (SETTINGS_HEADER - BUTTON) / 2.0;
         for ctrl in crate::linux_chrome::WindowControls::iter_without_menu(
@@ -484,117 +503,128 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     // 右侧标题栏：「设置 › 分类名」；独立窗口在 macOS 使用 52px 顶栏高度以与红绿灯垂直居中对齐，无内置关闭按钮，滚动后显露 1px 底线。
     let header_h = SETTINGS_HEADER;
     let header = Rect::new(right.x, right.y, right.w, header_h);
-    let hx = ui_text(
-        frame,
-        app,
-        header.x + SETTINGS_PAD,
-        header,
-        tr("设置", "Settings"),
-        p.text_muted,
-        header,
-    );
-    let arrow = (hx + 10.0, header.y + header.h / 2.0);
-    icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, header);
-    let page_title = if searching {
-        tr("搜索结果", "Search Results")
-    } else {
-        app.settings.page.title()
-    };
-    let page_title_end = ui_text(frame, app, hx + 20.0, header, page_title, p.text, header);
+    if !partial || frame.damaged(header) {
+        let hx = ui_text(
+            frame,
+            app,
+            header.x + SETTINGS_PAD,
+            header,
+            tr("设置", "Settings"),
+            p.text_muted,
+            header,
+        );
+        let arrow = (hx + 10.0, header.y + header.h / 2.0);
+        icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, header);
+        let page_title = if searching {
+            tr("搜索结果", "Search Results")
+        } else {
+            app.settings.page.title()
+        };
+        let page_title_end = ui_text(frame, app, hx + 20.0, header, page_title, p.text, header);
 
-    let open_right = if standalone {
-        #[cfg(not(target_os = "macos"))]
-        {
-            let right_count = if !is_fullscreen {
-                crate::linux_chrome::WindowControls::iter_without_menu(
-                    &app.window_host.platform_state.window_controls.right,
-                )
-                .count()
-            } else {
-                0
-            };
-            if right_count > 0 {
-                let group_w = crate::linux_chrome::WindowControls::group_width(right_count);
-                let start_x = header.right() - SETTINGS_PAD - group_w;
-                let ry = header.y + (header.h - BUTTON) / 2.0;
-                let mut rx = start_x;
-                for ctrl in crate::linux_chrome::WindowControls::iter_without_menu(
-                    &app.window_host.platform_state.window_controls.right,
-                ) {
-                    let rect = Rect::new(rx, ry, BUTTON, BUTTON);
-                    let hovered = app.settings.hover == Some(Hit::WinControl(ctrl));
-                    draw_window_control_button(frame, p, rect, header, ctrl, hovered, is_maximized);
-                    app.settings.hits.push((rect, Hit::WinControl(ctrl)));
-                    rx += BUTTON + TAB_GAP;
+        let open_right = if standalone {
+            #[cfg(not(target_os = "macos"))]
+            {
+                let right_count = if !is_fullscreen {
+                    crate::linux_chrome::WindowControls::iter_without_menu(
+                        &app.window_host.platform_state.window_controls.right,
+                    )
+                    .count()
+                } else {
+                    0
+                };
+                if right_count > 0 {
+                    let group_w = crate::linux_chrome::WindowControls::group_width(right_count);
+                    let start_x = header.right() - SETTINGS_PAD - group_w;
+                    let ry = header.y + (header.h - BUTTON) / 2.0;
+                    let mut rx = start_x;
+                    for ctrl in crate::linux_chrome::WindowControls::iter_without_menu(
+                        &app.window_host.platform_state.window_controls.right,
+                    ) {
+                        let rect = Rect::new(rx, ry, BUTTON, BUTTON);
+                        let hovered = app.settings.hover == Some(Hit::WinControl(ctrl));
+                        draw_window_control_button(
+                            frame,
+                            p,
+                            rect,
+                            header,
+                            ctrl,
+                            hovered,
+                            is_maximized,
+                        );
+                        app.settings.hits.push((rect, Hit::WinControl(ctrl)));
+                        rx += BUTTON + TAB_GAP;
+                    }
+                    start_x - 8.0
+                } else {
+                    header.right() - SETTINGS_PAD
                 }
-                start_x - 8.0
-            } else {
+            }
+            #[cfg(target_os = "macos")]
+            {
                 header.right() - SETTINGS_PAD
             }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            header.right() - SETTINGS_PAD
-        }
-    } else {
-        let close = Rect::new(
-            header.right() - SETTINGS_PAD - BUTTON,
-            header.y + (header.h - BUTTON) / 2.0,
-            BUTTON,
-            BUTTON,
-        );
-        draw_button(frame, p, close, card, app.settings.hover == Some(Hit::Close), false);
-        icons::close(frame, center(close), 7.0, p.text_muted, close);
-        app.settings.hits.push((close, Hit::Close));
-        close.x - 8.0
-    };
+        } else {
+            let close = Rect::new(
+                header.right() - SETTINGS_PAD - BUTTON,
+                header.y + (header.h - BUTTON) / 2.0,
+                BUTTON,
+                BUTTON,
+            );
+            draw_button(
+                frame,
+                p,
+                close,
+                card,
+                app.settings.hover == Some(Hit::Close),
+                false,
+            );
+            icons::close(frame, center(close), 7.0, p.text_muted, close);
+            app.settings.hits.push((close, Hit::Close));
+            close.x - 8.0
+        };
 
-    // 右上角「打开设置文件…」按钮：直接打开 config.json。
-    let open_label = tr("打开设置文件…", "Open Settings File…");
-    let open_tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, open_label);
-    let open_w = (open_tw + 16.0).ceil();
-    let open_x = (open_right - open_w).round();
-    if open_x > page_title_end + 12.0 {
-        let open_btn = Rect::new(
-            open_x,
-            header.y + (header.h - BUTTON) / 2.0,
-            open_w,
-            BUTTON,
-        );
-        let hovered = app.settings.hover == Some(Hit::OpenConfig);
-        let fg = if hovered { p.text } else { p.text_muted };
-        if let Some(hit) = draw_text_button(
-            app,
-            frame,
-            TextButton {
-                rect: open_btn,
-                text: open_label,
-                radius: RADIUS_ROW,
-                bg: hovered.then_some(p.hover),
-                fg,
-            },
-            header,
-        ) {
-            app.settings.hits.push((hit, Hit::OpenConfig));
+        // 右上角「打开设置文件…」按钮：直接打开 config.json。
+        let open_label = tr("打开设置文件…", "Open Settings File…");
+        let open_tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, open_label);
+        let open_w = (open_tw + 16.0).ceil();
+        let open_x = (open_right - open_w).round();
+        if open_x > page_title_end + 12.0 {
+            let open_btn = Rect::new(
+                open_x,
+                header.y + (header.h - BUTTON) / 2.0,
+                open_w,
+                BUTTON,
+            );
+            let hovered = app.settings.hover == Some(Hit::OpenConfig);
+            let fg = if hovered { p.text } else { p.text_muted };
+            if let Some(hit) = draw_text_button(
+                app,
+                frame,
+                TextButton {
+                    rect: open_btn,
+                    text: open_label,
+                    radius: RADIUS_ROW,
+                    bg: hovered.then_some(p.hover),
+                    fg,
+                },
+                header,
+            ) {
+                app.settings.hits.push((hit, Hit::OpenConfig));
+            }
         }
-    }
 
-    if standalone && app.settings.scroll > 0.5 {
-        frame.rect(
-            Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
-            p.separator,
-        );
+        if standalone && app.settings.scroll > 0.5 {
+            frame.rect(
+                Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
+                p.separator,
+            );
+        }
     }
 
     // 右侧正文区（标题栏下方；独立窗口在宽屏下居中限制内容最大宽度）。
     let body = geom.body();
-    let avail_w = (body.w - SETTINGS_PAD * 2.0).max(200.0);
-    let (x, w) = if standalone {
-        let w = avail_w.min(STANDALONE_CONTENT_MAX_W);
-        (body.x + ((body.w - w) / 2.0).round(), w)
-    } else {
-        (body.x + SETTINGS_PAD, avail_w)
-    };
+    let (x, w) = geom.content_x_w(body);
     let start_y = body.y - app.settings.scroll;
 
     let body_damaged = !partial || frame.damaged(body);

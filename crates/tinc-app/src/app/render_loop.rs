@@ -84,6 +84,7 @@ impl TincApp {
 
     /// 终端视口纯滚动重绘请求（保留 `scroll_blit` 基线，供 `redraw()` 判定 `scroll_next_frame`）。
     pub(super) fn request_scroll_redraw(&mut self, cause: perf::RedrawCause) {
+        self.runtime_caches.render_cache.scroll_blit.pending_scroll = true;
         self.request_redraw_inner(cause, false, false);
     }
 
@@ -159,18 +160,19 @@ impl TincApp {
         // 新请求默认清除滚动裁切覆盖；`request_settings_scroll_redraw` 会在本次请求后重新写入。
         self.runtime_caches.timers.raster_damage_override = None;
         let was_dirty = self.window_host.flags.dirty;
-        let had_partial = matches!(
-            self.runtime_caches.timers.frame_damage,
-            frame_damage::FrameDamage::Partial(_)
-        );
-        if invalidate_scroll_blit || (!blink_only && was_dirty && had_partial) {
+        let force_full = invalidate_scroll_blit
+            || (blink_only && was_dirty)
+            || (!blink_only
+                && ((was_dirty && self.blink.only_redraw)
+                    || self.runtime_caches.render_cache.scroll_blit.content_invalidated));
+        if force_full {
             self.runtime_caches.render_cache.scroll_blit.invalidate_content();
-        }
-        // 任何非闪烁重绘请求，或在已有待绘请求（可能为局部脏区）时叠加闪烁，都升级为整帧重绘，避免丢帧。
-        if !blink_only || was_dirty {
             self.runtime_caches.timers.frame_damage.mark_full();
             self.runtime_caches.render_cache.visual_diff.clear_primed();
         }
+        // `!invalidate_scroll_blit && !blink_only`（纯净 PTY 或终端纯滚动）保留 `FrameDamage::None`
+        // 或已排入的 `Partial(_)` 脏区，使 `redraw()` 有机会走 `scroll_blit` / 合并路径；
+        // 若回退则 `FrameDamage::None.resolve()` 仍安全退回整帧。
         self.runtime_caches.timers.retry_redraw_at = None;
         if !blink_only {
             self.blink.only_redraw = false;
@@ -720,6 +722,7 @@ impl TincApp {
         if self.is_hidden() {
             self.blink.only_redraw = false;
             self.runtime_caches.render_cache.scroll_blit.reset_baseline();
+            self.runtime_caches.render_cache.prev_frame_had_settings_outer_overlay = true;
             self.set_display_link_running(false);
             self.runtime_caches.timers.pty_redraw_at = None;
             self.runtime_caches.timers.scroll_redraw_at = None;
@@ -795,23 +798,30 @@ impl TincApp {
             && !self.has_any_active_animation()
             && !self.has_blocking_overlay_for_partial_damage()
             && !self.blink.rects.borrow().is_empty();
-        let pre_snapshots = (!renderer_invalidated && !partial_blink)
-            .then(|| self.collect_pane_snapshots(scale))
-            .flatten();
         let other_anim = self.has_other_transition_animation();
         let scrollbar_anim = self.animations_enabled()
             && self.runtime_caches.render_cache.scrollbars.has_active_animation();
         let spinner_anim = self.has_active_spinner_animation();
+        let has_pending_pty = !matches!(
+            self.runtime_caches.render_cache.scroll_blit.pending_pty,
+            scroll_blit::PendingPtyDamage::None
+        );
+        let has_pending_scroll = std::mem::take(
+            &mut self.runtime_caches.render_cache.scroll_blit.pending_scroll,
+        );
+        let has_terminal_delta = pty_tick || has_pending_pty || has_pending_scroll;
         let can_try_scroll_blit = !renderer_invalidated
             && !partial_blink
             && !other_anim
             && !spinner_anim
             && !matches!(pending_damage, frame_damage::FrameDamage::Full)
-            && pre_snapshots.is_some();
+            && has_terminal_delta
+            && self.runtime_caches.render_cache.scroll_blit.valid
+            && !self.runtime_caches.render_cache.scroll_blit.content_invalidated;
         let scroll_blit_plan = if can_try_scroll_blit
-            && let Some(snaps) = pre_snapshots.as_deref()
+            && let Some(snaps) = self.collect_pane_snapshots(scale)
         {
-            self.plan_scroll_or_pty_blit(scale, window_rect, snaps)
+            self.plan_scroll_or_pty_blit(scale, window_rect, &snaps)
         } else {
             scroll_blit::ScrollBlitPlan::Fallback
         };
@@ -840,6 +850,7 @@ impl TincApp {
             scroll_blit::ScrollBlitPlan::Fallback => None,
         };
         let mut damage_metrics = (0usize, 1.0_f32);
+        let mut submitted_partial_outside_body = false;
         let is_partial = if let Some((scroll, merged, active_cursor, active_ime_cursor)) =
             merged_blit
         {
@@ -871,31 +882,24 @@ impl TincApp {
                 d.resolve(window_rect)
             } else {
                 self.blink.only_redraw = false;
-                let has_pending_pty = !matches!(
-                    self.runtime_caches.render_cache.scroll_blit.pending_pty,
-                    scroll_blit::PendingPtyDamage::None
-                );
-                if pty_tick || has_pending_pty {
+                if has_terminal_delta {
                     pending_damage.mark_full();
-                } else if pending_damage.is_none() {
-                    if display_link_animation_tick
-                        && !other_anim
-                        && scrollbar_anim
-                        && !self.has_blocking_overlay_for_partial_damage()
-                        && let Some(rects) = self
-                            .runtime_caches
-                            .render_cache
-                            .scrollbars
-                            .active_animation_damage_rects()
-                    {
-                        for &rect in rects.iter() {
-                            pending_damage.add_rect(rect);
-                        }
-                        if spinner_anim && !self.collect_spinner_damage(&mut pending_damage) {
-                            pending_damage.mark_full();
-                        }
-                    } else if let Some(card) = self.settings_card_only_damage_rect(scale) {
-                        pending_damage.add_rect(card);
+                } else if pending_damage.is_none()
+                    && display_link_animation_tick
+                    && !other_anim
+                    && scrollbar_anim
+                    && !self.has_blocking_overlay_for_partial_damage()
+                    && let Some(rects) = self
+                        .runtime_caches
+                        .render_cache
+                        .scrollbars
+                        .active_animation_damage_rects()
+                {
+                    for &rect in rects.iter() {
+                        pending_damage.add_rect(rect);
+                    }
+                    if spinner_anim && !self.collect_spinner_damage(&mut pending_damage) {
+                        pending_damage.mark_full();
                     }
                 }
                 pending_damage.resolve(window_rect)
@@ -908,6 +912,11 @@ impl TincApp {
             }
             match resolved_damage {
                 frame_damage::ResolvedDamage::Partial(rects) => {
+                    let body = self.body_rect();
+                    submitted_partial_outside_body = rects.iter().all(|r| {
+                        let hit = r.intersect(body);
+                        hit.w <= 0.0 || hit.h <= 0.0
+                    });
                     for rect in rects.iter() {
                         renderer.damage_next_frame(*rect);
                     }
@@ -919,14 +928,12 @@ impl TincApp {
                 }
                 frame_damage::ResolvedDamage::Full => {
                     self.blink.rects.borrow_mut().clear();
-                    // 设置滚动：视图层按整帧处理并重建命中表，仅让渲染器刷新单矩形区域。
+                    // 设置滚动与设置浮层普通交互：视图层按整帧重建命中表，仅让渲染器刷新单矩形区域。
+                    let raster_rect = raster_damage_override
+                        .or_else(|| self.settings_card_only_damage_rect(scale));
                     if !renderer_invalidated
-                        && !pty_tick
-                        && matches!(
-                            self.runtime_caches.render_cache.scroll_blit.pending_pty,
-                            scroll_blit::PendingPtyDamage::None
-                        )
-                        && let Some(rect) = raster_damage_override
+                        && !has_terminal_delta
+                        && let Some(rect) = raster_rect
                     {
                         let rect = rect.intersect(window_rect);
                         if rect.w > 0.0 && rect.h > 0.0 {
@@ -957,11 +964,7 @@ impl TincApp {
             shadow.sync(window, self.theme_state.palette.dark, visible);
         }
         let prev_toast_rect = self.runtime_caches.render_cache.toast_damage_rect;
-        let pty_full_draw = pty_tick
-            || !matches!(
-                self.runtime_caches.render_cache.scroll_blit.pending_pty,
-                scroll_blit::PendingPtyDamage::None
-            );
+        let pty_full_draw = pty_tick || has_pending_pty;
         self.prepare_pane_base_layer(&mut renderer);
         self.runtime_caches.render_cache.partial_frame = view_partial;
         let t_draw = t_redraw.map(|_| Instant::now());
@@ -977,6 +980,7 @@ impl TincApp {
         self.window_host.renderer = Some(renderer);
         if reclaimed > 0 {
             self.runtime_caches.render_cache.scroll_blit.reset_baseline();
+            self.runtime_caches.render_cache.prev_frame_had_settings_outer_overlay = true;
             self.window_host.flags.dirty = true;
             self.request_redraw();
         }
@@ -994,9 +998,20 @@ impl TincApp {
             self.runtime_caches.timers.retry_redraw_at = Some(frame_start + self.frame_interval());
             return;
         }
+        if reclaimed == 0 {
+            self.runtime_caches.render_cache.prev_frame_had_settings_outer_overlay =
+                self.settings.open
+                    && (self.settings_outer_overlay_active()
+                        || (!self.window_host.flags.is_settings_window
+                            && !crate::view::settings_backdrop_covers(self, window_rect, scale)));
+        }
         let visual_diff_primed = self.runtime_caches.render_cache.visual_diff.take_primed();
-        if !is_partial && (!visual_diff_primed || pty_full_draw || renderer_invalidated) {
-            self.runtime_caches.render_cache.visual_diff.invalidate();
+        if !is_partial {
+            if pty_full_draw || renderer_invalidated {
+                self.runtime_caches.render_cache.visual_diff.invalidate();
+            } else if !visual_diff_primed {
+                self.prime_visual_diff_after_full_frame();
+            }
         }
         // 局部帧中若 Toast 文案变化导致尺寸改变，补一帧整帧同步重建 `header_hits` 与边缘像素。
         if view_partial
@@ -1015,19 +1030,35 @@ impl TincApp {
             self.ime.cursor = active_ime_cursor;
         }
         if reclaimed == 0 {
-            let post_snapshots = self.collect_pane_snapshots(scale);
-            let sb = &mut self.runtime_caches.render_cache.scroll_blit;
-            sb.scale = scale;
-            sb.active_tab = self.tabs_state.active;
-            sb.window_size = win_size;
-            sb.content_invalidated = false;
-            sb.pending_pty = scroll_blit::PendingPtyDamage::None;
-            if let Some(panes) = post_snapshots {
-                sb.valid = true;
-                sb.panes = panes;
-            } else {
-                sb.valid = false;
-                sb.panes.clear();
+            let sb = &self.runtime_caches.render_cache.scroll_blit;
+            let reuse_scroll_baseline = is_partial
+                && submitted_partial_outside_body
+                && !has_terminal_delta
+                && !sb.content_invalidated
+                && sb.valid
+                && (sb.scale - scale).abs() <= 1e-4
+                && sb.active_tab == self.tabs_state.active
+                && sb.window_size == win_size
+                && sb.last_blink_visible == self.blink.visible
+                && prev_toast_rect == self.runtime_caches.render_cache.toast_damage_rect
+                && !scrollbar_anim
+                && !self.runtime_caches.render_cache.scrollbars.has_active_animation();
+            if !reuse_scroll_baseline {
+                let post_snapshots = self.collect_pane_snapshots(scale);
+                let sb = &mut self.runtime_caches.render_cache.scroll_blit;
+                sb.scale = scale;
+                sb.active_tab = self.tabs_state.active;
+                sb.window_size = win_size;
+                sb.content_invalidated = false;
+                sb.pending_pty = scroll_blit::PendingPtyDamage::None;
+                sb.last_blink_visible = self.blink.visible;
+                if let Some(panes) = post_snapshots {
+                    sb.valid = true;
+                    sb.panes = panes;
+                } else {
+                    sb.valid = false;
+                    sb.panes.clear();
+                }
             }
         }
         self.runtime_caches.render_cache.window_cache.last_draw = Some(frame_start);
@@ -1353,6 +1384,7 @@ impl TincApp {
         let mut scrollbar_only_redraw = false;
         let mut spinner_only_redraw = false;
         let mut agent_status_only_redraw = false;
+        let mut about_logo_damage: Option<Rect> = None;
 
         if let Some((_, at)) = self.tabs_state.agent_panel.motion {
             if !animations || now.duration_since(at) >= agent_panel::SIDEBAR_ANIM {
@@ -1436,12 +1468,12 @@ impl TincApp {
                 redraw = true;
             } else if self.window_host.flags.focused
                 && !hidden
-                && crate::view::about_logo_visible(self)
+                && let Some(logo_rect) = crate::view::about_logo_rect(self)
                 && let Some(delay) = self.settings.about_logo_next_delay()
             {
                 let next = self.runtime_caches.render_cache.window_cache.last_draw.map_or(now, |last| last + delay);
                 if now >= next {
-                    redraw = true;
+                    about_logo_damage = Some(logo_rect);
                     let after = now + delay;
                     due = Some(due.map_or(after, |d| d.min(after)));
                 } else {
@@ -1629,6 +1661,7 @@ impl TincApp {
         } else if scrollbar_only_redraw
             || spinner_only_redraw
             || agent_status_only_redraw
+            || about_logo_damage.is_some()
         {
             let mut combined = frame_damage::FrameDamage::None;
             if blink_redraw {
@@ -1661,6 +1694,13 @@ impl TincApp {
             }
             if agent_status_only_redraw && !self.add_agent_status_damage(&mut combined) {
                 combined.mark_full();
+            }
+            if let Some(logo_rect) = about_logo_damage {
+                if !self.partial_blocked_for_scope() {
+                    combined.add_rect(logo_rect);
+                } else {
+                    combined.mark_full();
+                }
             }
             match combined {
                 frame_damage::FrameDamage::Partial(rects) => {
@@ -1706,7 +1746,14 @@ impl TincApp {
         } else if matches!(
             self.runtime_caches.timers.frame_damage,
             frame_damage::FrameDamage::Partial(_)
-        ) {
+        ) || (!self.blink.only_redraw
+            && matches!(
+                self.runtime_caches.timers.frame_damage,
+                frame_damage::FrameDamage::None
+            )
+            && !self.runtime_caches.render_cache.scroll_blit.content_invalidated)
+        {
+            // 已有局部脏区或纯净滚动/PTY 待绘：直接并入局部脏区以保留 `scroll_blit` 合并机会。
             for &rect in rects {
                 self.runtime_caches.timers.frame_damage.add_rect(rect);
             }
@@ -1767,20 +1814,12 @@ impl TincApp {
 
     /// 设置页（浮层卡片或独立设置窗口）内部的局部帧是否被弹出层/过渡动画阻塞。
     fn has_blocking_overlay_for_settings_partial_damage(&self) -> bool {
-        if self.window_host.confirm.is_some()
-            || self.window_host.confirm_leaving.is_some()
-            || self.window_host.popup_menu.is_some()
-            || self.tabs_state.search_state.command_palette.is_some()
-            || self.tabs_state.search_state.command_palette_leaving.is_some()
+        self.settings_outer_overlay_active()
             || self.settings.has_active_animation()
-        {
-            return true;
-        }
-        let tooltip = &self.tabs_state.header_state.hover_state.tooltip;
-        tooltip.leaving.is_some()
-            || tooltip
-                .since
-                .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0)
+            || self
+                .runtime_caches
+                .render_cache
+                .prev_frame_had_settings_outer_overlay
     }
 
     /// 主窗口中的设置浮层当前是否具备局部帧条件（背景快照完整覆盖当前窗口且无阻塞浮层/过渡）。
@@ -1818,8 +1857,8 @@ impl TincApp {
     }
 
     /// 将 Agent 状态圆点呼吸动画的精确局部脏区写入 `damage`；
-    /// 优先使用上一全帧采集的圆点包围盒（顶栏/侧栏各 1 槽），仅在尚未采集时回退为整条顶栏/侧栏。
-    /// 存在浮层/动画时返回 `false` 以回退整帧。
+    /// 按键独立提交圆点矩形（超槽位预算时退化为顶栏/侧栏各自外包盒，仍避免跨区放大为整窗）；
+    /// 尚未采集到任何圆点时回退为整条顶栏/侧栏。存在浮层/动画时返回 `false` 以回退整帧。
     fn add_agent_status_damage(&self, damage: &mut frame_damage::FrameDamage) -> bool {
         if !self.animations_enabled()
             || self.is_hidden()
@@ -1827,15 +1866,9 @@ impl TincApp {
         {
             return false;
         }
-        let header_dot = self.runtime_caches.render_cache.animated_header_dot_damage.get();
-        let sidebar_dot = self.runtime_caches.render_cache.animated_sidebar_dot_damage.get();
-        if header_dot.is_some() || sidebar_dot.is_some() {
-            if let Some(r) = header_dot {
-                damage.add_rect(r);
-            }
-            if let Some(r) = sidebar_dot {
-                damage.add_rect(r);
-            }
+        let header_dots = &self.runtime_caches.render_cache.animated_header_dots;
+        let sidebar_dots = &self.runtime_caches.render_cache.animated_sidebar_dots;
+        if push_animated_dot_damage(header_dots, sidebar_dots, damage) {
             return true;
         }
         let width = self.window_host.window_geometry.window_size.0;
@@ -1855,9 +1888,19 @@ impl TincApp {
             || self.tooltip_opacity() > 0.01
     }
 
+    /// 是否存在可能画在设置浮层卡片之外的浮层或提示条（不含卡片内部的开关/分段滑块动画）。
+    fn settings_outer_overlay_active(&self) -> bool {
+        self.window_host.confirm.is_some()
+            || self.window_host.confirm_leaving.is_some()
+            || self.window_host.popup_menu.is_some()
+            || self.tabs_state.search_state.command_palette.is_some()
+            || self.tabs_state.search_state.command_palette_leaving.is_some()
+            || self.tooltip_blocks_settings_damage()
+    }
+
     /// 设置滚动时提交给渲染器的单矩形光栅范围；被浮层/动画阻塞时返回 `None`（回退整窗）。
     fn settings_scroll_raster_rect(&self) -> Option<Rect> {
-        if self.partial_blocked_for_scope() || self.tooltip_blocks_settings_damage() {
+        if self.partial_blocked_for_scope() {
             return None;
         }
         crate::view::settings_scroll_raster_rect(self)
@@ -1865,12 +1908,15 @@ impl TincApp {
 
     /// 设置浮层打开且底层背景快照命中时，本帧仅重绘设置卡片（含阴影外扩）的脏区。
     ///
-    /// 任何可能改动卡片外像素的动画/浮层/提示条出现时返回 `None`，回退整窗重绘。
+    /// 任何可能改动卡片外像素的浮层/提示条出现，或上一帧曾绘出卡片外像素时返回 `None`，回退整窗重绘。
     fn settings_card_only_damage_rect(&self, scale: f32) -> Option<Rect> {
         if !self.settings.open
             || self.window_host.flags.is_settings_window
-            || self.has_blocking_overlay_for_settings_partial_damage()
-            || self.tooltip_blocks_settings_damage()
+            || self.settings_outer_overlay_active()
+            || self
+                .runtime_caches
+                .render_cache
+                .prev_frame_had_settings_outer_overlay
         {
             return None;
         }
@@ -1880,8 +1926,9 @@ impl TincApp {
             .then(|| crate::view::settings_overlay_shadow_rect(self).intersect(full))
     }
 
-    /// 收集顶栏各标签的视觉签名（几何 + 每标签 hash）；布局几何未就绪时返回 `None`。
-    fn collect_header_visual_rows(&self) -> Option<(u64, Vec<visual_diff::VisualRow>)> {
+    /// 收集顶栏各标签的视觉签名（几何 + 每标签 hash，写入复用缓冲）；布局几何未就绪时返回 `None`。
+    fn collect_header_visual_rows(&self, out: &mut Vec<visual_diff::VisualRow>) -> Option<u64> {
+        out.clear();
         let tabs = &self.tabs_state.tabs;
         let tab_rects = &self.tabs_state.header_state.tab_rects;
         if tabs.len() != tab_rects.len() || tabs.is_empty() {
@@ -1892,6 +1939,12 @@ impl TincApp {
         }
         let win_w = self.window_host.window_geometry.window_size.0;
         let header_strip = Rect::new(0.0, 0.0, win_w, HEADER_HEIGHT);
+        let clip = self
+            .tabs_state
+            .header_state
+            .tab_area
+            .intersect(header_strip);
+        let hover = self.tabs_state.header_state.hover_state.hover;
         let mut geom = visual_diff::VisualHasher::new(0x4844_525f_4745_4f4d);
         geom.rect(header_strip)
             .rect(self.header_rect())
@@ -1902,34 +1955,22 @@ impl TincApp {
             .bool(self.per_pixel_transparent())
             .u64(std::sync::Arc::as_ptr(&self.theme_state.palette) as usize as u64)
             .bool(crate::i18n::is_en());
+        out.reserve(tabs.len());
         for (i, tab) in tabs.iter().enumerate() {
+            let meta = self.tab_header_meta(tab.id);
+            let snap = self.pane_agent_snapshot(tab.id);
             let heading = if !tab.name.is_empty() {
                 tab.name.as_str()
             } else {
-                let agent = self
-                    .pane_agent_snapshot(tab.id)
-                    .and_then(|s| s.agent_name.as_deref());
+                let agent = snap.and_then(|s| s.agent_name.as_deref());
                 crate::app::agent_panel::resolve_agent_pane_heading(agent, &tab.title, tab.label())
             };
-            let badge_count = self
-                .tab_header_meta(tab.id)
-                .map_or(0, |m| m.agent_badges.len());
+            let badge_count = meta.map_or(0, |m| m.agent_badges.len());
             geom.u64(u64::from(tab.id))
                 .rect(tab_rects[i])
                 .str(heading)
                 .u64(badge_count as u64);
-        }
-        let mut rows = Vec::with_capacity(tabs.len());
-        for (i, tab) in tabs.iter().enumerate() {
-            let meta = self.tab_header_meta(tab.id);
-            let heading = if !tab.name.is_empty() {
-                tab.name.as_str()
-            } else {
-                let agent = self
-                    .pane_agent_snapshot(tab.id)
-                    .and_then(|s| s.agent_name.as_deref());
-                crate::app::agent_panel::resolve_agent_pane_heading(agent, &tab.title, tab.label())
-            };
+
             let mut h = visual_diff::VisualHasher::new(0x5441_425f_524f_5700);
             h.u64(u64::from(tab.id))
                 .u64(i as u64)
@@ -1942,7 +1983,6 @@ impl TincApp {
             } else {
                 h.u8(0);
             }
-            let hover = self.tabs_state.header_state.hover_state.hover;
             h.bool(matches!(
                 hover,
                 Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
@@ -1969,36 +2009,35 @@ impl TincApp {
             h.u8(crate::app::ipc_ops::group_effective_mark(tab)
                 .map(|m| m as u8)
                 .unwrap_or(u8::MAX));
-            if let Some(snap) = self.pane_agent_snapshot(tab.id) {
+            if let Some(snap) = snap {
                 h.u8(1).u8(snap.progress.unwrap_or(u8::MAX));
             } else {
                 h.u8(0);
             }
-            let clip = self
-                .tabs_state
-                .header_state
-                .tab_area
-                .intersect(header_strip);
             let rect = tab_rects[i].inset(-1.0, -1.0).intersect(clip);
-            rows.push(visual_diff::VisualRow {
+            out.push(visual_diff::VisualRow {
                 rect,
                 hash: h.finish(),
             });
         }
-        Some((geom.finish(), rows))
+        Some(geom.finish())
     }
 
-    /// 收集左侧 Agent 侧栏可见行的视觉签名；布局未稳定/浮层动画中返回 `None`。
-    fn collect_sidebar_visual_rows(&mut self) -> Option<(u64, Vec<visual_diff::VisualRow>)> {
+    /// 收集左侧 Agent 侧栏可见行的视觉签名（写入复用缓冲）；布局未稳定/浮层动画中返回 `None`。
+    fn collect_sidebar_visual_rows(
+        &mut self,
+        out: &mut Vec<visual_diff::VisualRow>,
+    ) -> Option<u64> {
+        out.clear();
         let visible_w = self.agent_sidebar_visible_w();
         if visible_w <= 0.0 {
-            return Some((0, Vec::new()));
+            return Some(0);
         }
         let win_h = self.window_host.window_geometry.window_size.1.max(0.0);
         let panel = self.agent_sidebar_card_rect()?;
         let clip = panel.intersect(Rect::new(0.0, 0.0, visible_w, win_h));
         if clip.w <= 0.0 || clip.h <= 0.0 {
-            return Some((0, Vec::new()));
+            return Some(0);
         }
         self.ensure_agent_panel_entries();
         let picking_target = self.tabs_state.agent_panel.pending_payload.is_some();
@@ -2031,7 +2070,7 @@ impl TincApp {
         }
         let hover = self.tabs_state.agent_panel.hover;
         let keyboard_focus = !picking_target && self.focus == Focus::AgentPanel;
-        let mut rows = Vec::with_capacity(entries.len());
+        out.reserve(entries.len());
         let mut y = list_rect.y - self.tabs_state.agent_panel.scroll;
         for (idx, entry) in entries.iter().enumerate() {
             let row = Rect::new(list_rect.x, y, list_rect.w, crate::app::agent_panel::AGENT_PANEL_ROW_H);
@@ -2079,16 +2118,20 @@ impl TincApp {
                 h.u8(0);
             }
             let rect = row.inset(-1.0, -1.0).intersect(list_clip);
-            rows.push(visual_diff::VisualRow {
+            out.push(visual_diff::VisualRow {
                 rect,
                 hash: h.finish(),
             });
         }
-        Some((geom.finish(), rows))
+        Some(geom.finish())
     }
 
-    /// 收集设置页可见通用设置行的视觉签名；页面/布局未就绪或不支持差分时返回 `None`。
-    fn collect_settings_visual_rows(&self) -> Option<(u64, Vec<visual_diff::VisualRow>)> {
+    /// 收集设置页可见通用设置行的视觉签名（写入复用缓冲）；页面/布局未就绪或不支持差分时返回 `None`。
+    fn collect_settings_visual_rows(
+        &self,
+        out: &mut Vec<visual_diff::VisualRow>,
+    ) -> Option<u64> {
+        out.clear();
         if !crate::view::settings_visual_diff_supported(self) {
             return None;
         }
@@ -2099,95 +2142,63 @@ impl TincApp {
         let stored = &self.runtime_caches.render_cache.settings_row_rects;
         let mut geom = visual_diff::VisualHasher::new(0x5345_5454_4449_4646);
         geom.u64(layout);
-        let mut rows = Vec::with_capacity(stored.len());
+        out.reserve(stored.len());
         for &(key, rect) in stored {
             geom.u32(key as u32).rect(rect);
-            rows.push(visual_diff::VisualRow {
+            out.push(visual_diff::VisualRow {
                 rect,
                 hash: crate::view::settings_row_state_hash(self, key),
             });
         }
-        Some((geom.finish(), rows))
+        Some(geom.finish())
     }
 
-    /// 尝试用顶栏/侧栏或设置页行级视觉差分替代整帧重绘。
-    ///
-    /// 返回 `true` 表示已处理：无视觉变化（无需重绘）或已排入局部 damage；返回 `false` 表示
-    /// 几何变化/浮层阻塞/脏区超限，调用方应回退整帧重绘。
-    pub(crate) fn try_queue_visual_diff(&mut self) {
+    /// 在非 PTY 整帧绘制完成后同步刷新行级视觉差分基准，消除下次状态变化时的冷启动整帧。
+    fn prime_visual_diff_after_full_frame(&mut self) {
         let scope = self.partial_scope();
+        let mut scratch =
+            std::mem::take(&mut self.runtime_caches.render_cache.visual_diff.scratch);
         if scope != PartialScope::MainWindow {
-            let blocked = match scope {
-                PartialScope::SettingsOverlay => !self.settings_overlay_partial_ready(),
-                PartialScope::SettingsWindow => {
-                    self.has_blocking_overlay_for_settings_partial_damage()
-                }
-                PartialScope::MainWindow => unreachable!(),
-            };
-            if blocked {
-                self.request_redraw_with(perf::RedrawCause::Timer);
-                return;
+            if let Some(geom) = self.collect_settings_visual_rows(&mut scratch) {
+                self.runtime_caches
+                    .render_cache
+                    .visual_diff
+                    .settings
+                    .prime_from(geom, &mut scratch);
+            } else {
+                self.runtime_caches.render_cache.visual_diff.settings.invalidate();
             }
-            let Some((settings_geom, settings_rows)) = self.collect_settings_visual_rows() else {
-                self.request_redraw_with(perf::RedrawCause::Timer);
-                return;
-            };
-            let mut combined = frame_damage::FrameDamage::None;
-            let geometry_ok = self
-                .runtime_caches
-                .render_cache
-                .visual_diff
-                .settings
-                .diff(settings_geom, settings_rows, &mut combined);
-            if !geometry_ok {
-                self.request_redraw_with(perf::RedrawCause::Timer);
-                self.runtime_caches.render_cache.visual_diff.mark_primed();
-                return;
-            }
-            if scope == PartialScope::SettingsOverlay
-                && let frame_damage::FrameDamage::Partial(rects) = &combined
-                && rects.iter().any(|rect| !self.settings_overlay_rect_allowed(*rect))
-            {
-                self.request_redraw_with(perf::RedrawCause::Timer);
-                self.runtime_caches.render_cache.visual_diff.mark_primed();
-                return;
-            }
-            match combined {
-                frame_damage::FrameDamage::Partial(rects) if !rects.is_empty() => {
-                    self.request_damage_rects(rects.as_slice());
-                    self.runtime_caches.render_cache.visual_diff.mark_primed();
-                }
-                frame_damage::FrameDamage::Partial(_) | frame_damage::FrameDamage::None => {}
-                frame_damage::FrameDamage::Full => {
-                    self.request_redraw_with(perf::RedrawCause::Timer);
-                    self.runtime_caches.render_cache.visual_diff.mark_primed();
-                }
-            }
+            self.runtime_caches.render_cache.visual_diff.scratch = scratch;
             return;
         }
         if self.has_blocking_overlay_for_partial_damage() {
-            self.request_redraw_with(perf::RedrawCause::Timer);
+            self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+            self.runtime_caches.render_cache.visual_diff.invalidate();
             return;
         }
-        let Some((header_geom, header_rows)) = self.collect_header_visual_rows() else {
-            self.request_redraw_with(perf::RedrawCause::Timer);
-            return;
-        };
-        let Some((sidebar_geom, sidebar_rows)) = self.collect_sidebar_visual_rows() else {
-            self.request_redraw_with(perf::RedrawCause::Timer);
-            return;
-        };
-        let mut combined = frame_damage::FrameDamage::None;
-        let geometry_ok = {
-            let cache = &mut self.runtime_caches.render_cache.visual_diff;
-            let header_ok = cache
+        if let Some(geom) = self.collect_header_visual_rows(&mut scratch) {
+            self.runtime_caches
+                .render_cache
+                .visual_diff
                 .header
-                .diff(header_geom, header_rows, &mut combined);
-            let sidebar_ok = cache
+                .prime_from(geom, &mut scratch);
+        } else {
+            self.runtime_caches.render_cache.visual_diff.header.invalidate();
+        }
+        if let Some(geom) = self.collect_sidebar_visual_rows(&mut scratch) {
+            self.runtime_caches
+                .render_cache
+                .visual_diff
                 .sidebar
-                .diff(sidebar_geom, sidebar_rows, &mut combined);
-            header_ok && sidebar_ok
-        };
+                .prime_from(geom, &mut scratch);
+        } else {
+            self.runtime_caches.render_cache.visual_diff.sidebar.invalidate();
+        }
+        self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+    }
+
+    /// 提交行级视觉差分结果：几何变化或溢出整帧时回退并标记 primed；局部变化按脏区排入。
+    fn commit_visual_diff(&mut self, geometry_ok: bool, combined: frame_damage::FrameDamage) {
         if !geometry_ok {
             self.request_redraw_with(perf::RedrawCause::Timer);
             self.runtime_caches.render_cache.visual_diff.mark_primed();
@@ -2204,6 +2215,72 @@ impl TincApp {
                 self.runtime_caches.render_cache.visual_diff.mark_primed();
             }
         }
+    }
+
+    /// 尝试用顶栏/侧栏或设置页行级视觉差分替代整帧重绘。
+    pub(crate) fn try_queue_visual_diff(&mut self) {
+        let scope = self.partial_scope();
+        if scope != PartialScope::MainWindow {
+            if self.partial_blocked_for_scope() {
+                self.request_redraw_with(perf::RedrawCause::Timer);
+                return;
+            }
+            let mut scratch =
+                std::mem::take(&mut self.runtime_caches.render_cache.visual_diff.scratch);
+            let Some(settings_geom) = self.collect_settings_visual_rows(&mut scratch) else {
+                self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+                self.request_redraw_with(perf::RedrawCause::Timer);
+                return;
+            };
+            let mut combined = frame_damage::FrameDamage::None;
+            let geometry_ok = self
+                .runtime_caches
+                .render_cache
+                .visual_diff
+                .settings
+                .diff_from(settings_geom, &mut scratch, &mut combined);
+            self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+            if geometry_ok
+                && scope == PartialScope::SettingsOverlay
+                && let frame_damage::FrameDamage::Partial(rects) = &combined
+                && rects.iter().any(|rect| !self.settings_overlay_rect_allowed(*rect))
+            {
+                combined.mark_full();
+            }
+            self.commit_visual_diff(geometry_ok, combined);
+            return;
+        }
+        if self.has_blocking_overlay_for_partial_damage() {
+            self.request_redraw_with(perf::RedrawCause::Timer);
+            return;
+        }
+        let mut scratch =
+            std::mem::take(&mut self.runtime_caches.render_cache.visual_diff.scratch);
+        let Some(header_geom) = self.collect_header_visual_rows(&mut scratch) else {
+            self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+            self.request_redraw_with(perf::RedrawCause::Timer);
+            return;
+        };
+        let mut combined = frame_damage::FrameDamage::None;
+        let header_ok = self
+            .runtime_caches
+            .render_cache
+            .visual_diff
+            .header
+            .diff_from(header_geom, &mut scratch, &mut combined);
+        let Some(sidebar_geom) = self.collect_sidebar_visual_rows(&mut scratch) else {
+            self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+            self.request_redraw_with(perf::RedrawCause::Timer);
+            return;
+        };
+        let sidebar_ok = self
+            .runtime_caches
+            .render_cache
+            .visual_diff
+            .sidebar
+            .diff_from(sidebar_geom, &mut scratch, &mut combined);
+        self.runtime_caches.render_cache.visual_diff.scratch = scratch;
+        self.commit_visual_diff(header_ok && sidebar_ok, combined);
     }
 
     /// 把当前可见转菊花/不确定进度条已登记的精确矩形加入 `damage`。
@@ -2436,6 +2513,37 @@ pub(crate) const fn should_redraw_on_unoccluded(
     was_occluded && !minimized && (has_pending_changes || has_animation)
 }
 
+/// 将分键记录的呼吸状态圆点写入 `damage`；若无任何记录返回 `false`。
+/// 槽位总和落在剩余预算内时逐个提交精确小矩形，否则退化为顶栏/侧栏各自外包盒（避免 4+ 圆点放大为整窗）。
+fn push_animated_dot_damage(
+    header_dots: &ui_state::AnimatedDotSlots,
+    sidebar_dots: &ui_state::AnimatedDotSlots,
+    damage: &mut frame_damage::FrameDamage,
+) -> bool {
+    let h_len = header_dots.len();
+    let s_len = sidebar_dots.len();
+    if h_len == 0 && s_len == 0 {
+        return false;
+    }
+    let existing = match damage {
+        frame_damage::FrameDamage::Partial(rects) => rects.len(),
+        _ => 0,
+    };
+    let remaining = frame_damage::MAX_PARTIAL_RECTS.saturating_sub(existing);
+    if h_len + s_len <= remaining {
+        header_dots.add_to_damage(damage);
+        sidebar_dots.add_to_damage(damage);
+    } else {
+        if let Some(r) = header_dots.union_all() {
+            damage.add_rect(r);
+        }
+        if let Some(r) = sidebar_dots.union_all() {
+            damage.add_rect(r);
+        }
+    }
+    true
+}
+
 /// 计算滚动重绘需要推迟到的下一帧边界：距上一帧不足一个刷新间隔时返回截止时刻，否则立即出帧。
 fn scroll_redraw_deadline(
     last_draw: Option<Instant>,
@@ -2577,6 +2685,64 @@ mod tests {
         assert_eq!(ScrollRedrawKind::Terminal.merge(ScrollRedrawKind::Settings), ScrollRedrawKind::Other);
         assert_eq!(ScrollRedrawKind::Settings.merge(ScrollRedrawKind::Other), ScrollRedrawKind::Other);
         assert_eq!(ScrollRedrawKind::Terminal.merge(ScrollRedrawKind::Other), ScrollRedrawKind::Other);
+    }
+
+    #[test]
+    fn animated_dot_damage_keeps_separate_rects_and_degrades_gracefully() {
+        use super::frame_damage::{FrameDamage, ResolvedDamage};
+        use super::ui_state::AnimatedDotSlots;
+        use cpui_render::Rect;
+
+        let window = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let header = AnimatedDotSlots::default();
+        let sidebar = AnimatedDotSlots::default();
+
+        // 无记录返回 false 以走整条顶栏/侧栏兜底。
+        let mut d = FrameDamage::None;
+        assert!(!super::push_animated_dot_damage(&header, &sidebar, &mut d));
+
+        // 两个相距很远的顶栏圆点 + 1 个侧栏圆点：保持 3 个独立小矩形，不膨胀为整条顶栏。
+        header.record_union(1, Rect::new(40.0, 10.0, 14.0, 14.0));
+        header.record_union(2, Rect::new(900.0, 10.0, 14.0, 14.0));
+        sidebar.record_union(10, Rect::new(180.0, 120.0, 14.0, 14.0));
+        let mut d = FrameDamage::None;
+        assert!(super::push_animated_dot_damage(&header, &sidebar, &mut d));
+        match d.resolve(window) {
+            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 3),
+            ResolvedDamage::Full => panic!("expected 3 separate dot rects"),
+        }
+
+        // 若已有 1 个闪烁光标矩形（剩余 2 槽），3 个圆点自动退化为顶栏/侧栏各 1 个外包盒而不升级为 Full。
+        let mut d = FrameDamage::None;
+        d.add_rect(Rect::new(400.0, 400.0, 10.0, 18.0));
+        assert!(super::push_animated_dot_damage(&header, &sidebar, &mut d));
+        match d.resolve(window) {
+            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 3),
+            ResolvedDamage::Full => panic!("expected bounded degradation without Full"),
+        }
+
+        // 4 个圆点超过 3 槽预算时同样退化为 2 个区域外包盒（不升级 Full）。
+        sidebar.record_union(11, Rect::new(180.0, 220.0, 14.0, 14.0));
+        let mut d = FrameDamage::None;
+        assert!(super::push_animated_dot_damage(&header, &sidebar, &mut d));
+        match d.resolve(window) {
+            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 2),
+            ResolvedDamage::Full => panic!("expected 2 region unions for 4 dots"),
+        }
+    }
+
+    #[test]
+    fn scroll_blit_reset_clears_pending_scroll() {
+        let mut sb = super::scroll_blit::ScrollBlitState {
+            valid: true,
+            pending_scroll: true,
+            content_invalidated: true,
+            ..Default::default()
+        };
+        sb.reset_baseline();
+        assert!(!sb.valid);
+        assert!(!sb.pending_scroll);
+        assert!(!sb.content_invalidated);
     }
 
 }

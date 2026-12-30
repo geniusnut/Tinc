@@ -80,33 +80,52 @@ pub(crate) struct VisualDiffSlot {
 }
 
 impl VisualDiffSlot {
-    /// 比较当前几何/行与上次记录，把变化的行加入 `damage`。
+    /// 比较当前几何/行与 `next_rows`（复用外部缓冲零堆分配），把变化的行加入 `damage`。
     ///
     /// 返回 `true` 表示几何一致（局部脏区已完整覆盖变化，或没有变化）；返回 `false` 表示几何
-    /// 发生变化，调用方必须回退整帧（命中表/布局需要重建）。无论返回值如何都会记录当前行。
-    pub(crate) fn diff(&mut self, geom: u64, rows: Vec<VisualRow>, damage: &mut FrameDamage) -> bool {
-        let geometry_ok = self.geom == Some(geom) || (rows.is_empty() && self.rows.is_empty());
+    /// 发生变化，调用方必须回退整帧（命中表/布局需要重建）。无论返回值如何都会以 swap 方式记录当前行。
+    pub(crate) fn diff_from(
+        &mut self,
+        geom: u64,
+        next_rows: &mut Vec<VisualRow>,
+        damage: &mut FrameDamage,
+    ) -> bool {
+        let mut geometry_ok =
+            self.geom == Some(geom) || (next_rows.is_empty() && self.rows.is_empty());
         if geometry_ok {
-            if rows.len() == self.rows.len() {
-                for (idx, row) in rows.iter().enumerate() {
-                    let prev = &self.rows[idx];
+            if next_rows.len() == self.rows.len() {
+                for (prev, row) in self.rows.iter().zip(next_rows.iter()) {
                     if prev.hash != row.hash {
                         damage.add_rect(row.rect);
                     }
                 }
             } else {
                 // 行数变化属于布局变化：回退整帧，避免命中表/滚动条失配。
-                self.geom = Some(geom);
-                self.rows = rows;
-                return false;
+                geometry_ok = false;
             }
         }
-        self.geom = Some(geom);
-        self.rows = rows;
+        self.prime_from(geom, next_rows);
         geometry_ok
     }
 
-    fn invalidate(&mut self) {
+    /// 直接以 `next_rows` 建立/刷新当前基准（整帧绘制后调用，避免下次差分再多打一次冷启动整帧）。
+    pub(crate) fn prime_from(&mut self, geom: u64, next_rows: &mut Vec<VisualRow>) {
+        self.geom = Some(geom);
+        std::mem::swap(&mut self.rows, next_rows);
+        next_rows.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn diff(
+        &mut self,
+        geom: u64,
+        mut rows: Vec<VisualRow>,
+        damage: &mut FrameDamage,
+    ) -> bool {
+        self.diff_from(geom, &mut rows, damage)
+    }
+
+    pub(crate) fn invalidate(&mut self) {
         self.geom = None;
         self.rows.clear();
     }
@@ -118,6 +137,8 @@ pub(crate) struct VisualDiff {
     pub(crate) header: VisualDiffSlot,
     pub(crate) sidebar: VisualDiffSlot,
     pub(crate) settings: VisualDiffSlot,
+    /// 可复用的临时收集缓冲，避免每次差分重复分配 `Vec<VisualRow>`。
+    pub(crate) scratch: Vec<VisualRow>,
     /// 本次视觉差分已更新基准，随后发生的整帧绘制可复用该基准而无需立即失效。
     primed: bool,
 }
@@ -203,5 +224,28 @@ mod tests {
         assert!(!slot.diff(1, vec![row(0.0, 0.0, 10.0, 10.0, 1)], &mut d));
         let mut d = FrameDamage::None;
         assert!(!slot.diff(1, vec![], &mut d));
+    }
+
+    #[test]
+    fn prime_from_and_diff_from_emit_partial_immediately_and_reuse_capacity() {
+        let mut slot = VisualDiffSlot::default();
+        let mut scratch = Vec::with_capacity(8);
+        let cap_before = scratch.capacity();
+        scratch.push(row(0.0, 0.0, 20.0, 20.0, 10));
+        scratch.push(row(0.0, 20.0, 20.0, 20.0, 20));
+        slot.prime_from(7, &mut scratch);
+        assert!(scratch.is_empty());
+
+        scratch.push(row(0.0, 0.0, 20.0, 20.0, 10));
+        scratch.push(row(0.0, 20.0, 20.0, 20.0, 21));
+        let mut d = FrameDamage::None;
+        assert!(slot.diff_from(7, &mut scratch, &mut d));
+        assert!(scratch.is_empty());
+        assert!(scratch.capacity() >= cap_before);
+        let FrameDamage::Partial(rects) = d else {
+            panic!("expected partial damage immediately after prime_from");
+        };
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects.as_slice()[0], Rect::new(0.0, 20.0, 20.0, 20.0));
     }
 }

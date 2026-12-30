@@ -28,7 +28,7 @@ pub(super) fn draw_about_page(
     let name_size = app.theme_state.fonts.ui + 7.0;
     let name = "Tinc";
     let name_row = Rect::new(x, logo.bottom() + 10.0, w, 28.0);
-    if rect_visible_in(name_row, clip) {
+    if rect_visible_in(name_row, clip) && (!partial || frame.damaged(name_row)) {
         let nw = frame.measure(Font::ui(name_size), name);
         label(
             frame,
@@ -41,19 +41,20 @@ pub(super) fn draw_about_page(
         );
     }
 
-    let ver_text = if is_en() {
-        format!("Version {}", winc_version::VERSION)
-    } else {
-        format!("版本 {}", winc_version::VERSION)
-    };
-    let vw = frame.measure(Font::ui(app.theme_state.fonts.ui), &ver_text);
-    let ver_area = Rect::new(
-        (x + (w - vw - 16.0) / 2.0).round(),
-        name_row.bottom() + 2.0,
-        vw + 16.0,
-        24.0,
-    );
-    if rect_visible_in(ver_area, clip) {
+    let ver_band = Rect::new(x, name_row.bottom() + 2.0, w, 24.0);
+    if rect_visible_in(ver_band, clip) && (!partial || frame.damaged(ver_band)) {
+        let ver_text = if is_en() {
+            format!("Version {}", winc_version::VERSION)
+        } else {
+            format!("版本 {}", winc_version::VERSION)
+        };
+        let vw = frame.measure(Font::ui(app.theme_state.fonts.ui), &ver_text);
+        let ver_area = Rect::new(
+            (x + (w - vw - 16.0) / 2.0).round(),
+            ver_band.y,
+            vw + 16.0,
+            ver_band.h,
+        );
         if app.settings.hover == Some(Hit::ReleaseNotes) {
             frame.rect_clipped(ver_area, RADIUS_ROW, p.hover, clip);
         }
@@ -66,8 +67,8 @@ pub(super) fn draw_about_page(
             p.text_muted,
             clip,
         );
+        push_clipped_hit(&mut app.settings.hits, ver_area, clip, Hit::ReleaseNotes);
     }
-    push_clipped_hit(&mut app.settings.hits, ver_area, clip, Hit::ReleaseNotes);
 
     let draw_about_row = |app: &mut App, frame: &mut Frame<'_>, row: Rect, title: &str, desc: &str| {
         if !rect_visible_in(row, clip)
@@ -93,7 +94,7 @@ pub(super) fn draw_about_page(
     };
 
     // 简介与更新检查卡片（一屏展示：架构 + 颜色图例 + 使用手册 + 更新检查）。
-    let card_y = ver_area.bottom() + 20.0;
+    let card_y = ver_band.bottom() + 20.0;
     let info = Rect::new(x, card_y, w, SETTINGS_ROW * 5.0);
     if rect_visible_in(info, clip) && (!partial || frame.damaged(info)) {
         frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
@@ -110,15 +111,21 @@ pub(super) fn draw_about_page(
         ),
     );
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
-    draw_separator(frame, p, x, r1.y, w, clip);
+    if rect_visible_in(r1, clip) && (!partial || frame.damaged(r1)) {
+        draw_separator(frame, p, x, r1.y, w, clip);
+    }
     draw_about_status_colors_row(app, frame, p, r1, clip);
     let r2 = Rect::new(x, card_y + SETTINGS_ROW * 2.0, w, SETTINGS_ROW);
-    draw_separator(frame, p, x, r2.y, w, clip);
+    if rect_visible_in(r2, clip) && (!partial || frame.damaged(r2)) {
+        draw_separator(frame, p, x, r2.y, w, clip);
+    }
     draw_about_env_colors_row(app, frame, p, r2, clip);
     let r3 = Rect::new(x, card_y + SETTINGS_ROW * 3.0, w, SETTINGS_ROW);
-    draw_separator(frame, p, x, r3.y, w, clip);
-    if app.settings.hover == Some(Hit::UserGuide) {
-        frame.rect_clipped(r3, 0.0, p.hover, clip);
+    if rect_visible_in(r3, clip) && (!partial || frame.damaged(r3)) {
+        draw_separator(frame, p, x, r3.y, w, clip);
+        if app.settings.hover == Some(Hit::UserGuide) {
+            frame.rect_clipped(r3, 0.0, p.hover, clip);
+        }
     }
     draw_about_row(
         app,
@@ -132,7 +139,9 @@ pub(super) fn draw_about_page(
     );
     push_clipped_hit(&mut app.settings.hits, r3, clip, Hit::UserGuide);
     let r4 = Rect::new(x, card_y + SETTINGS_ROW * 4.0, w, SETTINGS_ROW);
-    draw_separator(frame, p, x, r4.y, w, clip);
+    if rect_visible_in(r4, clip) && (!partial || frame.damaged(r4)) {
+        draw_separator(frame, p, x, r4.y, w, clip);
+    }
     draw_update_status_row(app, frame, r4, clip);
 
     info.bottom()

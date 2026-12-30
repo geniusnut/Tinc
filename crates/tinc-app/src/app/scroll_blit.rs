@@ -234,6 +234,10 @@ pub(crate) struct ScrollBlitState {
     pub(crate) valid: bool,
     /// 本帧绘制前是否收到了非滚动/非纯单窗格 PTY 的界面重绘请求。
     pub(crate) content_invalidated: bool,
+    /// 本帧绘制前是否存在待处理的纯净终端视口滚动。
+    pub(crate) pending_scroll: bool,
+    /// 上一次捕获视口基线时的光标闪烁可见态（闪烁翻转时必须更新基线）。
+    pub(crate) last_blink_visible: bool,
     /// 上一帧活动标签各可见窗格的视口快照。
     pub(crate) panes: Vec<PaneViewportSnapshot>,
     /// 本帧绘制前累积的纯 PTY 行更新。
@@ -254,6 +258,7 @@ impl ScrollBlitState {
         self.valid = false;
         self.panes.clear();
         self.content_invalidated = false;
+        self.pending_scroll = false;
         self.pending_pty = PendingPtyDamage::None;
     }
 
