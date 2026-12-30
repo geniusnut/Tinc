@@ -923,6 +923,7 @@ impl TincApp {
             self.ime.preedit.clear();
             self.ime.field_preedit.clear();
             self.ime.preedit_cursor = None;
+            self.ime.terminal_cell = None;
         }
         if xim_handled {
             self.ime.allowed = None;
@@ -1145,6 +1146,10 @@ impl TincApp {
         }
 
         if let Some(at) = self.poll_deferred_tab_spawns(now) {
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
+
+        if let Some(at) = self.hold_terminal_preedit(now) {
             due = Some(due.map_or(at, |d| d.min(at)));
         }
 

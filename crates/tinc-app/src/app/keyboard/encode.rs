@@ -2,6 +2,37 @@
 
 use super::*;
 
+fn encode_macos_super_key(
+    logical_key: &Key,
+    m: ModifiersState,
+    modes: Modes,
+    keyboard: u8,
+) -> Option<Vec<u8>> {
+    let encode = |key, mods| {
+        let mut bytes = Vec::new();
+        input::encode(key, mods, modes, keyboard, &mut bytes).then_some(bytes)
+    };
+    let alternate = modes.has(Modes::ALT_SCREEN);
+    let editing = !alternate && keyboard == 0;
+    // 主屏按程序请求的键盘协议发送 ⌃A、⌃E；备用屏发送 Home、End，避免在 Vim 等程序中误触发修改命令。
+    if !editing && m != ModifiersState::SUPER {
+        return None;
+    }
+    let plain = Mods::default();
+    let ctrl = Mods {
+        ctrl: true,
+        ..plain
+    };
+    match logical_key {
+        Key::Named(NamedKey::ArrowLeft) if alternate => encode(TermKey::Home, plain),
+        Key::Named(NamedKey::ArrowRight) if alternate => encode(TermKey::End, plain),
+        Key::Named(NamedKey::ArrowLeft) => encode(TermKey::Char('a'), ctrl),
+        Key::Named(NamedKey::ArrowRight) => encode(TermKey::Char('e'), ctrl),
+        Key::Named(NamedKey::Backspace) if editing => encode(TermKey::Char('u'), ctrl),
+        _ => None,
+    }
+}
+
 pub(super) fn encode_key(
     event: &KeyEvent,
     m: ModifiersState,
@@ -26,14 +57,13 @@ pub(super) fn encode_key(
     {
         return Some(b"\x1b[13;2u".to_vec());
     }
+    let encode = |key, mods| {
+        let mut bytes = Vec::new();
+        input::encode(key, mods, modes, keyboard, &mut bytes).then_some(bytes)
+    };
     let editing = !modes.has(Modes::ALT_SCREEN) && keyboard == 0;
     if cfg!(target_os = "macos") && m.super_key() {
-        return match &event.logical_key {
-            Key::Named(NamedKey::ArrowLeft) if editing => Some(vec![0x01]),
-            Key::Named(NamedKey::ArrowRight) if editing => Some(vec![0x05]),
-            Key::Named(NamedKey::Backspace) if editing => Some(vec![0x15]),
-            _ => None,
-        };
+        return encode_macos_super_key(&event.logical_key, m, modes, keyboard);
     }
     if alt_meta && !mods.ctrl && editing {
         match &event.logical_key {
@@ -98,13 +128,10 @@ pub(super) fn encode_key(
             if text.chars().any(char::is_control) {
                 return None;
             }
-            let mut bytes = Vec::new();
-            input::encode(TermKey::Text(text), mods, modes, keyboard, &mut bytes);
-            return Some(bytes);
+            TermKey::Text(text)
         }
     };
-    let mut bytes = Vec::new();
-    input::encode(key, mods, modes, keyboard, &mut bytes).then_some(bytes)
+    encode(key, mods)
 }
 
 fn shifted(c: char) -> char {
@@ -132,5 +159,62 @@ fn shifted(c: char) -> char {
         '/' => '?',
         '`' => '~',
         _ => c,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_macos_super_key;
+    use winc_pty::protocol::Modes;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    #[test]
+    fn macos_command_arrows_encode_by_screen_and_keyboard_protocol() {
+        let mut alt = Modes::default();
+        alt.set(Modes::ALT_SCREEN, true);
+        let cmd = ModifiersState::SUPER;
+
+        // 主屏普通模式：⌃A / ⌃E / ⌃U
+        assert_eq!(
+            encode_macos_super_key(&Key::Named(NamedKey::ArrowLeft), cmd, Modes::default(), 0),
+            Some(vec![0x01])
+        );
+        assert_eq!(
+            encode_macos_super_key(&Key::Named(NamedKey::ArrowRight), cmd, Modes::default(), 0),
+            Some(vec![0x05])
+        );
+        assert_eq!(
+            encode_macos_super_key(&Key::Named(NamedKey::Backspace), cmd, Modes::default(), 0),
+            Some(vec![0x15])
+        );
+
+        // 备用屏：发送 Home / End，避免误触发 Vim ⌃A
+        assert_eq!(
+            encode_macos_super_key(&Key::Named(NamedKey::ArrowLeft), cmd, alt, 0).as_deref(),
+            Some(&b"\x1b[H"[..])
+        );
+        assert_eq!(
+            encode_macos_super_key(&Key::Named(NamedKey::ArrowRight), cmd, alt, 0).as_deref(),
+            Some(&b"\x1b[F"[..])
+        );
+        assert_eq!(
+            encode_macos_super_key(&Key::Named(NamedKey::Backspace), cmd, alt, 0),
+            None
+        );
+
+        // 启用 Kitty 键盘协议的主屏：按协议编码 ⌃A，且不吞掉额外修饰键
+        assert!(
+            encode_macos_super_key(&Key::Named(NamedKey::ArrowLeft), cmd, Modes::default(), 1)
+                .is_some()
+        );
+        assert_eq!(
+            encode_macos_super_key(
+                &Key::Named(NamedKey::ArrowLeft),
+                cmd | ModifiersState::SHIFT,
+                Modes::default(),
+                1
+            ),
+            None
+        );
     }
 }

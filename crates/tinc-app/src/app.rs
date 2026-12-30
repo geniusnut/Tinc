@@ -234,6 +234,15 @@ pub(crate) struct ScratchState {
 }
 
 /// 输入法单行输入框组字状态（字段名对齐 `winc-app` 供零拷贝挂载的 `view/fields.rs` 直接访问）。
+/// 终端中组字文字所在的格，不随全屏程序重绘时的光标短暂移动改变。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeldCell {
+    /// 组字文字起点的行和列。
+    pub(crate) at: (u16, u16),
+    /// 待跟随的目标格与允许跟随的时刻。
+    pending: Option<((u16, u16), Instant)>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ImeState {
     /// 单行输入框（查找、重命名、设置搜索）输入法组字文本。
@@ -242,6 +251,8 @@ pub(crate) struct ImeState {
     pub(crate) preedit: String,
     /// 终端组字内光标字节范围。
     pub(crate) preedit_cursor: Option<(usize, usize)>,
+    /// 终端组字期间锁定的候选框锚点格。
+    pub(crate) terminal_cell: Option<HeldCell>,
     /// 当前输入法候选框锚点。
     pub(crate) cursor: Option<Rect>,
     /// 上次提交给系统的候选框锚点。

@@ -643,6 +643,17 @@ fn draw_pane(
     let count = tab.grid_rows() as u64 + 2;
     // 每次绘制窗格只计算一次屏幕内容末尾，避免 `draw_band` 每行调用 `block_end()` 时反复扫描整屏行。
     let content_end = tab.content_end();
+    let mut cursor = tab.cursor;
+    if focused
+        && !app.preedit_at(Focus::Terminal).is_empty()
+        && let Some(held) = app.ime.terminal_cell
+        && !tab.rows.is_empty()
+    {
+        let max_row = (tab.rows.len() - 1) as u16;
+        let max_col = tab.size.cols.saturating_sub(1);
+        cursor.row = held.at.0.min(max_row);
+        cursor.col = held.at.1.min(max_col);
+    }
     let mut cursor_y = None;
     marks.clear();
 
@@ -663,7 +674,7 @@ fn draw_pane(
             let row = Rect::new(view.x, y, view.w, lh);
             let (number, block_index) = match view_row {
                 ViewRow::Line(number) => {
-                    if number == tab.history.1 + u64::from(tab.cursor.row) {
+                    if number == tab.history.1 + u64::from(cursor.row) {
                         cursor_y = Some(y);
                     }
                     if !row_damaged {
@@ -854,7 +865,6 @@ fn draw_pane(
     let Some(y) = cursor_y else {
         return PaneDrawResult::default();
     };
-    let cursor = tab.cursor;
     let Some(line) = tab.rows.get(usize::from(cursor.row)) else {
         return PaneDrawResult::default();
     };

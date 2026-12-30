@@ -152,6 +152,7 @@ impl TincApp {
                 field_preedit: String::new(),
                 preedit: String::new(),
                 preedit_cursor: None,
+                terminal_cell: None,
                 cursor: None,
                 last_cursor: None,
                 allowed: None,

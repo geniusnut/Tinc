@@ -1,5 +1,14 @@
 //! `tinc-app` 内部精简的 `winc_editor` 模块（原 `shims/winc-editor` 合并而来，仅保留终端查找与行号锚点解析）。
 
+/// 返回按原文匹配 `text` 的查询：`regex` 为真时转义正则表达式特殊字符。
+pub(crate) fn literal_query(text: &str, regex: bool) -> String {
+    if regex {
+        regex_lite::escape(text)
+    } else {
+        text.to_owned()
+    }
+}
+
 /// 轻量文本查找器（使用 `regex-lite` + 原生子串扫描，避免引入 `winc-search` / `fancy-regex` / 全量 Unicode 正则表）。
 #[derive(Debug, Clone)]
 pub struct TextSearch {
@@ -209,5 +218,13 @@ mod tests {
     fn empty_query_returns_no_matches() {
         let s = TextSearch::new("", false, false, false).unwrap();
         assert!(s.find_all("hello").is_empty());
+    }
+
+    #[test]
+    fn literal_query_escapes_regex_metacharacters() {
+        let escaped = super::literal_query("[config].*", true);
+        let s = TextSearch::new(&escaped, false, false, true).unwrap();
+        assert_eq!(s.find_all("[config].* [config]XY"), vec![(0, 10)]);
+        assert_eq!(super::literal_query("[config].*", false), "[config].*");
     }
 }

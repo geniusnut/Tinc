@@ -136,7 +136,14 @@ impl TincApp {
         if query.is_empty() {
             return;
         }
-        self.apply_find_query(query, true, near);
+        let regex = self
+            .tabs_state
+            .search_state
+            .find
+            .as_ref()
+            .is_some_and(|f| f.regex);
+        let escaped = crate::winc_editor::literal_query(query, regex);
+        self.apply_find_query(&escaped, true, near);
     }
 
     /// 从搜索历史下拉菜单选择第 `index` 条历史词并立即执行查找。

@@ -1164,11 +1164,12 @@ impl TincApp {
         };
         if needs_confirm {
             let lines = text.lines().count().max(2);
+            // 换行可能直接执行命令：标记 destructive 让默认焦点落在「取消」，防止回车/空格误确认粘贴。
             self.open_confirm(
                 crate::i18n::tr("确认粘贴多行内容？", "Paste multi-line content?").to_owned(),
                 crate::i18n::tr_fmt!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。", "Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands."),
                 crate::i18n::tr("粘贴", "Paste").to_owned(),
-                false,
+                true,
                 ConfirmAction::Paste { pane, text },
             );
             return;
@@ -1245,6 +1246,43 @@ impl TincApp {
         }
     }
 
+    /// 组字期间更新终端候选框锚点格：光标在新位置停留满 `100ms` 才跟随，避开全屏程序重绘抖动。
+    pub(crate) fn hold_terminal_preedit(&mut self, now: Instant) -> Option<Instant> {
+        const IME_CELL_SETTLE: Duration = Duration::from_millis(100);
+
+        let cursor = (!self.preedit_at(Focus::Terminal).is_empty())
+            .then(|| self.tabs_state.tabs.get(self.tabs_state.active).map(|tab| tab.cursor))
+            .flatten();
+        let Some(cursor) = cursor else {
+            self.ime.terminal_cell = None;
+            return None;
+        };
+        let cell = (cursor.row, cursor.col);
+        let held = self.ime.terminal_cell.get_or_insert(HeldCell {
+            at: cell,
+            pending: None,
+        });
+        if held.at == cell {
+            held.pending = None;
+            return None;
+        }
+        let due = match held.pending {
+            Some((to, due)) if to == cell => due,
+            _ => {
+                let due = now + IME_CELL_SETTLE;
+                held.pending = Some((cell, due));
+                due
+            }
+        };
+        if now < due {
+            return Some(due);
+        }
+        held.at = cell;
+        held.pending = None;
+        self.request_redraw();
+        None
+    }
+
     /// 处理输入法组字更新（`Ime::Preedit`）。
     pub fn on_ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
         if self.window_host.confirm.is_some() {
@@ -1255,6 +1293,11 @@ impl TincApp {
             Focus::Terminal => {
                 self.ime.preedit.clear();
                 self.ime.preedit.push_str(text);
+                if text.is_empty() {
+                    self.ime.terminal_cell = None;
+                } else {
+                    let _ = self.hold_terminal_preedit(Instant::now());
+                }
             }
             Focus::Find
             | Focus::CommandPalette
@@ -1287,6 +1330,7 @@ impl TincApp {
         self.ime.preedit.clear();
         self.ime.field_preedit.clear();
         self.ime.preedit_cursor = None;
+        self.ime.terminal_cell = None;
         match self.focus {
             Focus::SettingsField(field_kind) => {
                 if let Some(field) = self.settings.text_field_mut(field_kind) {
