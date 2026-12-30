@@ -1,13 +1,7 @@
 //! 终端顶部标题栏、标签页与统一 Agent 状态图标绘制。
 
 use super::*;
-
-/// 无 Agent 图标的普通终端标签左侧状态圆点直径（复用全局 `STATUS_DOT_D` = `7.0`）。
-const TAB_DOT: f32 = crate::view::STATUS_DOT_D;
-/// 普通标签文字基准左起点（无前置状态点）。
-const TAB_TEXT_LEFT: f32 = 12.0;
-/// 普通标签带左侧状态点时的额外预留宽度（左缘 10 + 直径 7 + 间距 6 - 基准 12 = 11）。
-const TAB_DOT_EXTRA_W: f32 = 11.0;
+use cpui_render::Stroke;
 
 /// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、状态点、
 /// 圆底关闭按钮、内联重命名）紧跟「+」新建按钮，右侧依次排列「新建 Agent」「连接至…」与「显示所有命令」按钮。
@@ -243,7 +237,10 @@ pub(super) fn draw_header_tabs(
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let n = app.tabs_state.tabs.len();
-    app.tabs_state.header_state.tab_rects.clear();
+    let partial = app.is_partial_frame();
+    if !partial {
+        app.tabs_state.header_state.tab_rects.clear();
+    }
     if n == 0 {
         app.tabs_state.header_state.tab_scroll = 0.0;
         app.tabs_state.header_state.tab_max_scroll = 0.0;
@@ -253,25 +250,14 @@ pub(super) fn draw_header_tabs(
     app.sync_agent_snapshots();
     let inner_room = area.w.max(0.0);
     let ui_size = app.theme_state.fonts.ui;
-    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中 Agent 图标时按并排外圈徽标数预留空间。
+    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；
+    // 单图标（Tinc Logo 或单个 Agent 图标）统一预留 14px，多 Agent 徽标按并排间距额外预留。
     let mut names = std::mem::take(&mut app.runtime_caches.render_cache.scratch.tab_names);
     names.clear();
     names.extend(app.tabs_state.tabs.iter().map(|tab| {
         let header_meta = app.tab_header_meta(tab.id);
         let badge_count = header_meta.map_or(0, |m| m.agent_badges.len());
-        let icon_extra = if badge_count > 0 {
-            14.0 + (badge_count.saturating_sub(1)) as f32 * TAB_AGENT_STEP
-        } else {
-            let has_leading_dot = resolve_status_dot(
-                p,
-                header_meta
-                    .and_then(|m| m.visual_state)
-                    .unwrap_or(crate::app::agent_panel::AgentVisualState::Idle),
-                crate::app::ipc_ops::group_effective_mark(tab),
-            )
-            .is_some();
-            if has_leading_dot { TAB_DOT_EXTRA_W } else { 0.0 }
-        };
+        let icon_extra = 14.0 + (badge_count.saturating_sub(1)) as f32 * TAB_AGENT_STEP;
         let label = match app.tabs_state.search_state.rename.as_deref() {
             Some((id, field)) if *id == tab.id => field.text(),
             _ => tab_display_heading(app, tab),
@@ -332,10 +318,16 @@ pub(super) fn draw_header_tabs(
 
     for (i, &w) in widths.iter().enumerate() {
         let rect = Rect::new(x, y, w, TAB_PILL_HEIGHT);
-        app.tabs_state.header_state.tab_rects.push(rect);
+        if !partial {
+            app.tabs_state.header_state.tab_rects.push(rect);
+        }
         let is_dragged = dragging.is_some_and(|(idx, _)| idx == i);
 
-        if !is_dragged && rect.right() > tabs_clip.x && rect.x < tabs_clip.right() {
+        if !is_dragged
+            && rect.right() > tabs_clip.x
+            && rect.x < tabs_clip.right()
+            && (!partial || frame.damaged(rect))
+        {
             let caret = draw_terminal_tab(app, frame, i, rect, tabs_clip, hits, rename.as_deref_mut());
             if caret.is_some() {
                 app.ime.cursor = caret;
@@ -440,25 +432,19 @@ pub(super) fn draw_terminal_tab(
         _ => base_surface,
     };
 
-    // 无 Agent 图标的普通终端标签：对齐 Winc，将状态圆点垂直居中放在名字左侧（左缘 x + 10.0，直径 7.0）。
-    let mut non_agent_leading_dot = false;
-    if agent_badges.is_empty() {
-        let dot_spec = resolve_status_dot(
+    // 无 Agent 图标的普通终端标签：常驻显示静态 Tinc `>_` 矢量 Logo；
+    // 有状态（含忙碌/等待/完成/出错）时统一在右上角绘制与 Agent 标签一致的镂空彩色圆点。
+    let non_agent_dot_spec = if agent_badges.is_empty() {
+        resolve_status_dot(
             p,
             header_meta
                 .and_then(|m| m.visual_state)
                 .unwrap_or(crate::app::agent_panel::AgentVisualState::Idle),
             crate::app::ipc_ops::group_effective_mark(tab),
-        );
-        if let Some((base_color, vs)) = dot_spec {
-            let dot_r = TAB_DOT / 2.0;
-            let dot_center = (rect.x + 10.0 + dot_r, rect.y + TAB_PILL_HEIGHT / 2.0);
-            let alpha = agent_dot_alpha(vs, AgentAnim::from_app(app));
-            let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, TAB_DOT, TAB_DOT);
-            frame.rect_clipped(at, dot_r, base_color.alpha(alpha), clip);
-            non_agent_leading_dot = true;
-        }
-    }
+        )
+    } else {
+        None
+    };
 
     draw_tab_label(
         app,
@@ -470,7 +456,7 @@ pub(super) fn draw_terminal_tab(
             color,
             cutout_bg,
             badges: agent_badges,
-            has_leading_dot: non_agent_leading_dot,
+            non_agent_dot_spec,
         },
     );
 
@@ -528,9 +514,16 @@ pub(in crate::view) struct AgentAnim {
 }
 
 impl AgentAnim {
+    /// 静态状态参数（用于多窗格浮窗等始终不播放呼吸动画的控件）。
+    pub(in crate::view) const STATIC: Self = Self {
+        phase_secs: 0.0,
+        animated: false,
+    };
+
     pub(in crate::view) fn from_app(app: &App) -> Self {
         let animated = crate::app::agent_panel::AGENT_STATUS_DOT_BREATHING
-            && app.animations_enabled();
+            && app.animations_enabled()
+            && app.window_host.flags.focused;
         Self {
             phase_secs: if animated {
                 app.agent_status_anim_phase()
@@ -609,6 +602,98 @@ pub(in crate::view) fn agent_dot_alpha(
     }
 }
 
+/// 计算右上角镂空状态圆点的局部脏区（含抗锯齿/描边外扩 3px），与 [`draw_corner_status_dot`] 同源。
+fn corner_status_dot_damage(center: (f32, f32), icon_size: f32, clip: Rect) -> Rect {
+    let (cx, cy) = center;
+    let dot_r = (icon_size * 0.19).clamp(2.2, 3.1);
+    let cutout_r = dot_r + (icon_size * 0.08).clamp(1.0, 1.35);
+    let pad = 3.0;
+    let r = cutout_r + pad;
+    let dx = cx + icon_size * 0.44 + 2.0;
+    let dy = cy - icon_size * 0.44 - 2.0;
+    Rect::new(dx - r, dy - r, r * 2.0, r * 2.0).intersect(clip)
+}
+
+/// 在图标右上角绘制带底色镂空描边的统一状态圆点（供 Agent 图标与非 Agent Tinc Logo 共用）。
+fn draw_corner_status_dot(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    icon_size: f32,
+    base_dot: Color,
+    dot_alpha: f32,
+    cutout_bg: Color,
+    clip: Rect,
+) {
+    let (cx, cy) = center;
+    let dot_r = (icon_size * 0.19).clamp(2.2, 3.1);
+    let cutout_r = dot_r + (icon_size * 0.08).clamp(1.0, 1.35);
+    let dx = cx + icon_size * 0.44 + 2.0;
+    let dy = cy - icon_size * 0.44 - 2.0;
+    let cutout = Rect::new(
+        dx - cutout_r,
+        dy - cutout_r,
+        cutout_r * 2.0,
+        cutout_r * 2.0,
+    );
+    frame.rect_clipped(cutout, cutout_r, cutout_bg, clip);
+    let dot = Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0);
+    frame.rect_clipped(dot, dot_r, base_dot.alpha(dot_alpha), clip);
+}
+
+/// 绘制非 Agent 终端标签的静态 Tinc 矢量 Logo（`>` + `_`，呼应 `assets/icon.svg`）：
+/// - 空闲 / 结束：静态前景色 `>_`，无右上角圆点（0 FPS）；
+/// - 有状态（`Working` / `Busy` / `Blocked` / `DoneUnread` / `Error` 等）：静态 `>_` + 右上角统一镂空彩色圆点。
+#[allow(clippy::too_many_arguments)]
+fn draw_tinc_terminal_icon_with_status(
+    frame: &mut Frame<'_>,
+    center: (f32, f32),
+    icon_size: f32,
+    icon_color: Color,
+    cutout_bg: Color,
+    dot_spec: Option<(Color, crate::app::agent_panel::AgentVisualState)>,
+    anim: AgentAnim,
+    clip: Rect,
+) {
+    let (cx, cy) = center;
+    let x_left = cx - icon_size * 0.38;
+    let x_apex = cx - icon_size * 0.08;
+    let y_top = cy - icon_size * 0.30;
+    let y_bot = cy + icon_size * 0.30;
+    let chevron_w = (icon_size * 0.135).clamp(1.3, 2.0);
+    frame.stroke(
+        &[
+            Stroke::Line(x_left, y_top, x_apex, cy),
+            Stroke::Line(x_apex, cy, x_left, y_bot),
+        ],
+        chevron_w,
+        icon_color,
+        clip,
+    );
+
+    let bar_x0 = cx + icon_size * 0.08;
+    let bar_x1 = cx + icon_size * 0.42;
+    let bar_y = y_bot;
+    let bar_w = (icon_size * 0.125).clamp(1.25, 1.85);
+    frame.stroke(
+        &[Stroke::Line(bar_x0, bar_y, bar_x1, bar_y)],
+        bar_w,
+        icon_color,
+        clip,
+    );
+
+    if let Some((base_dot, anim_state)) = dot_spec {
+        draw_corner_status_dot(
+            frame,
+            center,
+            icon_size,
+            base_dot,
+            agent_dot_alpha(anim_state, anim),
+            cutout_bg,
+            clip,
+        );
+    }
+}
+
 /// 统一 Agent 图标绘制（图标下方不再绘制微进度条；仅 `show_corner_dot == true` 时在右上角绘镂空状态点）：
 /// - `Idle`：仅干净原色图标，零圆点（0 FPS）；
 /// - `Ended`：低不透明度单色图标（0 FPS）；
@@ -662,20 +747,15 @@ pub(in crate::view) fn draw_agent_icon_with_status(
 
     // 2. 右上角统一状态镂空圆点（仅顶栏标签开启；其余位置由右侧 7px 状态圆点承担）
     if show_corner_dot && let Some(base_dot) = crate::app::agent_panel::agent_state_dot_color(p, state) {
-        let dot_alpha = agent_dot_alpha(state, anim);
-        let dot_r = (icon_size * 0.19).clamp(2.2, 3.1);
-        let cutout_r = dot_r + (icon_size * 0.08).clamp(1.0, 1.35);
-        let dx = cx + icon_size * 0.44 + 2.0;
-        let dy = cy - icon_size * 0.44 - 2.0;
-        let cutout = Rect::new(
-            dx - cutout_r,
-            dy - cutout_r,
-            cutout_r * 2.0,
-            cutout_r * 2.0,
+        draw_corner_status_dot(
+            frame,
+            (cx, cy),
+            icon_size,
+            base_dot,
+            agent_dot_alpha(state, anim),
+            cutout_bg,
+            clip,
         );
-        frame.rect_clipped(cutout, cutout_r, cutout_bg, clip);
-        let dot = Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0);
-        frame.rect_clipped(dot, dot_r, base_dot.alpha(dot_alpha), clip);
     }
 }
 
@@ -698,7 +778,7 @@ pub(super) struct TabLabelSpec<'a> {
     pub(super) color: Color,
     pub(super) cutout_bg: Color,
     pub(super) badges: &'a [crate::app::agent_panel::TabAgentBadge],
-    pub(super) has_leading_dot: bool,
+    pub(super) non_agent_dot_spec: Option<(Color, crate::app::agent_panel::AgentVisualState)>,
 }
 
 pub(super) fn draw_tab_label(
@@ -716,20 +796,41 @@ pub(super) fn draw_tab_label(
         color,
         cutout_bg,
         badges,
-        has_leading_dot,
+        non_agent_dot_spec,
     } = spec;
 
+    let icon_clip = rect.intersect(clip);
     let text_left = if badges.is_empty() {
-        if has_leading_dot {
-            TAB_TEXT_LEFT + TAB_DOT_EXTRA_W
-        } else {
-            TAB_TEXT_LEFT
+        if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
+            let cy = rect.y + TAB_PILL_HEIGHT / 2.0;
+            let anim = AgentAnim::from_app(app);
+            let center = (rect.x + FIRST_CX, cy);
+            draw_tinc_terminal_icon_with_status(
+                frame,
+                center,
+                ICON_SIZE,
+                color,
+                cutout_bg,
+                non_agent_dot_spec,
+                anim,
+                icon_clip,
+            );
+            if !app.is_partial_frame()
+                && anim.animated
+                && let Some((_, anim_state)) = non_agent_dot_spec
+                && anim_state.is_animated()
+            {
+                crate::app::ui_state::union_damage_rect(
+                    &app.runtime_caches.render_cache.animated_header_dot_damage,
+                    corner_status_dot_damage(center, ICON_SIZE, icon_clip),
+                );
+            }
         }
+        26.0
     } else {
         // 标签被挤压变窄时优先保留最高优先级徽标，避免与右侧关闭按钮或标题碰撞。
         let usable = (rect.w - 24.0 - 20.0 - 26.0).max(0.0);
         let visible_count = ((usable / TAB_AGENT_STEP).floor() as usize + 1).clamp(1, badges.len());
-        let icon_clip = rect.intersect(clip);
         if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
             let p = &*app.theme_state.palette;
             let cy = rect.y + TAB_PILL_HEIGHT / 2.0;
@@ -752,6 +853,12 @@ pub(super) fn draw_tab_label(
                     anim,
                     icon_clip,
                 );
+                if !app.is_partial_frame() && anim.animated && badge.visual_state.is_animated() {
+                    crate::app::ui_state::union_damage_rect(
+                        &app.runtime_caches.render_cache.animated_header_dot_damage,
+                        corner_status_dot_damage((cx, cy), ICON_SIZE, icon_clip),
+                    );
+                }
             }
         }
         26.0 + (visible_count.saturating_sub(1)) as f32 * TAB_AGENT_STEP
@@ -768,5 +875,38 @@ pub(super) fn draw_tab_label(
         truncate_end_cached(app, frame, label, app.theme_state.fonts.ui, text.w)
     };
     ui_text(frame, app, text.x, text, &label, color, text.intersect(clip));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabMark, resolve_status_dot};
+    use crate::app::agent_panel::AgentVisualState;
+
+    #[test]
+    fn non_agent_status_dot_spec_maps_idle_busy_and_notifications() {
+        let themes = crate::theme::Themes::built_in();
+        let p = &*themes.list(true)[0].palette;
+        assert_eq!(resolve_status_dot(p, AgentVisualState::Idle, None), None);
+        assert_eq!(
+            resolve_status_dot(p, AgentVisualState::Idle, Some(TabMark::Busy)),
+            Some((p.accent, AgentVisualState::Working))
+        );
+        assert_eq!(
+            resolve_status_dot(p, AgentVisualState::Working, None),
+            Some((p.accent, AgentVisualState::Working))
+        );
+        assert_eq!(
+            resolve_status_dot(p, AgentVisualState::Blocked, None),
+            Some((p.warning, AgentVisualState::Blocked))
+        );
+        assert_eq!(
+            resolve_status_dot(p, AgentVisualState::Idle, Some(TabMark::Finished)),
+            Some((p.git_added, AgentVisualState::Idle))
+        );
+        assert_eq!(
+            resolve_status_dot(p, AgentVisualState::Idle, Some(TabMark::Failed)),
+            Some((p.error, AgentVisualState::Idle))
+        );
+    }
 }
 

@@ -449,10 +449,32 @@ pub(crate) struct RenderCache {
     pub(crate) partial_frame: bool,
     /// 上一帧右上角 Toast（上传进度卡与消息/下载 Toast）含阴影外扩的外包矩形，供局部重绘与 `scroll_blit` 复用。
     pub(crate) toast_damage_rect: Option<Rect>,
+    /// 上一全帧顶栏中带呼吸动画的状态圆点外包矩形（含抗锯齿/描边外扩）。
+    pub(crate) animated_header_dot_damage: std::cell::Cell<Option<Rect>>,
+    /// 上一全帧左侧 Agent 边栏中带呼吸动画的状态圆点外包矩形（含抗锯齿外扩）。
+    pub(crate) animated_sidebar_dot_damage: std::cell::Cell<Option<Rect>>,
     /// 终端视口像素搬移与单窗格局部行增量重绘状态。
     pub(crate) scroll_blit: super::scroll_blit::ScrollBlitState,
     /// 按需启用的渲染性能采样器（`TINC_PERF`）。
     pub(crate) perf: Option<Box<perf::PerfStats>>,
+}
+
+/// 将非空矩形并入可选的局部脏区包围盒槽位（零堆分配）。
+pub(crate) fn union_damage_rect(slot: &std::cell::Cell<Option<Rect>>, rect: Rect) {
+    if !(rect.w > 0.0 && rect.h > 0.0) {
+        return;
+    }
+    let next = match slot.get() {
+        None => rect,
+        Some(prev) => {
+            let x0 = prev.x.min(rect.x);
+            let y0 = prev.y.min(rect.y);
+            let x1 = prev.right().max(rect.right());
+            let y1 = prev.bottom().max(rect.bottom());
+            Rect::new(x0, y0, x1 - x0, y1 - y0)
+        }
+    };
+    slot.set(Some(next));
 }
 
 

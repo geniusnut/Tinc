@@ -300,6 +300,10 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     app.settings.invalidate_backdrop();
     draw_window_chrome_bg(app, frame, full);
     let partial = app.is_partial_frame();
+    if !partial {
+        app.runtime_caches.render_cache.animated_header_dot_damage.set(None);
+        app.runtime_caches.render_cache.animated_sidebar_dot_damage.set(None);
+    }
     if !partial || app.agent_sidebar_card_rect().is_some_and(|r| frame.damaged(r)) {
         agent_panel::draw(app, frame);
     }

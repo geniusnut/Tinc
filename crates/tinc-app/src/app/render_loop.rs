@@ -557,9 +557,11 @@ impl TincApp {
                 self.runtime_caches.timers.frame_damage,
                 frame_damage::FrameDamage::Partial(_)
             ) {
-                // 已有顶栏/侧栏/滚动条局部脏区，叠加 PTY 更新时直接升级整帧，避免丢掉任一方脏区。
-                self.runtime_caches.timers.frame_damage.mark_full();
-                self.runtime_caches.render_cache.scroll_blit.invalidate_content();
+                if !clean_pty {
+                    // 非纯净 PTY 更新叠加外部局部脏区时直接升级整帧，避免丢掉任一方脏区。
+                    self.runtime_caches.timers.frame_damage.mark_full();
+                    self.runtime_caches.render_cache.scroll_blit.invalidate_content();
+                }
             } else if !clean_pty {
                 self.runtime_caches.timers.frame_damage.mark_full();
             }
@@ -694,7 +696,7 @@ impl TincApp {
             && !partial_blink
             && !other_anim
             && !spinner_anim
-            && !matches!(pending_damage, frame_damage::FrameDamage::Partial(_))
+            && !matches!(pending_damage, frame_damage::FrameDamage::Full)
             && pre_snapshots.is_some();
         let scroll_blit_plan = if can_try_scroll_blit
             && let Some(snaps) = pre_snapshots.as_deref()
@@ -704,19 +706,38 @@ impl TincApp {
             scroll_blit::ScrollBlitPlan::Fallback
         };
         let mut scroll_blit_cursor_sync: Option<(Option<Rect>, Option<Rect>)> = None;
-        let is_partial = if let scroll_blit::ScrollBlitPlan::Partial {
-            scroll,
-            damage,
-            active_cursor,
-            active_ime_cursor,
-        } = scroll_blit_plan
+        let merged_blit = match scroll_blit_plan {
+            scroll_blit::ScrollBlitPlan::Partial {
+                scroll,
+                damage,
+                active_cursor,
+                active_ime_cursor,
+            } => {
+                let final_damage = match &pending_damage {
+                    frame_damage::FrameDamage::None => Some(damage),
+                    frame_damage::FrameDamage::Partial(extra) => {
+                        merge_scroll_blit_with_pending_damage(
+                            scroll.map(|(area, _)| area),
+                            &damage,
+                            extra,
+                            window_rect,
+                        )
+                    }
+                    frame_damage::FrameDamage::Full => None,
+                };
+                final_damage.map(|merged| (scroll, merged, active_cursor, active_ime_cursor))
+            }
+            scroll_blit::ScrollBlitPlan::Fallback => None,
+        };
+        let is_partial = if let Some((scroll, merged, active_cursor, active_ime_cursor)) =
+            merged_blit
         {
             self.blink.only_redraw = false;
             self.blink.rects.borrow_mut().clear();
             if let Some((area, dy)) = scroll {
                 renderer.scroll_next_frame(area, 0.0, dy);
             }
-            for rect in damage.iter() {
+            for rect in merged.iter() {
                 renderer.damage_next_frame(*rect);
             }
             scroll_blit_cursor_sync = Some((active_cursor, active_ime_cursor));
@@ -735,13 +756,15 @@ impl TincApp {
                 d.resolve(window_rect)
             } else {
                 self.blink.only_redraw = false;
-                self.blink.rects.borrow_mut().clear();
-                if pty_tick {
+                let has_pending_pty = !matches!(
+                    self.runtime_caches.render_cache.scroll_blit.pending_pty,
+                    scroll_blit::PendingPtyDamage::None
+                );
+                if pty_tick || has_pending_pty {
                     pending_damage.mark_full();
                 } else if pending_damage.is_none() {
                     if display_link_animation_tick
                         && !other_anim
-                        && !spinner_anim
                         && scrollbar_anim
                         && !self.has_blocking_overlay_for_partial_damage()
                         && let Some(rects) = self
@@ -750,8 +773,27 @@ impl TincApp {
                             .scrollbars
                             .active_animation_damage_rects()
                     {
-                        for &rect in rects.iter() {
-                            pending_damage.add_rect(rect);
+                        let spinner_ok = if spinner_anim {
+                            self.partial_spinner_targets()
+                        } else {
+                            Some((false, false))
+                        };
+                        if let Some((header_only, toast_only)) = spinner_ok {
+                            for &rect in rects.iter() {
+                                pending_damage.add_rect(rect);
+                            }
+                            if header_only {
+                                pending_damage.add_rect(Rect::new(0.0, 0.0, win_size.0, HEADER_HEIGHT));
+                            }
+                            if toast_only {
+                                if let Some(toast_rect) =
+                                    self.runtime_caches.render_cache.toast_damage_rect
+                                {
+                                    pending_damage.add_rect(toast_rect);
+                                } else {
+                                    pending_damage.mark_full();
+                                }
+                            }
                         }
                     } else if let Some(card) = self.settings_card_only_damage_rect(scale) {
                         pending_damage.add_rect(card);
@@ -766,7 +808,10 @@ impl TincApp {
                     }
                     true
                 }
-                frame_damage::ResolvedDamage::Full => false,
+                frame_damage::ResolvedDamage::Full => {
+                    self.blink.rects.borrow_mut().clear();
+                    false
+                }
             }
         };
         // 设置浮层复用背景快照时仅做光栅层卡片裁剪，仍允许视图层更新输入法光标、滚动条与设置页命中表。
@@ -1252,6 +1297,7 @@ impl TincApp {
 
         if should_schedule_agent_anim_wake(
             animations,
+            self.window_host.flags.focused,
             self.is_minimized(),
             self.runtime_caches.render_cache.window_cache.occluded,
             self.has_visible_animated_agent_status(),
@@ -1418,50 +1464,54 @@ impl TincApp {
             || spinner_toast_only_redraw
             || agent_status_only_redraw
         {
-            let pty_pending = self.runtime_caches.timers.pty_pending_redraw;
-            if blink_redraw
-                || ((spinner_header_only_redraw
-                    || spinner_toast_only_redraw
-                    || agent_status_only_redraw)
-                    && pty_pending)
-            {
-                self.request_redraw_with(perf::RedrawCause::Timer);
-            } else {
-                let mut combined = frame_damage::FrameDamage::None;
-                if scrollbar_only_redraw {
-                    if !self.has_blocking_overlay_for_partial_damage()
-                        && let Some(rects) = self
-                            .runtime_caches
-                            .render_cache
-                            .scrollbars
-                            .active_animation_damage_rects()
-                    {
-                        for &rect in rects.iter() {
-                            combined.add_rect(rect);
-                        }
-                    } else {
-                        combined.mark_full();
+            let mut combined = frame_damage::FrameDamage::None;
+            if blink_redraw {
+                let blink_rects = self.blink.rects.borrow();
+                if blink_rects.is_empty() {
+                    combined.mark_full();
+                } else {
+                    for &rect in blink_rects.iter() {
+                        combined.add_rect(rect);
                     }
                 }
-                if spinner_header_only_redraw {
-                    let width = self.window_host.window_geometry.window_size.0;
-                    combined.add_rect(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
-                }
-                if spinner_toast_only_redraw {
-                    if let Some(toast_rect) = self.runtime_caches.render_cache.toast_damage_rect {
-                        combined.add_rect(toast_rect);
-                    } else {
-                        combined.mark_full();
+            }
+            if scrollbar_only_redraw {
+                if !self.has_blocking_overlay_for_partial_damage()
+                    && let Some(rects) = self
+                        .runtime_caches
+                        .render_cache
+                        .scrollbars
+                        .active_animation_damage_rects()
+                {
+                    for &rect in rects.iter() {
+                        combined.add_rect(rect);
                     }
-                }
-                if agent_status_only_redraw && !self.add_agent_status_damage(&mut combined) {
+                } else {
                     combined.mark_full();
                 }
-                match combined {
-                    frame_damage::FrameDamage::Partial(rects) => self.request_damage_rects(rects.as_slice()),
-                    frame_damage::FrameDamage::Full => self.request_redraw_with(perf::RedrawCause::Timer),
-                    frame_damage::FrameDamage::None => {}
+            }
+            if spinner_header_only_redraw {
+                let width = self.window_host.window_geometry.window_size.0;
+                combined.add_rect(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
+            }
+            if spinner_toast_only_redraw {
+                if let Some(toast_rect) = self.runtime_caches.render_cache.toast_damage_rect {
+                    combined.add_rect(toast_rect);
+                } else {
+                    combined.mark_full();
                 }
+            }
+            if agent_status_only_redraw && !self.add_agent_status_damage(&mut combined) {
+                combined.mark_full();
+            }
+            match combined {
+                frame_damage::FrameDamage::Partial(rects) => {
+                    self.request_damage_rects(rects.as_slice());
+                }
+                frame_damage::FrameDamage::Full => {
+                    self.request_redraw_with(perf::RedrawCause::Timer);
+                }
+                frame_damage::FrameDamage::None => {}
             }
         } else if blink_redraw {
             self.request_redraw_inner(perf::RedrawCause::Timer, true, false);
@@ -1506,6 +1556,19 @@ impl TincApp {
             ) {
                 self.runtime_caches.render_cache.scroll_blit.invalidate_content();
             }
+        } else if self.blink.only_redraw {
+            self.blink.only_redraw = false;
+            let mut merged = frame_damage::FrameDamage::None;
+            for &rect in self.blink.rects.borrow().iter() {
+                merged.add_rect(rect);
+            }
+            for &rect in rects {
+                merged.add_rect(rect);
+            }
+            if matches!(merged, frame_damage::FrameDamage::Full) {
+                self.runtime_caches.render_cache.scroll_blit.invalidate_content();
+            }
+            self.runtime_caches.timers.frame_damage = merged;
         } else {
             self.blink.only_redraw = false;
             self.runtime_caches.timers.frame_damage.mark_full();
@@ -1537,7 +1600,8 @@ impl TincApp {
                 .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0)
     }
 
-    /// 将 Agent 状态圆点呼吸动画的安全局部脏区（顶栏 + 可见的左侧 Agent 边栏）写入 `damage`；
+    /// 将 Agent 状态圆点呼吸动画的精确局部脏区写入 `damage`；
+    /// 优先使用上一全帧采集的圆点包围盒（顶栏/侧栏各 1 槽），仅在尚未采集时回退为整条顶栏/侧栏。
     /// 存在浮层/动画时返回 `false` 以回退整帧。
     fn add_agent_status_damage(&self, damage: &mut frame_damage::FrameDamage) -> bool {
         if !self.animations_enabled()
@@ -1545,6 +1609,17 @@ impl TincApp {
             || self.has_blocking_overlay_for_partial_damage()
         {
             return false;
+        }
+        let header_dot = self.runtime_caches.render_cache.animated_header_dot_damage.get();
+        let sidebar_dot = self.runtime_caches.render_cache.animated_sidebar_dot_damage.get();
+        if header_dot.is_some() || sidebar_dot.is_some() {
+            if let Some(r) = header_dot {
+                damage.add_rect(r);
+            }
+            if let Some(r) = sidebar_dot {
+                damage.add_rect(r);
+            }
+            return true;
         }
         let width = self.window_host.window_geometry.window_size.0;
         damage.add_rect(Rect::new(0.0, 0.0, width, HEADER_HEIGHT));
@@ -1617,6 +1692,36 @@ impl TincApp {
     }
 }
 
+/// 将 `scroll_blit` 的局部脏区与外部局部脏区（如顶栏圆点/转菊花）安全合并。
+///
+/// 若外部脏区与像素搬移区域 `scroll_area` 相交，或合并后超过 3 槽 / 60% 面积上限，则返回 `None` 退回整帧。
+fn merge_scroll_blit_with_pending_damage(
+    scroll_area: Option<Rect>,
+    blit_damage: &frame_damage::DamageRects,
+    extra: &frame_damage::DamageRects,
+    window: Rect,
+) -> Option<frame_damage::DamageRects> {
+    if let Some(area) = scroll_area {
+        for &rect in extra.iter() {
+            let hit = rect.intersect(area);
+            if hit.w > 0.0 && hit.h > 0.0 {
+                return None;
+            }
+        }
+    }
+    let mut combined = frame_damage::FrameDamage::None;
+    for &rect in blit_damage.iter() {
+        combined.add_rect(rect);
+    }
+    for &rect in extra.iter() {
+        combined.add_rect(rect);
+    }
+    match combined.resolve(window) {
+        frame_damage::ResolvedDamage::Partial(rects) => Some(rects),
+        frame_damage::ResolvedDamage::Full => None,
+    }
+}
+
 /// 清理过期高亮记录并计算下一帧刷新调度。
 fn tick_flash_map(
     map: &mut std::collections::HashMap<u16, Instant>,
@@ -1675,14 +1780,15 @@ pub(crate) fn should_defer_pty_vsync(elapsed: Duration, pty_interval: Duration) 
     elapsed < pty_interval.saturating_sub(Duration::from_millis(2))
 }
 
-/// 判断窗口当前是否需要安排 Agent 状态动画定时唤醒（最小化或完全遮挡时 0 FPS 停帧）。
+/// 判断窗口当前是否需要安排 Agent 状态动画定时唤醒（失焦、最小化或完全遮挡时 0 FPS 停帧）。
 pub(crate) const fn should_schedule_agent_anim_wake(
     animations: bool,
+    focused: bool,
     minimized: bool,
     occluded: bool,
     has_animated: bool,
 ) -> bool {
-    animations && !minimized && !occluded && has_animated
+    animations && focused && !minimized && !occluded && has_animated
 }
 
 /// 判断窗口从完全遮挡恢复可见时是否需要按需补绘。
@@ -1737,16 +1843,73 @@ mod tests {
 
     #[test]
     fn occluded_window_skips_agent_anim_wake_and_restores_on_unocclude() {
-        assert!(should_schedule_agent_anim_wake(true, false, false, true));
-        assert!(!should_schedule_agent_anim_wake(true, false, true, true));
-        assert!(!should_schedule_agent_anim_wake(true, true, false, true));
-        assert!(!should_schedule_agent_anim_wake(false, false, false, true));
-        assert!(!should_schedule_agent_anim_wake(true, false, false, false));
+        assert!(should_schedule_agent_anim_wake(true, true, false, false, true));
+        assert!(!should_schedule_agent_anim_wake(true, false, false, false, true));
+        assert!(!should_schedule_agent_anim_wake(true, true, false, true, true));
+        assert!(!should_schedule_agent_anim_wake(true, true, true, false, true));
+        assert!(!should_schedule_agent_anim_wake(false, true, false, false, true));
+        assert!(!should_schedule_agent_anim_wake(true, true, false, false, false));
 
         assert!(should_redraw_on_unoccluded(true, false, true, false));
         assert!(should_redraw_on_unoccluded(true, false, false, true));
         assert!(!should_redraw_on_unoccluded(true, false, false, false));
         assert!(!should_redraw_on_unoccluded(true, true, true, true));
         assert!(!should_redraw_on_unoccluded(false, false, true, true));
+    }
+
+    #[test]
+    fn dot_and_blink_damage_stays_partial_within_three_slots() {
+        let mut combined = super::frame_damage::FrameDamage::None;
+        let header_dot = cpui_render::Rect::new(120.0, 10.0, 14.0, 14.0);
+        let sidebar_dot = cpui_render::Rect::new(180.0, 96.0, 13.0, 13.0);
+        let cursor_blink = cpui_render::Rect::new(320.0, 240.0, 10.0, 20.0);
+        combined.add_rect(cursor_blink);
+        combined.add_rect(header_dot);
+        combined.add_rect(sidebar_dot);
+        match combined.resolve(cpui_render::Rect::new(0.0, 0.0, 1280.0, 800.0)) {
+            super::frame_damage::ResolvedDamage::Partial(rects) => {
+                assert_eq!(rects.len(), 3);
+            }
+            super::frame_damage::ResolvedDamage::Full => {
+                panic!("expected partial damage for header dot + sidebar dot + cursor blink");
+            }
+        }
+    }
+
+    #[test]
+    fn merge_scroll_blit_with_pending_damage_allows_disjoint_and_rejects_overlap_or_overflow() {
+        use super::frame_damage::DamageRects;
+        use cpui_render::Rect;
+
+        let window = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let scroll_area = Some(Rect::new(0.0, 44.0, 1280.0, 756.0));
+        let mut blit = DamageRects::default();
+        blit.push_if_room(Rect::new(0.0, 780.0, 1280.0, 20.0));
+
+        // 1. 顶栏圆点不与 scroll_area 相交，合并后共 2 槽，允许局部搬移。
+        let mut header_dot = DamageRects::default();
+        header_dot.push_if_room(Rect::new(120.0, 10.0, 14.0, 14.0));
+        let merged =
+            super::merge_scroll_blit_with_pending_damage(scroll_area, &blit, &header_dot, window)
+                .expect("disjoint header dot should merge with scroll blit");
+        assert_eq!(merged.len(), 2);
+
+        // 2. 与 scroll_area 重叠的脏区必须退回整帧，防止残影。
+        let mut overlap = DamageRects::default();
+        overlap.push_if_room(Rect::new(10.0, 100.0, 20.0, 20.0));
+        assert!(
+            super::merge_scroll_blit_with_pending_damage(scroll_area, &blit, &overlap, window)
+                .is_none()
+        );
+
+        // 3. 超过 3 槽必须退回整帧。
+        let mut three_extra = DamageRects::default();
+        three_extra.push_if_room(Rect::new(10.0, 8.0, 10.0, 10.0));
+        three_extra.push_if_room(Rect::new(200.0, 8.0, 10.0, 10.0));
+        three_extra.push_if_room(Rect::new(400.0, 8.0, 10.0, 10.0));
+        assert!(
+            super::merge_scroll_blit_with_pending_damage(scroll_area, &blit, &three_extra, window)
+                .is_none()
+        );
     }
 }

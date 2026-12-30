@@ -306,6 +306,8 @@ impl TincApp {
                     scrollbars: geometry::ScrollbarUiState::default(),
                     partial_frame: false,
                     toast_damage_rect: None,
+                    animated_header_dot_damage: std::cell::Cell::new(None),
+                    animated_sidebar_dot_damage: std::cell::Cell::new(None),
                     scroll_blit: scroll_blit::ScrollBlitState::default(),
                     perf: perf::PerfStats::from_env(window_key).map(Box::new),
                 }),

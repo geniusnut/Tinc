@@ -22,17 +22,14 @@ pub(crate) const SIDEBAR_ANIM: Duration = Duration::from_millis(160);
 pub(crate) const POPUP_IN: Duration = Duration::from_millis(150);
 /// 浮层原地淡出动画时长（对齐 Winc `POPUP_OUT`）。
 pub(crate) const POPUP_OUT: Duration = Duration::from_millis(110);
-/// 是否播放状态小圆点呼吸动画。
-///
-/// 暂时全局关闭：一个圆点呼吸过去会驱动整条顶栏/侧栏的持续重绘（静止窗口也维持 20/10 FPS 唤醒）。
-/// 待圆点级 damage 与 `view::draw` 的 `frame.damaged` 区域守门落地后再评估恢复。
-pub(crate) const AGENT_STATUS_DOT_BREATHING: bool = false;
-/// Agent 状态图标动画（`Working` 旋转环 / `Blocked` 呼吸波纹）聚焦节流帧间隔（~20fps，兼顾流畅与低 CPU）。
-pub(crate) const AGENT_STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(50);
-/// Agent 状态图标动画失焦节流帧间隔（~10fps，后台可见窗口省电降温）。
+/// 是否播放状态小圆点呼吸动画（聚焦 12 FPS + 圆点级局部脏区，失焦 0 FPS 静态实心，并与光标闪烁合并局部帧）。
+pub(crate) const AGENT_STATUS_DOT_BREATHING: bool = true;
+/// Agent 状态圆点呼吸动画聚焦节流帧间隔（~12fps，1.25s–1.5s 周期下肉眼平滑且显著降低唤醒功耗）。
+pub(crate) const AGENT_STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(83);
+/// Agent 状态圆点呼吸动画失焦节流帧间隔（失焦已停帧回落为静态实心，此处保留作兜底常数）。
 pub(crate) const AGENT_STATUS_ANIM_INTERVAL_UNFOCUSED: Duration = Duration::from_millis(100);
 
-/// 根据窗口聚焦状态返回 Agent 状态动画节流帧间隔（聚焦 50ms / 20 FPS，失焦 100ms / 10 FPS）。
+/// 根据窗口聚焦状态返回 Agent 状态动画节流帧间隔（聚焦 83ms / ~12 FPS，失焦停帧）。
 pub(crate) const fn agent_status_anim_interval(focused: bool) -> Duration {
     if focused {
         AGENT_STATUS_ANIM_INTERVAL
@@ -545,10 +542,13 @@ impl TincApp {
         if self.window_host.flags.is_settings_window || self.settings.open {
             return false;
         }
-        if self.tabs_state.agent_panel.open
-            || self.tabs_state.agent_panel.popover_anchor.is_some()
+        // 多窗格浮窗展示/退场期间保持静态圆点，避免浮窗作为阻断浮层将呼吸动画拖成整帧重绘。
+        if self.tabs_state.agent_panel.popover_anchor.is_some()
             || self.tabs_state.agent_panel.popover_leaving.is_some()
         {
+            return false;
+        }
+        if self.tabs_state.agent_panel.open {
             return self.has_animated_agent_status();
         }
         self.tabs_state.header_state.header_hits.iter().any(|(_, hit)| {

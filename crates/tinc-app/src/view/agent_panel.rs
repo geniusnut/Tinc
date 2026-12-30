@@ -150,7 +150,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             let mut y = list_rect.y - app.tabs_state.agent_panel.scroll;
             for (idx, entry) in entries.iter().enumerate() {
                 let row = Rect::new(list_rect.x, y, list_rect.w, AGENT_PANEL_ROW_H);
-                if row.bottom() > list_rect.y && row.y < list_rect.bottom() {
+                if row.bottom() > list_rect.y
+                    && row.y < list_rect.bottom()
+                    && (!partial || frame.damaged(row))
+                {
                     draw_entry_row(
                         app,
                         frame,
@@ -343,6 +346,15 @@ fn draw_entry_row(
         if cx - dot_r > text_x + 16.0 {
             let anim = super::terminal::AgentAnim::from_app(app);
             draw_right_status_dot(frame, (cx, mid_y), dc, anim_state, anim, clip);
+            if !app.is_partial_frame() && anim.animated && anim_state.is_animated() {
+                let pad = dot_r + 3.0;
+                let dot_damage = Rect::new(cx - pad, mid_y - pad, pad * 2.0, pad * 2.0)
+                    .intersect(clip);
+                crate::app::ui_state::union_damage_rect(
+                    &app.runtime_caches.render_cache.animated_sidebar_dot_damage,
+                    dot_damage,
+                );
+            }
             right_limit = cx - dot_r - 8.0;
         }
     }
@@ -784,7 +796,7 @@ fn draw_popover_cell(
         } else {
             tx + icon_size / 2.0
         };
-        let anim = super::terminal::AgentAnim::from_app(app);
+        let anim = super::terminal::AgentAnim::STATIC;
         super::terminal::draw_agent_icon_with_status(
             app,
             frame,
@@ -813,8 +825,14 @@ fn draw_popover_cell(
         let dot_r = STATUS_DOT_D * 0.5;
         let cx = right_limit - dot_r;
         if cx - dot_r > tx + 16.0 {
-            let anim = super::terminal::AgentAnim::from_app(app);
-            draw_right_status_dot(frame, (cx, cy), dc, anim_state, anim, cell_clip);
+            draw_right_status_dot(
+                frame,
+                (cx, cy),
+                dc,
+                anim_state,
+                super::terminal::AgentAnim::STATIC,
+                cell_clip,
+            );
             right_limit = cx - dot_r - 6.0;
         }
     }

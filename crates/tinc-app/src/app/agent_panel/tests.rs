@@ -266,7 +266,7 @@ fn animated_status_stays_active_when_error_and_working_coexist() {
 fn agent_status_anim_interval_relaxes_when_unfocused() {
     assert_eq!(
         super::agent_status_anim_interval(true),
-        Duration::from_millis(50)
+        Duration::from_millis(83)
     );
     assert_eq!(
         super::agent_status_anim_interval(false),
