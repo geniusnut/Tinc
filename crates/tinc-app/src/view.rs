@@ -324,6 +324,35 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     }
 }
 
+/// 计算窗口外缘 1px 边框（含抗锯齿留白 `edge = 2.0`）与圆角区域的脏区测试矩形。
+#[cfg(any(test, not(target_os = "macos")))]
+fn window_border_rects(full: Rect, clip_radius: f32) -> ([Rect; 4], Option<[Rect; 4]>) {
+    let edge = 2.0_f32.min(full.w * 0.5).min(full.h * 0.5);
+    let edges = [
+        Rect::new(full.x, full.y, full.w, edge),
+        Rect::new(full.x, full.bottom() - edge, full.w, edge),
+        Rect::new(full.x, full.y, edge, full.h),
+        Rect::new(full.right() - edge, full.y, edge, full.h),
+    ];
+    let corners = (clip_radius > 0.0).then(|| {
+        let c = (clip_radius + 1.0).min(full.w * 0.5).min(full.h * 0.5);
+        [
+            Rect::new(full.x, full.y, c, c),
+            Rect::new(full.right() - c, full.y, c, c),
+            Rect::new(full.x, full.bottom() - c, c, c),
+            Rect::new(full.right() - c, full.bottom() - c, c, c),
+        ]
+    });
+    (edges, corners)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_border_damaged(frame: &Frame<'_>, full: Rect, clip_radius: f32) -> bool {
+    let (edges, corners) = window_border_rects(full, clip_radius);
+    edges.iter().any(|&r| frame.damaged(r))
+        || corners.is_some_and(|cs| cs.iter().any(|&r| frame.damaged(r)))
+}
+
 /// 非 macOS 无边框窗口外缘 1px 细边框（最大化与全屏时隐藏；Wayland 浮动窗使用抗锯齿圆角描边）。
 #[cfg(not(target_os = "macos"))]
 fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect, clip_radius: f32) {
@@ -333,6 +362,9 @@ fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect, clip_radius:
         .as_ref()
         .is_some_and(|w| w.is_maximized() || w.fullscreen().is_some());
     if suppress || full.w <= 2.0 || full.h <= 2.0 {
+        return;
+    }
+    if app.is_partial_frame() && !window_border_damaged(frame, full, clip_radius) {
         return;
     }
     let border = app.theme_state.palette.separator;
@@ -357,18 +389,13 @@ fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect, clip_radius:
 
 /// 绘制窗口外框底色：
 /// - 不透明 renderer 已由 `cpui-render` 在绘制回调前铺满背景，这里不再整窗重复填色；
-/// - 逐像素透明模式下仅绘制 `body_rect()` 四周的外框条带，避免默认「外框」模式下的大面积背景二次覆写
-///   （Overdraw）以及「整窗」模式下的二次 Alpha 叠加；
-/// - Wayland 圆角裁剪等透明 renderer 但 `per_pixel_transparent()` 为假的模式铺满窗口底色。
+/// - 透明 renderer 模式（含逐像素透明与 Wayland 100% 不透明圆角裁剪）仅绘制 `body_rect()` 四周的外框条带，
+///   避免对终端窗格区域的大面积二次覆写（Overdraw）及二次 Alpha 叠加。
 fn draw_window_chrome_bg(app: &App, frame: &mut Frame<'_>, full: Rect) {
     let chrome_bg = app.chrome_frame_bg();
     if !app.renderer_is_transparent() {
         // 不透明 renderer 在进入用户绘制回调前已用相同 `frame_bg` 铺满背景（或 base 层），
         // 这里不再重复整窗 surface，避免每帧一次满窗 Overdraw。
-        return;
-    }
-    if !app.per_pixel_transparent() {
-        frame.surface(full, chrome_bg);
         return;
     }
     let body = app.body_rect();
@@ -1751,5 +1778,35 @@ mod tests {
                 assert!((border_off.a - 0.30).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn window_border_rects_skip_interior_and_cover_edges_and_corners() {
+        use cpui_render::Rect;
+        let full = Rect::new(0.0, 0.0, 1000.0, 700.0);
+        let hits = |r: Rect, probe: Rect| {
+            let i = r.intersect(probe);
+            i.w > 0.0 && i.h > 0.0
+        };
+
+        let (edges, corners) = super::window_border_rects(full, 12.0);
+        let corners = corners.expect("rounded corners produce corner rects");
+
+        // 窗体内部局部脏区（如光标闪烁或单行 PTY）不触碰边或圆角。
+        let interior = Rect::new(40.0, 80.0, 120.0, 20.0);
+        assert!(!edges.iter().any(|&r| hits(r, interior)));
+        assert!(!corners.iter().any(|&r| hits(r, interior)));
+
+        // 顶栏局部脏区命中顶边与顶部圆角。
+        let header = Rect::new(0.0, 0.0, 1000.0, 46.0);
+        assert!(edges.iter().any(|&r| hits(r, header)));
+        assert!(hits(corners[0], header) && hits(corners[1], header));
+
+        // 靠近右下角内侧的脏区：圆角模式命中右下角块，直角模式不命中边条。
+        let near_br = Rect::new(988.0, 688.0, 6.0, 6.0);
+        assert!(hits(corners[3], near_br));
+        let (sq_edges, sq_corners) = super::window_border_rects(full, 0.0);
+        assert!(sq_corners.is_none());
+        assert!(!sq_edges.iter().any(|&r| hits(r, near_br)));
     }
 }

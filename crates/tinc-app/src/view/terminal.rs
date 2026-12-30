@@ -147,6 +147,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     if partial && !frame.damaged(body) {
         return;
     }
+    let transparent_bg = app.renderer_is_transparent();
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let pane_bg = app.pane_surface_bg(p.editor_bg);
@@ -159,21 +160,23 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 let row = Rect::new(grid.x, grid.y, grid.w, app.theme_state.fonts.terminal_line_height);
                 ui_text(frame, app, grid.x, row, &err, p.error, grid);
             });
-        } else if per_pixel_alpha {
+        } else if transparent_bg {
             frame.surface(body, frame_bg);
         }
         return;
     }
     let Some(tab) = app.tabs_state.tabs.get(app.tabs_state.active) else {
-        if per_pixel_alpha {
+        if transparent_bg {
             frame.surface(body, frame_bg);
         }
         return;
     };
     let (rects, dividers) = app.active_pane_layout();
-    if per_pixel_alpha {
+    if transparent_bg {
         for divider in &dividers {
-            frame.surface(divider.rect, frame_bg);
+            if !partial || frame.damaged(divider.rect) {
+                frame.surface(divider.rect, frame_bg);
+            }
         }
     }
     let focused_at = tab.pane_at();
