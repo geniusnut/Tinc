@@ -405,20 +405,9 @@ impl TincApp {
         }
     }
 
-    /// 设置正文的可见纵向范围（与 `view::settings::draw` 中 `body` 的 y 范围一致）。
+    /// 设置正文的可见纵向范围（复用设置视图共享几何，覆盖独立窗口圆角主列表与浮层卡片）。
     fn settings_body_y_bounds(&self) -> (f32, f32) {
-        let (_, win_h) = self.window_host.window_geometry.window_size;
-        let (card_y, card_h) = if self.window_host.flags.is_settings_window {
-            (0.0, win_h)
-        } else {
-            let card_h = crate::theme::SETTINGS_H
-                .min((win_h - crate::theme::SETTINGS_MARGIN * 2.0).max(360.0));
-            (((win_h - card_h) / 2.0).round(), card_h)
-        };
-        (
-            card_y + crate::theme::SETTINGS_HEADER,
-            card_y + card_h,
-        )
+        crate::view::settings_body_y_bounds(self)
     }
 
     /// 在键盘焦点位于正文边界时滚动设置正文；返回是否实际发生了滚动。

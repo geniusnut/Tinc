@@ -87,6 +87,18 @@ struct SettingsFrameGeom {
     right: Rect,
 }
 
+impl SettingsFrameGeom {
+    /// 正文滚动视口与裁剪矩形：标题栏下方区域（独立窗口与浮层一致，对齐 Winc 设置页）。
+    fn body(&self) -> Rect {
+        Rect::new(
+            self.right.x,
+            self.right.y + SETTINGS_HEADER,
+            self.right.w,
+            (self.right.h - SETTINGS_HEADER).max(0.0),
+        )
+    }
+}
+
 fn settings_frame_geom(app: &App) -> SettingsFrameGeom {
     let (win_w, win_h) = app.window_host.window_geometry.window_size;
     let standalone = app.window_host.flags.is_settings_window;
@@ -128,16 +140,20 @@ pub(crate) fn settings_scroll_raster_rect(app: &App) -> Option<Rect> {
     (rect.w > 0.0 && rect.h > 0.0).then_some(rect)
 }
 
+/// 设置正文滚动时的可见纵向范围（与绘制正文裁剪区同步，供键盘焦点/翻页滚动复用）。
+pub(crate) fn settings_body_y_bounds(app: &App) -> (f32, f32) {
+    let body = settings_frame_geom(app).body();
+    (body.y, body.bottom())
+}
+
 /// 「关于」页 Logo 当前是否落在设置正文可见视口内（滚出视口时暂停 Logo 动画帧调度）。
 pub(crate) fn about_logo_visible(app: &App) -> bool {
     if !app.settings.open || app.settings.page != Page::About || app.settings.searching() {
         return false;
     }
-    let geom = settings_frame_geom(app);
-    let body_y = geom.card.y + SETTINGS_HEADER;
-    let body_bottom = geom.card.bottom();
-    let logo_y = body_y - app.settings.scroll + 12.0;
-    logo_y < body_bottom && logo_y + SETTINGS_LOGO > body_y
+    let body = settings_frame_geom(app).body();
+    let logo_y = body.y - app.settings.scroll + 12.0;
+    logo_y < body.bottom() && logo_y + SETTINGS_LOGO > body.y
 }
 
 /// 设置行/卡片是否与本帧裁剪区有交集（用于长列表视口裁剪，跳过屏外行布局与绘制）。
@@ -343,6 +359,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     }
 
     if standalone {
+        // Winc 设置窗口样式：右侧整栏铺 `editor_bg`，左侧分类栏保留半透明毛玻璃底色，
+        // 两栏以 1px 细分隔线相接（不绘制圆角主列表或外边距）。
         let right_bg = app.pane_surface_bg(p.editor_bg);
         let nav_bg = if app.per_pixel_transparent() {
             app.chrome_frame_bg()
@@ -420,7 +438,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let search = Rect::new(
         nav.x + search_inset,
         nav.y + search_top,
-        nav.w - search_inset * 2.0,
+        (nav.w - search_inset * 2.0).max(0.0),
         SETTINGS_CONTROL_H,
     );
     if !partial || frame.damaged(search.inset(-3.0, -3.0)) {
@@ -435,7 +453,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let searching = app.settings.searching();
     let mut ny = search.bottom() + 12.0;
     for &page in Page::ALL {
-        let row = Rect::new(nav.x + 10.0, ny, nav.w - 20.0, SETTINGS_NAV_ROW);
+        let row = Rect::new(nav.x + 10.0, ny, (nav.w - 20.0).max(0.0), SETTINGS_NAV_ROW);
         if !partial || frame.damaged(row) {
             let current = page == app.settings.page && !searching;
             let hovered = app.settings.hover == Some(Hit::Page(page));
@@ -565,13 +583,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         );
     }
 
-    // 右侧正文区（裁剪到标题下方；独立窗口在宽屏下居中限制内容最大宽度）。
-    let body = Rect::new(
-        right.x,
-        header.bottom(),
-        right.w,
-        (right.bottom() - header.bottom()).max(0.0),
-    );
+    // 右侧正文区（标题栏下方；独立窗口在宽屏下居中限制内容最大宽度）。
+    let body = geom.body();
     let avail_w = (body.w - SETTINGS_PAD * 2.0).max(200.0);
     let (x, w) = if standalone {
         let w = avail_w.min(STANDALONE_CONTENT_MAX_W);

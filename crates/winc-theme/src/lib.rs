@@ -991,7 +991,7 @@ pub const SETTINGS_HEADER: f32 = 52.0;
 /// macOS 独立设置窗口顶部标题带的高度（与系统交通灯水平居中对齐）。
 pub const SETTINGS_STANDALONE_HEADER: f32 = 46.0;
 /// 组与右栏左右边缘的距离；行内的名称和控件再向内缩进 `SETTINGS_INSET`。
-pub const SETTINGS_PAD: f32 = 20.0;
+pub const SETTINGS_PAD: f32 = 16.0;
 /// 行内名称和控件相对组边缘的内缩距离。
 pub const SETTINGS_INSET: f32 = 14.0;
 /// 两组之间的间距。
