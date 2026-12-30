@@ -318,6 +318,40 @@ impl UnknownProbeCandidate {
     }
 }
 
+/// 后台探测完成后对发现结果的处置方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscoveredAgentDisposition {
+    /// 条件允许，立即展示「一键添加」Toast。
+    Show,
+    /// 被高优先级 Toast 等临时状态遮挡，保留结果稍后展示。
+    Defer,
+    /// 模式禁止、重复、超上限或设置窗口，丢弃结果。
+    Drop,
+}
+
+fn classify_discovered_agent(
+    mode: settings::AgentAutoDetectMode,
+    is_acp: bool,
+    is_settings_window: bool,
+    blocking_toast: bool,
+    has_room: bool,
+    duplicate: bool,
+) -> DiscoveredAgentDisposition {
+    let allowed_by_mode = match mode {
+        settings::AgentAutoDetectMode::Off => false,
+        settings::AgentAutoDetectMode::Osc7501 => !is_acp,
+        settings::AgentAutoDetectMode::AcpProxy => true,
+    };
+    if !allowed_by_mode || is_settings_window || !has_room || duplicate {
+        return DiscoveredAgentDisposition::Drop;
+    }
+    if blocking_toast {
+        DiscoveredAgentDisposition::Defer
+    } else {
+        DiscoveredAgentDisposition::Show
+    }
+}
+
 /// Agent 状态总览左侧边栏状态。
 pub(crate) struct AgentPanelUi {
     /// 终端行内 `?` 快捷指令状态、跨窗格草稿与历史。
@@ -378,6 +412,8 @@ pub(crate) struct AgentPanelUi {
     acp_probe_seen: HashMap<u16, (String, Instant)>,
     /// 后台静默探测自定义 Agent 的结果通道（`None` 表示 ACP 握手未通过或无结果）。
     discovery_probe_rx: Option<std::sync::mpsc::Receiver<Option<settings::prefs::CustomAgentConfig>>>,
+    /// 探测已完成但被高优先级 Toast 暂时遮挡的发现结果；遮挡解除后再弹一次「一键添加」Toast。
+    pub(super) pending_discovered_agent: Option<settings::prefs::CustomAgentConfig>,
     /// 本次运行是否已触发过一次性 `tinc` 命令 / Agent Skill 缺失探测。
     agent_setup_probe_started: bool,
     /// 后台检查 `tinc` 命令 / Agent Skill 是否缺失的结果通道。
@@ -418,6 +454,7 @@ impl Default for AgentPanelUi {
             probed_unknown_cmds: std::collections::HashSet::new(),
             acp_probe_seen: HashMap::new(),
             discovery_probe_rx: None,
+            pending_discovered_agent: None,
             agent_setup_probe_started: false,
             agent_setup_probe_rx: None,
             session_history: Box::default(),
@@ -603,6 +640,7 @@ impl TincApp {
         let can_probe_unknown = !self.window_host.flags.is_settings_window
             && detect_mode != settings::AgentAutoDetectMode::Off
             && self.tabs_state.agent_panel.discovery_probe_rx.is_none()
+            && self.tabs_state.agent_panel.pending_discovered_agent.is_none()
             && self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS;
 
         for tab in &self.tabs_state.tabs {
@@ -867,7 +905,58 @@ impl TincApp {
             ))
     }
 
-    /// 轮询后台静默探测结果并弹出「一键添加」Toast。
+    /// 评估当前状态是否可展示已发现的自定义 Agent。
+    fn discovered_agent_disposition(
+        &self,
+        config: &settings::prefs::CustomAgentConfig,
+    ) -> DiscoveredAgentDisposition {
+        classify_discovered_agent(
+            self.prefs_state.prefs.agent_auto_detect,
+            config.has_acp_command(),
+            self.window_host.flags.is_settings_window,
+            self.has_blocking_agent_toast(false),
+            self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS,
+            ipc_ops::has_custom_agent(
+                &self.prefs_state.prefs.custom_agents,
+                &config.name,
+                &config.command,
+            ),
+        )
+    }
+
+    /// 展示「一键添加」发现 Toast。
+    fn show_discovered_agent_notice(&mut self, config: settings::prefs::CustomAgentConfig) {
+        let is_acp = config.has_acp_command();
+        let msg = if is_acp {
+            crate::i18n::tr_fmt!(
+                "检测到支持 ACP 的 Agent「{}」",
+                "Detected ACP-capable Agent \"{}\""
+                ; config.name
+            )
+        } else {
+            crate::i18n::tr_fmt!(
+                "检测到未配置的 Agent「{}」",
+                "Detected unconfigured Agent \"{}\""
+                ; config.name
+            )
+        };
+        let btn_label = if is_acp {
+            tr("按 ACP 添加", "Add as ACP")
+        } else {
+            tr("一键添加", "Add")
+        };
+        self.show_notice_with_action(
+            NoticeLevel::Info,
+            msg,
+            ToastAction {
+                label: btn_label.to_owned(),
+                kind: ToastActionKind::AddDiscoveredAgent(config),
+            },
+            Duration::from_secs(10),
+        );
+    }
+
+    /// 轮询后台静默探测结果；若被高优先级 Toast 暂时遮挡则暂存待展示，不丢失结果。
     pub(crate) fn poll_discovered_agent_probe(&mut self) -> bool {
         let Some(rx) = self.tabs_state.agent_panel.discovery_probe_rx.as_ref() else {
             return false;
@@ -875,54 +964,17 @@ impl TincApp {
         match rx.try_recv() {
             Ok(Some(config)) => {
                 self.tabs_state.agent_panel.discovery_probe_rx = None;
-                let detect_mode = self.prefs_state.prefs.agent_auto_detect;
-                let is_acp = config.has_acp_command();
-                let allowed_by_mode = match detect_mode {
-                    settings::AgentAutoDetectMode::Off => false,
-                    settings::AgentAutoDetectMode::Osc7501 => !is_acp,
-                    settings::AgentAutoDetectMode::AcpProxy => true,
-                };
-                let blocking_toast = self.has_blocking_agent_toast(false);
-                if allowed_by_mode
-                    && !self.window_host.flags.is_settings_window
-                    && !blocking_toast
-                    && self.prefs_state.prefs.custom_agents.len()
-                        < settings::prefs::MAX_CUSTOM_AGENTS
-                    && !ipc_ops::has_custom_agent(
-                        &self.prefs_state.prefs.custom_agents,
-                        &config.name,
-                        &config.command,
-                    )
-                {
-                    let msg = if is_acp {
-                        crate::i18n::tr_fmt!(
-                            "检测到支持 ACP 的 Agent「{}」",
-                            "Detected ACP-capable Agent \"{}\""
-                            ; config.name
-                        )
-                    } else {
-                        crate::i18n::tr_fmt!(
-                            "检测到未配置的 Agent「{}」",
-                            "Detected unconfigured Agent \"{}\""
-                            ; config.name
-                        )
-                    };
-                    let btn_label = if is_acp {
-                        tr("按 ACP 添加", "Add as ACP")
-                    } else {
-                        tr("一键添加", "Add")
-                    };
-                    self.show_notice_with_action(
-                        NoticeLevel::Info,
-                        msg,
-                        ToastAction {
-                            label: btn_label.to_owned(),
-                            kind: ToastActionKind::AddDiscoveredAgent(config),
-                        },
-                        Duration::from_secs(10),
-                    );
+                match self.discovered_agent_disposition(&config) {
+                    DiscoveredAgentDisposition::Show => {
+                        self.show_discovered_agent_notice(config);
+                        true
+                    }
+                    DiscoveredAgentDisposition::Defer => {
+                        self.tabs_state.agent_panel.pending_discovered_agent = Some(config);
+                        false
+                    }
+                    DiscoveredAgentDisposition::Drop => false,
                 }
-                true
             }
             Ok(None) => {
                 self.tabs_state.agent_panel.discovery_probe_rx = None;
@@ -933,6 +985,29 @@ impl TincApp {
                 false
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        }
+    }
+
+    /// 遮挡解除后补弹此前暂存的发现结果；返回是否展示了 Toast。
+    pub(super) fn try_show_pending_discovered_agent(&mut self) -> bool {
+        let disposition = match self.tabs_state.agent_panel.pending_discovered_agent.as_ref() {
+            Some(config) => self.discovered_agent_disposition(config),
+            None => return false,
+        };
+        match disposition {
+            DiscoveredAgentDisposition::Show => {
+                let Some(config) = self.tabs_state.agent_panel.pending_discovered_agent.take()
+                else {
+                    return false;
+                };
+                self.show_discovered_agent_notice(config);
+                true
+            }
+            DiscoveredAgentDisposition::Defer => false,
+            DiscoveredAgentDisposition::Drop => {
+                self.tabs_state.agent_panel.pending_discovered_agent = None;
+                false
+            }
         }
     }
 

@@ -1245,6 +1245,11 @@ impl TincApp {
             self.tabs_state.header_state.toast.until = None;
             self.tabs_state.header_state.toast.action = None;
         }
+        if self.tabs_state.agent_panel.pending_discovered_agent.is_some()
+            && self.try_show_pending_discovered_agent()
+        {
+            redraw = true;
+        }
         let animations = self.animations_enabled();
         let scrollbar_hold_expired = self
             .runtime_caches
