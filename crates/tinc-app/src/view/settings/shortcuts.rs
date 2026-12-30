@@ -43,19 +43,26 @@ fn draw_shortcut_card(
         return y;
     }
 
+    let partial = app.is_partial_frame();
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let card = Rect::new(x, y, w, total_h);
-    frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
+    if rect_visible_in(card, clip) && (!partial || frame.damaged(card)) {
+        frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
+    }
 
     let mut ry = y;
     for (i, &action) in actions.iter().enumerate() {
         let h = shortcut_row_height(app, action);
         let row = Rect::new(x, ry, w, h);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
+        if rect_visible_in(row, clip)
+            && (!partial || frame.damaged(row.inset(-1.0, -1.0)))
+        {
+            if i > 0 {
+                draw_separator(frame, p, x, row.y, w, clip);
+            }
+            draw_shortcut_row(app, frame, row, action, clip);
         }
-        draw_shortcut_row(app, frame, row, action, clip);
         ry += h;
     }
     card.bottom()
@@ -123,6 +130,11 @@ fn draw_reset_all_button(
         bw,
         bh,
     );
+    if !rect_visible_in(btn, clip)
+        || (app.is_partial_frame() && !frame.damaged(btn))
+    {
+        return;
+    }
     let hovered = app.settings.hover == Some(Hit::ResetAllShortcuts);
     let fg = if hovered { p.accent } else { p.text_muted };
     if let Some(hit) = draw_text_button(
@@ -150,6 +162,12 @@ fn draw_shortcut_row(
     clip: Rect,
 ) {
     let is_macos = cfg!(target_os = "macos");
+    if !rect_visible_in(full_row, clip) {
+        return;
+    }
+    if app.is_partial_frame() && !frame.damaged(full_row.inset(-1.0, -1.0)) {
+        return;
+    }
 
     let recording = app
         .settings

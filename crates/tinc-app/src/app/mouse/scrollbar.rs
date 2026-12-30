@@ -118,11 +118,12 @@ impl TincApp {
             }),
         };
         if changed {
-            if matches!(target, geometry::ScrollbarTarget::Terminal(_)) {
-                self.request_scroll_redraw(perf::RedrawCause::Other);
-            } else {
-                self.request_redraw();
-            }
+            let kind = match target {
+                geometry::ScrollbarTarget::Terminal(_) => ScrollRedrawKind::Terminal,
+                geometry::ScrollbarTarget::Settings => ScrollRedrawKind::Settings,
+                _ => ScrollRedrawKind::Other,
+            };
+            self.schedule_scroll_redraw(kind);
         }
     }
 }

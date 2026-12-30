@@ -960,7 +960,7 @@ impl TincApp {
         }
         if let Some(confirm) = &mut self.window_host.confirm {
             if confirm.scroll_detail(-wheel_dy()) {
-                self.request_redraw();
+                self.schedule_scroll_redraw(ScrollRedrawKind::Other);
             }
             return;
         }
@@ -969,7 +969,7 @@ impl TincApp {
             let prev = self.settings.scroll;
             self.settings.scroll_by(wheel_dy());
             if (self.settings.scroll - prev).abs() > 0.1 {
-                self.request_redraw();
+                self.schedule_scroll_redraw(ScrollRedrawKind::Settings);
             }
             return;
         }
@@ -985,7 +985,7 @@ impl TincApp {
             );
             self.dismiss_tooltip();
             if redraw {
-                self.request_redraw();
+                self.schedule_scroll_redraw(ScrollRedrawKind::Other);
             }
             return;
         }
@@ -994,7 +994,7 @@ impl TincApp {
             let prev = self.tabs_state.agent_panel.scroll;
             self.tabs_state.agent_panel.scroll_by(wheel_dy());
             if (self.tabs_state.agent_panel.scroll - prev).abs() > 0.1 {
-                self.request_redraw();
+                self.schedule_scroll_redraw(ScrollRedrawKind::Other);
             }
             return;
         }
@@ -1016,8 +1016,11 @@ impl TincApp {
                     }
                 }
             };
+            let prev = self.tabs_state.header_state.tab_scroll;
             self.tabs_state.header_state.tab_scroll = (self.tabs_state.header_state.tab_scroll - dx).clamp(0.0, self.tabs_state.header_state.tab_max_scroll);
-            self.request_redraw();
+            if (self.tabs_state.header_state.tab_scroll - prev).abs() > 0.01 {
+                self.schedule_scroll_redraw(ScrollRedrawKind::Other);
+            }
             return;
         }
         if self.try_wheel_zoom(delta, phase) {
@@ -1104,7 +1107,7 @@ impl TincApp {
         };
         if scrolled {
             self.fetch_missing_history_for(target_id);
-            self.request_scroll_redraw(perf::RedrawCause::Wheel);
+            self.schedule_scroll_redraw(ScrollRedrawKind::Terminal);
         }
     }
 

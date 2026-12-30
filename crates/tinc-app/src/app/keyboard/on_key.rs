@@ -284,7 +284,7 @@ impl TincApp {
                 }
                 if (is_page_down || is_page_up) && !in_settings_field {
                     self.scroll_settings_keyboard_page(is_page_down);
-                    self.request_redraw();
+                    self.schedule_scroll_redraw(ScrollRedrawKind::Settings);
                     return;
                 }
             }

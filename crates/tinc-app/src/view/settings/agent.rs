@@ -63,7 +63,9 @@ fn draw_custom_agents_section(
     let count = app.prefs_state.prefs.custom_agents.len();
     let total_rows = count.max(1);
     let card = Rect::new(x, y, w, detect_h + SETTINGS_ROW * total_rows as f32);
-    frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
+    if rect_visible_in(card, clip) {
+        frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
+    }
 
     let detect_row = Rect::new(x, y, w, detect_h);
     draw_setting_row(app, frame, detect_row, SettingKey::AgentAutoDetect, clip);
@@ -72,23 +74,27 @@ fn draw_custom_agents_section(
     draw_separator(frame, p, x, ry, w, clip);
     if count == 0 {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
-        ui_text(
-            frame,
-            app,
-            empty_row.x + SETTINGS_INSET,
-            empty_row,
-            tr("暂无自定义 Agent", "No custom Agents"),
-            p.text_muted,
-            clip,
-        );
+        if rect_visible_in(empty_row, clip) {
+            ui_text(
+                frame,
+                app,
+                empty_row.x + SETTINGS_INSET,
+                empty_row,
+                tr("暂无自定义 Agent", "No custom Agents"),
+                p.text_muted,
+                clip,
+            );
+        }
         return card.bottom();
     }
     for idx in 0..count {
-        if idx > 0 {
-            draw_separator(frame, p, x, ry, w, clip);
-        }
         let row = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_custom_agent_item_row(app, frame, row, idx, clip);
+        if rect_visible_in(row, clip) {
+            if idx > 0 {
+                draw_separator(frame, p, x, ry, w, clip);
+            }
+            draw_custom_agent_item_row(app, frame, row, idx, clip);
+        }
         ry += SETTINGS_ROW;
     }
 
@@ -103,6 +109,9 @@ fn draw_custom_agent_item_row(
     idx: usize,
     clip: Rect,
 ) {
+    if !rect_visible_in(row, clip) {
+        return;
+    }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let icon_size = 16.0;

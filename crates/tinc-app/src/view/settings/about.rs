@@ -17,24 +17,29 @@ pub(super) fn draw_about_page(
     // 居中产品头部。
     let logo_x = (x + (w - SETTINGS_LOGO) / 2.0).round();
     let logo = Rect::new(logo_x, y + 12.0, SETTINGS_LOGO, SETTINGS_LOGO);
-    let logo_ms = (app.window_host.flags.focused && app.animations_enabled())
-        .then(|| app.settings.about_logo_build())
-        .flatten();
-    draw_tinc_logo(frame, logo, clip, logo_ms);
+    let partial = app.is_partial_frame();
+    if rect_visible_in(logo, clip) && (!partial || frame.damaged(logo)) {
+        let logo_ms = (app.window_host.flags.focused && app.animations_enabled())
+            .then(|| app.settings.about_logo_build())
+            .flatten();
+        draw_tinc_logo(frame, logo, clip, logo_ms);
+    }
 
     let name_size = app.theme_state.fonts.ui + 7.0;
     let name = "Tinc";
     let name_row = Rect::new(x, logo.bottom() + 10.0, w, 28.0);
-    let nw = frame.measure(Font::ui(name_size), name);
-    label(
-        frame,
-        app,
-        name_size,
-        ((x + (w - nw) / 2.0).round(), name_row),
-        name,
-        p.text,
-        clip,
-    );
+    if rect_visible_in(name_row, clip) {
+        let nw = frame.measure(Font::ui(name_size), name);
+        label(
+            frame,
+            app,
+            name_size,
+            ((x + (w - nw) / 2.0).round(), name_row),
+            name,
+            p.text,
+            clip,
+        );
+    }
 
     let ver_text = if is_en() {
         format!("Version {}", winc_version::VERSION)
@@ -48,21 +53,28 @@ pub(super) fn draw_about_page(
         vw + 16.0,
         24.0,
     );
-    if app.settings.hover == Some(Hit::ReleaseNotes) {
-        frame.rect_clipped(ver_area, RADIUS_ROW, p.hover, clip);
+    if rect_visible_in(ver_area, clip) {
+        if app.settings.hover == Some(Hit::ReleaseNotes) {
+            frame.rect_clipped(ver_area, RADIUS_ROW, p.hover, clip);
+        }
+        ui_text(
+            frame,
+            app,
+            ver_area.x + 8.0,
+            ver_area,
+            &ver_text,
+            p.text_muted,
+            clip,
+        );
     }
-    ui_text(
-        frame,
-        app,
-        ver_area.x + 8.0,
-        ver_area,
-        &ver_text,
-        p.text_muted,
-        clip,
-    );
     push_clipped_hit(&mut app.settings.hits, ver_area, clip, Hit::ReleaseNotes);
 
     let draw_about_row = |app: &mut App, frame: &mut Frame<'_>, row: Rect, title: &str, desc: &str| {
+        if !rect_visible_in(row, clip)
+            || (app.is_partial_frame() && !frame.damaged(row))
+        {
+            return;
+        }
         let title_end = ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
         let room = (row.right() - SETTINGS_INSET - (title_end + 14.0)).max(0.0);
         if room > 8.0 {
@@ -83,7 +95,9 @@ pub(super) fn draw_about_page(
     // 简介与更新检查卡片（一屏展示：架构 + 颜色图例 + 使用手册 + 更新检查）。
     let card_y = ver_area.bottom() + 20.0;
     let info = Rect::new(x, card_y, w, SETTINGS_ROW * 5.0);
-    frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
+    if rect_visible_in(info, clip) && (!partial || frame.damaged(info)) {
+        frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
+    }
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
         app,
@@ -141,6 +155,11 @@ fn draw_about_status_colors_row(
     row: Rect,
     clip: Rect,
 ) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     use crate::app::agent_panel::{AgentVisualState, agent_state_dot_color};
 
     let dot_d = crate::view::STATUS_DOT_D;
@@ -199,6 +218,11 @@ fn draw_about_env_colors_row(
     row: Rect,
     clip: Rect,
 ) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     const PILL_H: f32 = 20.0;
     const PILL_PAD_X: f32 = 8.0;
     const PILL_R: f32 = 5.0;
@@ -255,6 +279,11 @@ fn draw_about_env_colors_row(
 
 /// 在「关于」页卡片内绘制整合后的「每日检查更新」行（右侧开关 + 开关左侧「立即检查」/ 实时更新操作按钮 + 状态文案 + 下载进度条）。
 fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     use crate::app::update::UpdateUiState;
     use crate::i18n::is_en;
 

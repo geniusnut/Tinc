@@ -31,8 +31,13 @@ pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod popup_menu;
 pub(in crate::view) mod settings;
+pub(crate) use settings::about_logo_visible;
 pub(crate) use settings::clear_about_logo_caches;
-pub(crate) use settings::overlay_card_rect as settings_overlay_card_rect;
+pub(crate) use settings::overlay_card_shadow_rect as settings_overlay_shadow_rect;
+pub(crate) use settings::settings_layout_geom as settings_layout_geom;
+pub(crate) use settings::settings_row_state_hash as settings_row_state_hash;
+pub(crate) use settings::settings_scroll_raster_rect as settings_scroll_raster_rect;
+pub(crate) use settings::settings_visual_diff_supported as settings_visual_diff_supported;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use settings::window_icon_rgba;
 pub(crate) mod terminal;

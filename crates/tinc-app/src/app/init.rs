@@ -311,6 +311,8 @@ impl TincApp {
                     animated_sidebar_dot_damage: std::cell::Cell::new(None),
                     activity: super::activity::ActivityRegistry::default(),
                     visual_diff: super::visual_diff::VisualDiff::default(),
+                    settings_row_rects: Vec::new(),
+                    settings_row_layout_geom: None,
                     scroll_blit: scroll_blit::ScrollBlitState::default(),
                     perf: perf::PerfStats::from_env(window_key).map(Box::new),
                 }),
@@ -326,7 +328,7 @@ impl TincApp {
         if self.settings.update_state != state {
             self.settings.update_state = state;
             if self.settings.open || self.window_host.flags.is_settings_window {
-                self.request_redraw();
+                self.try_queue_visual_diff();
             }
         }
     }

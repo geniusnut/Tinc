@@ -71,17 +71,26 @@ pub(crate) fn overlay_card_rect(app: &App) -> Rect {
     )
 }
 
-/// 绘制设置界面（支持独立全窗口模式与弹窗卡片模式）并更新命中列表与最大滚动量。
-pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
-    app.settings.hits.clear();
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let standalone = app.window_host.flags.is_settings_window;
-    let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
-    if !standalone && draw_scrim {
-        frame.rect(full, p.scrim_strong);
-    }
+/// 设置浮层卡片含阴影外扩的完整绘制矩形（局部 damage 与背景恢复共用）。
+pub(crate) fn overlay_card_shadow_rect(app: &App) -> Rect {
+    let halo = crate::view::CARD_SHADOW;
+    overlay_card_rect(app).inset(-halo, -halo)
+}
 
+/// 设置界面主框架几何（卡片 / 左侧导航 / 右侧内容列），供整页绘制、滚动裁切与动画可见性共用。
+#[derive(Clone, Copy)]
+struct SettingsFrameGeom {
+    standalone: bool,
+    full: Rect,
+    card: Rect,
+    nav: Rect,
+    right: Rect,
+}
+
+fn settings_frame_geom(app: &App) -> SettingsFrameGeom {
+    let (win_w, win_h) = app.window_host.window_geometry.window_size;
+    let standalone = app.window_host.flags.is_settings_window;
+    let full = Rect::new(0.0, 0.0, win_w, win_h);
     let card = if standalone {
         full
     } else {
@@ -95,6 +104,243 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         (card.right() - nav.right()).max(0.0),
         card.h,
     );
+    SettingsFrameGeom {
+        standalone,
+        full,
+        card,
+        nav,
+        right,
+    }
+}
+
+/// 设置正文滚动时仅需刷新的单矩形光栅范围：
+/// 主窗口浮层为卡片+阴影外扩；独立设置窗口为右侧正文/标题栏整列（排除左侧导航与搜索）。
+pub(crate) fn settings_scroll_raster_rect(app: &App) -> Option<Rect> {
+    if !app.settings.open {
+        return None;
+    }
+    let geom = settings_frame_geom(app);
+    let rect = if geom.standalone {
+        geom.right
+    } else {
+        overlay_card_shadow_rect(app).intersect(geom.full)
+    };
+    (rect.w > 0.0 && rect.h > 0.0).then_some(rect)
+}
+
+/// 「关于」页 Logo 当前是否落在设置正文可见视口内（滚出视口时暂停 Logo 动画帧调度）。
+pub(crate) fn about_logo_visible(app: &App) -> bool {
+    if !app.settings.open || app.settings.page != Page::About || app.settings.searching() {
+        return false;
+    }
+    let geom = settings_frame_geom(app);
+    let body_y = geom.card.y + SETTINGS_HEADER;
+    let body_bottom = geom.card.bottom();
+    let logo_y = body_y - app.settings.scroll + 12.0;
+    logo_y < body_bottom && logo_y + SETTINGS_LOGO > body_y
+}
+
+/// 设置行/卡片是否与本帧裁剪区有交集（用于长列表视口裁剪，跳过屏外行布局与绘制）。
+pub(super) fn rect_visible_in(rect: Rect, clip: Rect) -> bool {
+    let visible = rect.intersect(clip);
+    visible.w > 0.0 && visible.h > 0.0
+}
+
+/// 设置页布局几何签名（页面/搜索/滚动/窗口/主题/字号/语言）；布局变化时行级视觉差分回退整帧。
+pub(crate) fn settings_layout_geom(app: &App) -> u64 {
+    use crate::app::visual_diff::VisualHasher;
+    let geom = settings_frame_geom(app);
+    let mut h = VisualHasher::new(0x5345_5454_494e_4753);
+    h.str(app.settings.page.key())
+        .bool(app.settings.searching())
+        .str(app.settings.search.text())
+        .f32(app.settings.scroll)
+        .f32(geom.full.w)
+        .f32(geom.full.h)
+        .rect(geom.card)
+        .bool(geom.standalone)
+        .f32(app.theme_state.fonts.ui)
+        .f32(app.theme_state.fonts.ui_small)
+        .u64(std::sync::Arc::as_ptr(&app.theme_state.palette) as usize as u64)
+        .bool(crate::i18n::is_en());
+    h.finish()
+}
+
+/// 设置行级视觉差分只覆盖完全由通用 `SettingKey` 行构成的页面；其他含动态自定义行的页面回退整帧。
+pub(crate) fn settings_visual_diff_supported(app: &App) -> bool {
+    !app.settings.searching()
+        && matches!(
+            app.settings.page,
+            Page::Terminal | Page::Interaction
+        )
+}
+
+/// 单个设置行的视觉状态哈希（供设置页行级视觉差分复用；零堆分配）。
+pub(crate) fn settings_row_state_hash(app: &App, key: SettingKey) -> u64 {
+    use crate::app::visual_diff::VisualHasher;
+    use crate::app::settings::prefs::LocalKeepAlive;
+    let config = &app.config;
+    let prefs = &app.prefs_state.prefs;
+    let spec = key.spec();
+    let mut h = VisualHasher::new(0x5345_5454_524f_5700);
+    h.u32(key as u32)
+        .str(spec.title)
+        .bool(crate::app::settings::is_changed(config, prefs, key))
+        .bool(crate::app::settings::is_setting_enabled(key, config, prefs))
+        .u8(key.control() as u8);
+    if let Some(desc) = setting_desc_for(app, key) {
+        h.u8(1).str(desc.as_ref());
+    } else {
+        h.u8(0);
+    }
+    match key.control() {
+        SettingControl::Switch => {
+            h.bool(key.switch_on(config, prefs));
+        }
+        SettingControl::Segmented => {
+            let idx: u8 = match key {
+                SettingKey::ThemeMode => match config.theme.unwrap_or(ThemeChoice::Auto) {
+                    ThemeChoice::Auto => 0,
+                    ThemeChoice::Light => 1,
+                    ThemeChoice::Dark => 2,
+                },
+                SettingKey::CursorStyle => match config.terminal_cursor_style.unwrap_or(CursorStyle::Block) {
+                    CursorStyle::Block => 0,
+                    CursorStyle::Line => 1,
+                    CursorStyle::Underline => 2,
+                },
+                SettingKey::Osc52Write => prefs.osc52_write as u8,
+                SettingKey::InlineAgentPermissionMode => prefs.inline_agent_permission as u8,
+                SettingKey::SessionHistory => u8::from(prefs.session_history),
+                SettingKey::AgentNotify => prefs.agent_notify as u8,
+                SettingKey::AgentAutoDetect => prefs.agent_auto_detect as u8,
+                SettingKey::WindowVibrancy => prefs.window_vibrancy as u8,
+                SettingKey::RightClick => match config.terminal_right_click.unwrap_or(TerminalRightClick::Menu) {
+                    TerminalRightClick::Menu => 0,
+                    TerminalRightClick::CopyOrPaste => 1,
+                },
+                SettingKey::LocalKeepAlive => match prefs.local_keep_alive {
+                    LocalKeepAlive::Off => 0,
+                    LocalKeepAlive::BusyOnly => 1,
+                    LocalKeepAlive::All => 2,
+                },
+                _ => 0,
+            };
+            h.u8(idx);
+        }
+        SettingControl::Choice => {
+            let label = crate::app::settings::setting_choice_label(key, config, prefs);
+            h.str(label.as_ref());
+        }
+        SettingControl::Stepper => match key {
+            SettingKey::Zoom => {
+                h.u64(u64::from(config.ui_zoom.unwrap_or(100)));
+            }
+            SettingKey::WindowOpacity => {
+                h.u64(u64::from(prefs.window_opacity));
+            }
+            SettingKey::UiSize => {
+                h.f32(config.ui_size.unwrap_or(UI_FONT));
+            }
+            SettingKey::UiFontWeight => {
+                h.u64(u64::from(config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT)));
+            }
+            SettingKey::TermSize => {
+                h.f32(config.terminal_size.unwrap_or(CODE_FONT));
+            }
+            SettingKey::TermFontWeight => {
+                h.u64(u64::from(config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT)));
+            }
+            SettingKey::TermLineHeight => {
+                h.u64(u64::from(prefs.terminal_line_height));
+            }
+            SettingKey::TermPadding => {
+                h.u64(u64::from(prefs.terminal_padding));
+            }
+            SettingKey::Scrollback => {
+                h.u64(u64::from(config.terminal_scrollback.unwrap_or(10_000)));
+            }
+            SettingKey::Contrast => {
+                h.f32(config.terminal_minimum_contrast.unwrap_or(3.0));
+            }
+            SettingKey::QuickTerminalWidth => {
+                h.u64(u64::from(prefs.quick_terminal_width));
+            }
+            SettingKey::QuickTerminalHeight => {
+                h.u64(u64::from(prefs.quick_terminal_height));
+            }
+            _ => {}
+        },
+        SettingControl::Font => {
+            let font = match key {
+                SettingKey::UiFont => config.ui_font.as_deref(),
+                SettingKey::TermFont => config.terminal_font.as_deref(),
+                _ => None,
+            };
+            if let Some(font) = font {
+                h.u8(1).str(font);
+            } else {
+                h.u8(0);
+            }
+        }
+        SettingControl::Command => match key {
+            SettingKey::DefaultShell => {
+                if let Some(shell) = config.terminal_shell.as_deref() {
+                    h.u8(1).str(shell);
+                } else {
+                    h.u8(0);
+                }
+                // 展示文案依赖按需探测的本地 Shell 列表，探测结果变化同样视为行状态变化。
+                h.u64(app.runtime_caches.probes.shells.len() as u64);
+                for shell in &app.runtime_caches.probes.shells {
+                    h.str(&shell.name).str(&shell.program);
+                }
+            }
+            SettingKey::StartFolder => {
+                if let Some(folder) = config.terminal_start_folder.as_deref() {
+                    h.u8(1).str(folder);
+                } else {
+                    h.u8(0);
+                }
+            }
+            SettingKey::InlineAgentExtraArgs => {
+                h.str(app.settings.agent_extra_args.text());
+            }
+            _ => {}
+        },
+    }
+    h.finish()
+}
+
+/// 绘制设置界面（支持独立全窗口模式与弹窗卡片模式）并更新命中列表与最大滚动量。
+pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
+    let partial = app.is_partial_frame();
+    // 局部帧保留上一帧 settings.hits，绘制期间的命中写入临时丢弃缓冲（与主窗口 header_hits_discard 同模式）。
+    let saved_hits = if partial {
+        let mut scratch = std::mem::take(&mut app.runtime_caches.render_cache.scratch.settings_hits_discard);
+        scratch.clear();
+        Some(std::mem::replace(&mut app.settings.hits, scratch))
+    } else {
+        app.settings.hits.clear();
+        None
+    };
+    if !partial {
+        app.runtime_caches.render_cache.settings_row_rects.clear();
+        app.runtime_caches.render_cache.settings_row_layout_geom = Some(settings_layout_geom(app));
+    }
+    let geom = settings_frame_geom(app);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let SettingsFrameGeom {
+        standalone,
+        full,
+        card,
+        nav,
+        right,
+    } = geom;
+    if !standalone && draw_scrim {
+        frame.rect(full, p.scrim_strong);
+    }
 
     if standalone {
         let right_bg = app.pane_surface_bg(p.editor_bg);
@@ -103,18 +349,27 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         } else {
             p.group_bg
         };
-        if app.renderer_is_transparent() || right_bg != p.editor_bg {
+        if (!partial || frame.damaged(right))
+            && (app.renderer_is_transparent() || right_bg != p.editor_bg)
+        {
             frame.surface(right, right_bg);
         }
-        frame.surface(nav, nav_bg);
-        frame.rect(
-            Rect::new(nav.right() - 1.0, nav.y, 1.0, nav.h),
-            p.separator,
-        );
+        if !partial || frame.damaged(nav) {
+            frame.surface(nav, nav_bg);
+        }
+        let separator = Rect::new(nav.right() - 1.0, nav.y, 1.0, nav.h);
+        if !partial || frame.damaged(separator) {
+            frame.rect(separator, p.separator);
+        }
     } else {
-        draw_card_surface(frame, p, card, RADIUS_CARD, p.editor_bg);
-        let r = RADIUS_CARD;
-        frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
+        let halo = crate::view::CARD_SHADOW;
+        if !partial || frame.damaged(card.inset(-halo, -halo)) {
+            draw_card_surface(frame, p, card, RADIUS_CARD, p.editor_bg);
+        }
+        if !partial || frame.damaged(nav) {
+            let r = RADIUS_CARD;
+            frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
+        }
     }
 
     // 左侧顶部搜索框（独立窗口在 macOS 非全屏或非 macOS 左置窗口按钮时下移至顶栏下方，对齐 Winc `46fedcf85`）。
@@ -168,36 +423,40 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         nav.w - search_inset * 2.0,
         SETTINGS_CONTROL_H,
     );
-    let search_caret = draw_search(app, frame, search);
-    if search_caret.is_some() {
-        app.ime.cursor = search_caret;
+    if !partial || frame.damaged(search.inset(-3.0, -3.0)) {
+        let search_caret = draw_search(app, frame, search);
+        if search_caret.is_some() {
+            app.ime.cursor = search_caret;
+        }
+        app.settings.hits.push((search, Hit::Search));
     }
-    app.settings.hits.push((search, Hit::Search));
 
     // 左侧分类导航。
     let searching = app.settings.searching();
     let mut ny = search.bottom() + 12.0;
     for &page in Page::ALL {
         let row = Rect::new(nav.x + 10.0, ny, nav.w - 20.0, SETTINGS_NAV_ROW);
-        let current = page == app.settings.page && !searching;
-        let hovered = app.settings.hover == Some(Hit::Page(page));
-        if current {
-            frame.rect_clipped(row, RADIUS_TAB, p.current_file, nav);
-        } else if hovered {
-            frame.rect_clipped(row, RADIUS_TAB, p.hover, nav);
+        if !partial || frame.damaged(row) {
+            let current = page == app.settings.page && !searching;
+            let hovered = app.settings.hover == Some(Hit::Page(page));
+            if current {
+                frame.rect_clipped(row, RADIUS_TAB, p.current_file, nav);
+            } else if hovered {
+                frame.rect_clipped(row, RADIUS_TAB, p.hover, nav);
+            }
+            let icon = (row.x + 16.0, row.y + row.h / 2.0);
+            match page {
+                Page::Appearance => icons::appearance(frame, icon, p.text, nav),
+                Page::Terminal => icons::console(frame, icon, p.text, nav),
+                Page::Interaction => icons::sliders(frame, icon, p.text, nav),
+                Page::Agent => icons::sparkle(frame, icon, p.text, nav),
+                Page::Integration => icons::stroke(frame, icons::Icon::Plug, icon, p.text, nav),
+                Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
+                Page::About => icons::about(frame, icon, p.text, nav),
+            }
+            ui_text(frame, app, row.x + 32.0, row, page.title(), p.text, nav);
+            app.settings.hits.push((row, Hit::Page(page)));
         }
-        let icon = (row.x + 16.0, row.y + row.h / 2.0);
-        match page {
-            Page::Appearance => icons::appearance(frame, icon, p.text, nav),
-            Page::Terminal => icons::console(frame, icon, p.text, nav),
-            Page::Interaction => icons::sliders(frame, icon, p.text, nav),
-            Page::Agent => icons::sparkle(frame, icon, p.text, nav),
-            Page::Integration => icons::stroke(frame, icons::Icon::Plug, icon, p.text, nav),
-            Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
-            Page::About => icons::about(frame, icon, p.text, nav),
-        }
-        ui_text(frame, app, row.x + 32.0, row, page.title(), p.text, nav);
-        app.settings.hits.push((row, Hit::Page(page)));
         ny += SETTINGS_NAV_ROW + SETTINGS_NAV_GAP;
     }
 
@@ -322,50 +581,59 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     };
     let start_y = body.y - app.settings.scroll;
 
-    let end_y = frame.within(body, |frame| {
-        if searching {
-            draw_search_results(app, frame, body, x, w, start_y)
-        } else {
-            match app.settings.page {
-                Page::Appearance => draw_appearance(app, frame, body, x, w, start_y),
-                Page::Terminal | Page::Interaction => {
-                    draw_page_sections(app, frame, body, x, w, start_y, app.settings.page)
+    let body_damaged = !partial || frame.damaged(body);
+    let content_h = if body_damaged {
+        let end_y = frame.within(body, |frame| {
+            if searching {
+                draw_search_results(app, frame, body, x, w, start_y)
+            } else {
+                match app.settings.page {
+                    Page::Appearance => draw_appearance(app, frame, body, x, w, start_y),
+                    Page::Terminal | Page::Interaction => {
+                        draw_page_sections(app, frame, body, x, w, start_y, app.settings.page)
+                    }
+                    Page::Agent => draw_agent_page(app, frame, body, x, w, start_y),
+                    Page::Integration => draw_integration_page(app, frame, body, x, w, start_y),
+                    Page::Shortcuts => draw_shortcuts_page(app, frame, body, x, w, start_y),
+                    Page::About => draw_about_page(app, frame, body, x, w, start_y),
                 }
-                Page::Agent => draw_agent_page(app, frame, body, x, w, start_y),
-                Page::Integration => draw_integration_page(app, frame, body, x, w, start_y),
-                Page::Shortcuts => draw_shortcuts_page(app, frame, body, x, w, start_y),
-                Page::About => draw_about_page(app, frame, body, x, w, start_y),
             }
+        });
+        let content_h = (end_y + app.settings.scroll) - body.y + SETTINGS_BOTTOM;
+        app.settings.max_scroll = (content_h - body.h).max(0.0);
+        if app.settings.scroll > app.settings.max_scroll {
+            app.settings.scroll = app.settings.max_scroll;
         }
-    });
-
-    let content_h = (end_y + app.settings.scroll) - body.y + SETTINGS_BOTTOM;
-    app.settings.max_scroll = (content_h - body.h).max(0.0);
-    if app.settings.scroll > app.settings.max_scroll {
-        app.settings.scroll = app.settings.max_scroll;
-    }
+        content_h
+    } else {
+        // 局部帧未命中正文区：沿用上一帧滚动范围，不执行整页布局/绘制。
+        app.settings.max_scroll + body.h
+    };
 
     // 右侧滚动条（对齐 Winc：平时宽 SCROLLBAR_THUMB，悬停/按住拖动时平滑加粗至 SCROLLBAR_THUMB_ACTIVE）。
     let sb_w = winc_theme::SCROLLBAR_THUMB;
-    draw_thin_scrollbar(
-        app,
-        frame,
-        content_h,
-        24.0,
-        ScrollbarSpec {
-            target: crate::app::geometry::ScrollbarTarget::Settings,
-            track: Rect::new(
-                body.right() - sb_w - winc_theme::SCROLLBAR_INSET,
-                body.y,
-                sb_w,
-                body.h,
-            ),
-            hit_right: body.right(),
-            scroll: app.settings.scroll,
-            max_scroll: app.settings.max_scroll,
-            clip: card,
-        },
+    let sb_track = Rect::new(
+        body.right() - sb_w - winc_theme::SCROLLBAR_INSET,
+        body.y,
+        sb_w,
+        body.h,
     );
+    if !partial || frame.damaged(sb_track.inset(-4.0, 0.0)) {
+        draw_thin_scrollbar(
+            app,
+            frame,
+            content_h,
+            24.0,
+            ScrollbarSpec {
+                target: crate::app::geometry::ScrollbarTarget::Settings,
+                track: sb_track,
+                hit_right: body.right(),
+                scroll: app.settings.scroll,
+                max_scroll: app.settings.max_scroll,
+                clip: card,
+            },
+        );
+    }
 
     // 设置页键盘焦点的可见指示环；焦点位于文本输入框时由输入框自身描边承担。
     let keyboard_focus_active = app.settings.keyboard_hit.is_some()
@@ -373,15 +641,22 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     if keyboard_focus_active
         && let Some(focused) = app.settings.keyboard_hit
         && let Some(&(rect, _)) = app.settings.hits.iter().find(|(_, hit)| *hit == focused)
+        && (!partial || frame.damaged(rect.inset(-4.0, -4.0)))
     {
         let ring = Stroke::rounded_rect(rect.inset(-1.5, -1.5), RADIUS_ROW + 1.5);
         frame.stroke(&ring, 2.0, p.accent, card);
     }
 
     // 卡片本体与（浮层模式下的）遮罩兜底命中。
-    app.settings.hits.push((card, Hit::Card));
-    if !standalone {
-        app.settings.hits.push((full, Hit::Backdrop));
+    if !partial {
+        app.settings.hits.push((card, Hit::Card));
+        if !standalone {
+            app.settings.hits.push((full, Hit::Backdrop));
+        }
+    }
+    if let Some(old_hits) = saved_hits {
+        let scratch = std::mem::replace(&mut app.settings.hits, old_hits);
+        app.runtime_caches.render_cache.scratch.settings_hits_discard = scratch;
     }
 }
 
@@ -404,7 +679,9 @@ fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rec
 /// 绘制分组小标题。
 fn draw_heading(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, w: f32, title: &str, clip: Rect) -> f32 {
     let rect = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET, SETTINGS_TITLE);
-    ui_text_small(frame, app, rect.x, rect, title, app.theme_state.palette.text_dim, clip);
+    if rect_visible_in(rect, clip) && (!app.is_partial_frame() || frame.damaged(rect)) {
+        ui_text_small(frame, app, rect.x, rect, title, app.theme_state.palette.text_dim, clip);
+    }
     rect.bottom()
 }
 
@@ -663,17 +940,24 @@ fn draw_setting_group(
     let p = &*palette;
     let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
+    let partial = app.is_partial_frame();
     let total_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
     let group = Rect::new(x, y, w, total_h);
-    frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
+    if rect_visible_in(group, clip) && (!partial || frame.damaged(group)) {
+        frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
+    }
     let mut ry = y;
     for (i, &key) in keys.iter().enumerate() {
         let h = setting_row_height(key);
         let row = Rect::new(x, ry, w, h);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
+        if rect_visible_in(row, clip)
+            && (!partial || frame.damaged(row.inset(-1.0, -1.0)))
+        {
+            if i > 0 {
+                draw_separator(frame, p, x, row.y, w, clip);
+            }
+            draw_setting_row(app, frame, row, key, clip);
         }
-        draw_setting_row(app, frame, row, key, clip);
         ry += h;
     }
     group.bottom()
@@ -687,6 +971,16 @@ fn draw_setting_row(
     key: SettingKey,
     clip: Rect,
 ) {
+    let visible = row.intersect(clip);
+    if visible.w <= 0.0 || visible.h <= 0.0 {
+        return;
+    }
+    if app.is_partial_frame() && !frame.damaged(row.inset(-1.0, -1.0)) {
+        return;
+    }
+    if !app.is_partial_frame() {
+        app.runtime_caches.render_cache.settings_row_rects.push((key, visible));
+    }
     let label = key.spec().title;
     let meta = RowMeta::new(row, clip, label, Some(key));
     match key.control() {

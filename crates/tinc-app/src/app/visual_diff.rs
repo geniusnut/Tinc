@@ -117,6 +117,7 @@ impl VisualDiffSlot {
 pub(crate) struct VisualDiff {
     pub(crate) header: VisualDiffSlot,
     pub(crate) sidebar: VisualDiffSlot,
+    pub(crate) settings: VisualDiffSlot,
     /// 本次视觉差分已更新基准，随后发生的整帧绘制可复用该基准而无需立即失效。
     primed: bool,
 }
@@ -141,6 +142,7 @@ impl VisualDiff {
     pub(crate) fn invalidate(&mut self) {
         self.header.invalidate();
         self.sidebar.invalidate();
+        self.settings.invalidate();
         self.primed = false;
     }
 }

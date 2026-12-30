@@ -51,6 +51,24 @@ pub(crate) struct ProbeState {
     pub(crate) pending_connect_menu: Option<PendingConnectPopup>,
 }
 
+/// 高频滚动重绘请求的作用域类别；同一帧间隔内多次事件合并为一次分发。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollRedrawKind {
+    /// 终端视口滚动（保留 `scroll_blit` 基线，走局部像素搬移规划）。
+    Terminal,
+    /// 设置正文滚动（整帧重建命中表，仅提交单矩形光栅脏区）。
+    Settings,
+    /// 其他滚动区域（标签栏、Agent 侧栏、命令面板、确认框详情等通用重绘）。
+    Other,
+}
+
+impl ScrollRedrawKind {
+    /// 合并同一帧间隔内的多个滚动来源；同类保持原路径，混合来源升级为通用整帧重绘。
+    pub(crate) fn merge(self, other: Self) -> Self {
+        if self == other { self } else { Self::Other }
+    }
+}
+
 /// 渲染帧、防抖写盘、输入滚动与后台拉起等运行时定时状态。
 #[derive(Debug, Default)]
 pub(crate) struct RuntimeTimers {
@@ -70,8 +88,15 @@ pub(crate) struct RuntimeTimers {
     pub(crate) pty_redraw_at: Option<Instant>,
     /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
     pub(crate) pty_pending_redraw: bool,
+    /// 高频滚动事件合并后的下一帧重绘截止时刻（跨平台定时唤醒，首选显示器刷新间隔）。
+    pub(crate) scroll_redraw_at: Option<Instant>,
+    /// 当前帧间隔内累计的滚动重绘类别；不同区域混合时升级为 `Other`。
+    pub(crate) scroll_pending: Option<ScrollRedrawKind>,
     /// 当前帧待提交的局部脏区集合（默认 `None` 表示整帧；任何非局部重绘请求会升级为 `Full`）。
     pub(crate) frame_damage: super::frame_damage::FrameDamage,
+    /// 整帧视图重建（完整命中表刷新）时仅提交给渲染器的单矩形光栅脏区。
+    /// 用于设置页滚动：视图层保持整帧重建、不做命中表增量维护，只裁掉卡片/正文外的光栅与背景恢复。
+    pub(crate) raster_damage_override: Option<cpui_render::Rect>,
     /// 上次 `renderer.draw` 返回 `false`（呈现缓冲忙）后安排的重试重绘时刻。
     pub(crate) retry_redraw_at: Option<Instant>,
     /// 上次绘制转菊花时的步进序号（CPUI 式 8 步/圈节拍，用于只在步进边界重绘）。
@@ -459,6 +484,10 @@ pub(crate) struct RenderCache {
     pub(crate) activity: super::activity::ActivityRegistry,
     /// 顶栏/侧栏行级视觉差分缓存。
     pub(crate) visual_diff: super::visual_diff::VisualDiff,
+    /// 设置页当前页可见的通用设置行 `(key, rect)`，由整帧绘制时记录供行级视觉差分复用。
+    pub(crate) settings_row_rects: Vec<(crate::app::settings::SettingKey, Rect)>,
+    /// 最近一次整帧设置页绘制时的布局几何签名（页面/搜索/滚动/窗口/主题/字号/语言）。
+    pub(crate) settings_row_layout_geom: Option<u64>,
     /// 终端视口像素搬移与单窗格局部行增量重绘状态。
     pub(crate) scroll_blit: super::scroll_blit::ScrollBlitState,
     /// 按需启用的渲染性能采样器（`TINC_PERF`）。

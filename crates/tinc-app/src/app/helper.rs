@@ -1005,11 +1005,20 @@ impl TincApp {
         if self.poll_palette_dir_scan() {
             other_polled = true;
         }
+        let settings_visible = self.settings.open || self.window_host.flags.is_settings_window;
         if self.settings.poll_probe() {
-            other_polled = true;
+            if settings_visible {
+                self.try_queue_visual_diff();
+            } else {
+                other_polled = true;
+            }
         }
         if self.settings.poll_action() {
-            other_polled = true;
+            if settings_visible {
+                self.try_queue_visual_diff();
+            } else {
+                other_polled = true;
+            }
         }
         let probe_gen = links::link_probe_gen();
         if probe_gen != self.runtime_caches.last_link_probe_gen {

@@ -145,6 +145,11 @@ pub(super) fn draw_local_keep_alive_row(
     label: &str,
     clip: Rect,
 ) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     let current = app.prefs_state.prefs.local_keep_alive;
     draw_three_segment_row(
         app,
@@ -170,6 +175,11 @@ pub(super) fn draw_pty_daemon_status_row(
     row: Rect,
     clip: Rect,
 ) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     use std::fmt::Write as _;
 
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
@@ -252,6 +262,11 @@ pub(super) fn draw_pty_daemon_status_row(
 
 #[cfg(target_os = "macos")]
 pub(super) fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let is_default = app.settings.default_terminal;
@@ -286,6 +301,11 @@ pub(super) fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, ro
 
 #[cfg(target_os = "macos")]
 pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     use crate::shell_command::InstallStatus;
 
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
@@ -362,6 +382,11 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
 }
 
 pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     let display: std::borrow::Cow<'static, str> = match app
         .config
         .terminal_shell
@@ -399,6 +424,11 @@ pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: 
 }
 
 pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     let display = match app
         .config
         .terminal_start_folder
@@ -426,6 +456,11 @@ pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: R
 
 /// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。
 fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let end = ui_text(
@@ -470,6 +505,11 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
 
 /// 绘制统一标准 Agent Skill 行（`~/.agents/skills/tinc/SKILL.md` 安装/卸载）。
 fn draw_agent_skill_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    if !rect_visible_in(row, clip)
+        || (app.is_partial_frame() && !frame.damaged(row))
+    {
+        return;
+    }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let end = ui_text(

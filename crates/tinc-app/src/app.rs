@@ -232,6 +232,8 @@ pub(crate) struct ScratchState {
     pub(crate) header_hits_discard: Vec<(cpui_render::Rect, HeaderHit)>,
     /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
     pub(crate) marks: Vec<(usize, usize, cpui_render::Color)>,
+    /// 设置页局部帧绘制时替换 `settings.hits` 的丢弃缓冲（整帧重建后才替换回正式命中表）。
+    pub(crate) settings_hits_discard: Vec<(cpui_render::Rect, crate::app::settings::Hit)>,
     /// 当前帧声明给 `Renderer::base_next_frame` / `Frame::base` 的不透明窗格底色列表。
     pub(crate) base_surfaces: Vec<(cpui_render::Rect, cpui_render::Color)>,
 }
