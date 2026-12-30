@@ -364,3 +364,69 @@ fn handle_connection(
     let _ = stream.write_all(b"\n");
     let _ = stream.flush();
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn send_and_read(
+        payload: &[u8],
+        dispatch: impl Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync + 'static,
+    ) -> String {
+        let (mut client, server) = UnixStream::pair().expect("UnixStream::pair");
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = client.set_write_timeout(Some(Duration::from_secs(5)));
+        let handler = std::thread::spawn(move || {
+            handle_connection(server, &dispatch);
+        });
+        let data = payload.to_vec();
+        let mut writer = client.try_clone().expect("try_clone");
+        let writer_h = std::thread::spawn(move || {
+            let _ = writer.write_all(&data);
+            let _ = writer.flush();
+            let _ = writer.shutdown(std::net::Shutdown::Write);
+        });
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).expect("read response");
+        let _ = writer_h.join();
+        handler.join().expect("handler thread ok");
+        resp
+    }
+
+    #[test]
+    fn handle_connection_rejects_oversized_line() {
+        let oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 1];
+        let resp = send_and_read(&oversized, |_req, _tx| {
+            panic!("dispatch must not be called for oversized line");
+        });
+        assert!(resp.contains(r#""ok":false"#), "resp={resp}");
+        assert!(resp.contains("request_too_large"), "resp={resp}");
+    }
+
+    #[test]
+    fn handle_connection_returns_json_error_for_malformed_or_unknown_op() {
+        let bad_json = send_and_read(b"{not valid json\n", |_req, _tx| {
+            panic!("dispatch must not be called for malformed json");
+        });
+        assert!(bad_json.contains(r#""ok":false"#), "resp={bad_json}");
+
+        let unknown_op = send_and_read(b"{\"op\":\"no_such_op\"}\n", |_req, _tx| {
+            panic!("dispatch must not be called for unknown op");
+        });
+        assert!(unknown_op.contains(r#""ok":false"#), "resp={unknown_op}");
+    }
+
+    #[test]
+    fn handle_connection_ignores_empty_request_and_dispatches_valid_ls() {
+        let empty = send_and_read(b"   \n", |_req, _tx| {
+            panic!("dispatch must not be called for empty line");
+        });
+        assert!(empty.is_empty(), "expected empty reply, got: {empty:?}");
+
+        let ok = send_and_read(b"{\"op\":\"ls\"}\n", |req, tx| {
+            assert!(matches!(req, IpcRequest::List));
+            let _ = tx.send(r#"{"ok":true,"panes":[]}"#.to_owned());
+        });
+        assert_eq!(ok.trim(), r#"{"ok":true,"panes":[]}"#);
+    }
+}

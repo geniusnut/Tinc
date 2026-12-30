@@ -15,6 +15,14 @@ path = "src/lib.rs"
 name = "tinc-pty"
 path = "src/main.rs"
 
+[[bench]]
+name = "protocol_throughput"
+harness = false
+
+[[bench]]
+name = "vt_throughput"
+harness = false
+
 [dependencies]
 winc-pty.workspace = true
 winc-version.workspace = true

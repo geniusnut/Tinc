@@ -1,11 +1,13 @@
-//! Tinc 独立仓开发与打包自动化（`cargo xtask <tinc-app | tinc-dmg | linux-install | linux-uninstall | remote-pack | agent-icons | winc-check | winc-diff | winc-mark | check-links>`）。
+//! Tinc 独立仓开发与打包自动化（`cargo xtask <tinc-app | tinc-dmg | linux-install | linux-uninstall | remote-pack | agent-icons | winc-check | winc-diff | winc-mark | perf-check | e2e | check-links>`）。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod agent_icons;
 mod dmg;
+mod e2e;
 mod linux;
+mod perf_check;
 mod remote_pack;
 mod tinc_dmg;
 mod winc_upstream;
@@ -31,8 +33,12 @@ fn main() -> ExitCode {
             .and_then(|opts| winc_upstream::diff(&root(), opts)),
         Some("winc-mark") => winc_upstream::parse_mark_options(&args[1..])
             .and_then(|sha| winc_upstream::mark(&root(), sha)),
+        Some("perf-check") => perf_check::parse_options(&args[1..])
+            .and_then(|opts| perf_check::run(&root(), opts)),
+        Some("e2e") => e2e::parse_options(&args[1..])
+            .and_then(|opts| e2e::run(&root(), opts)),
         Some("check-links") => check_links(),
-        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | remote-pack [--target <triple>] [--no-build] [--output <path>] | agent-icons | winc-check [--markdown] [--no-fetch] | winc-diff [--no-fetch] <sha...> | winc-mark [sha] | check-links>".into()),
+        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | remote-pack [--target <triple>] [--no-build] [--output <path>] | agent-icons | winc-check [--markdown] [--no-fetch] | winc-diff [--no-fetch] <sha...> | winc-mark [sha] | perf-check [--from-log <path> | --live] [--tinc <bin>] [--socket <sock>] [--log <path>] [--scenarios <list>] [--max-draw-p95 <ms>] [--max-redraw-p95 <ms>] [--max-slow <n>] [--max-skip <n>] [--min-partial-ratio <f>] [--markdown] | e2e [--tinc <bin>] [--socket <sock>] [--mcp-only] [--case <name>] | check-links>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
