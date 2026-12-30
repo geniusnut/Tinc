@@ -485,6 +485,42 @@ impl ShortcutGroup {
     }
 }
 
+/// 「终端应用优先」开启时仍保留给 Tinc 自己的终端/窗口管理与剪贴板动作。
+pub(crate) const fn is_reserved_in_application_priority(action: ShortcutAction) -> bool {
+    matches!(
+        action,
+        ShortcutAction::OpenSettings
+            | ShortcutAction::NewWindow
+            | ShortcutAction::CloseWindow
+            | ShortcutAction::NewTab
+            | ShortcutAction::ReopenClosedTab
+            | ShortcutAction::ClosePane
+            | ShortcutAction::SplitRight
+            | ShortcutAction::SplitDown
+            | ShortcutAction::ToggleZoomPane
+            | ShortcutAction::EqualizeSplits
+            | ShortcutAction::SwapPaneNext
+            | ShortcutAction::DetachPane
+            | ShortcutAction::PrevTab
+            | ShortcutAction::NextTab
+            | ShortcutAction::PrevPane
+            | ShortcutAction::NextPane
+            | ShortcutAction::FocusPaneLeft
+            | ShortcutAction::FocusPaneRight
+            | ShortcutAction::FocusPaneUp
+            | ShortcutAction::FocusPaneDown
+            | ShortcutAction::ResizePaneLeft
+            | ShortcutAction::ResizePaneRight
+            | ShortcutAction::ResizePaneUp
+            | ShortcutAction::ResizePaneDown
+            | ShortcutAction::ToggleBroadcastInput
+            | ShortcutAction::ToggleLockPane
+            | ShortcutAction::ToggleAgentPanel
+            | ShortcutAction::Copy
+            | ShortcutAction::Paste
+    )
+}
+
 /// 快捷键生效作用域。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShortcutScope {

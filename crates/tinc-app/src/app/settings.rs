@@ -176,6 +176,7 @@ impl Page {
                     K::TermFontWeight,
                     K::TermLineHeight,
                     K::TermPadding,
+                    K::TerminalFontFeatures,
                 ],
             },
             SettingSection {
@@ -183,6 +184,7 @@ impl Page {
                 items: &[
                     K::CursorStyle,
                     K::CursorBlinking,
+                    K::TerminalTheme,
                     K::Contrast,
                     K::BoldBright,
                 ],
@@ -203,9 +205,14 @@ impl Page {
                 K::CloseOnCleanExit,
             ],
         };
+        const TERMINAL_BEHAVIOR_SECTION: SettingSection = SettingSection {
+            title: SectionTitle::Tr("行为", "Behavior"),
+            items: &[K::TerminalApplicationPriority],
+        };
         const TERMINAL_SECTIONS_MAC: &[SettingSection] = &[
             TERMINAL_SHELL_SECTION,
             TERMINAL_SESSION_SECTION,
+            TERMINAL_BEHAVIOR_SECTION,
             SettingSection {
                 title: SectionTitle::Tr("下拉终端", "Quick Terminal"),
                 items: &[
@@ -220,6 +227,7 @@ impl Page {
         const TERMINAL_SECTIONS_OTHER: &[SettingSection] = &[
             TERMINAL_SHELL_SECTION,
             TERMINAL_SESSION_SECTION,
+            TERMINAL_BEHAVIOR_SECTION,
         ];
 
         const INTERACTION_SECTIONS_MAC: &[SettingSection] = &[
@@ -390,10 +398,14 @@ pub(crate) enum SettingKey {
     CursorStyle,
     /// 终端光标闪烁。
     CursorBlinking,
+    /// 终端配色跟随主题或固定浅/深色。
+    TerminalTheme,
     /// 终端行高比例（90%–160%）。
     TermLineHeight,
     /// 终端窗格内边距（0–32 px）。
     TermPadding,
+    /// 终端 OpenType 字体特性。
+    TerminalFontFeatures,
     /// 回滚缓冲行数。
     Scrollback,
     /// 最低对比度保护。
@@ -426,6 +438,8 @@ pub(crate) enum SettingKey {
     RestoreOutput,
     /// 关闭忙碌终端前确认。
     ConfirmClose,
+    /// 终端应用优先（快捷键优先交给终端程序）。
+    TerminalApplicationPriority,
     /// 命令正常退出（退出码 0）后自动关闭窗格。
     CloseOnCleanExit,
     /// OSC 52 控制序列写入剪贴板的权限策略。
@@ -490,8 +504,10 @@ pub(crate) const ALL_SETTINGS: &[SettingKey] = &[
     SettingKey::TermFontWeight,
     SettingKey::CursorStyle,
     SettingKey::CursorBlinking,
+    SettingKey::TerminalTheme,
     SettingKey::TermLineHeight,
     SettingKey::TermPadding,
+    SettingKey::TerminalFontFeatures,
     SettingKey::Scrollback,
     SettingKey::Contrast,
     SettingKey::BoldBright,
@@ -504,6 +520,7 @@ pub(crate) const ALL_SETTINGS: &[SettingKey] = &[
     SettingKey::RestoreSession,
     SettingKey::RestoreOutput,
     SettingKey::ConfirmClose,
+    SettingKey::TerminalApplicationPriority,
     SettingKey::CloseOnCleanExit,
     SettingKey::Osc52Write,
     SettingKey::BellMode,
@@ -563,6 +580,8 @@ pub(crate) enum Hit {
     TermLineHeight(bool),
     /// 终端内边距 `-` / `+`。
     TermPadding(bool),
+    /// 点击终端字体特性输入框。
+    TerminalFontFeaturesInput,
     /// 回滚行数 `-` / `+`。
     Scrollback(bool),
     /// 最低对比度 `-` / `+`。
@@ -591,6 +610,8 @@ pub(crate) enum Hit {
     RestoreOutput,
     /// 关闭忙碌终端确认开关。
     ConfirmClose,
+    /// 终端应用优先开关。
+    TerminalApplicationPriority,
     /// 正常退出后自动关闭窗格开关。
     CloseOnCleanExit,
     /// 切换本地后台保活策略（关闭 / 仅活跃 / 全部）。
@@ -693,6 +714,7 @@ impl Hit {
                 | Hit::RestoreSession
                 | Hit::RestoreOutput
                 | Hit::ConfirmClose
+                | Hit::TerminalApplicationPriority
                 | Hit::CloseOnCleanExit
                 | Hit::QuickTerminalAnimate
                 | Hit::QuickTerminalHideOnBlur
@@ -755,6 +777,8 @@ pub(crate) enum SettingsTextField {
     Search,
     /// 「Agent」页的附加 CLI 参数输入框。
     AgentExtraArgs,
+    /// 「外观」页的终端 OpenType 字体特性输入框。
+    TerminalFontFeatures,
     /// 「Agent」页自定义 Agent 行内重命名输入框。
     CustomAgentRename,
     /// 字重步进项的数值直接编辑输入框。
@@ -767,6 +791,7 @@ impl SettingsTextField {
         match self {
             Self::Search => Hit::Search,
             Self::AgentExtraArgs => Hit::AgentExtraArgsInput,
+            Self::TerminalFontFeatures => Hit::TerminalFontFeaturesInput,
             Self::CustomAgentRename => Hit::CustomAgentRenameInput,
             Self::StepperValue(key) => Hit::StepperValueInput(key),
         }
@@ -923,6 +948,8 @@ pub(crate) struct SettingsUi {
     pub search: TextField,
     /// 「Agent」页的附加 CLI 参数输入框（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
     pub agent_extra_args: TextField,
+    /// 「外观」页的终端字体特性输入框。
+    pub terminal_font_features: TextField,
     /// 「Agent」页正在行内重命名的自定义 Agent 下标。
     pub custom_agent_rename_idx: Option<usize>,
     /// 「Agent」页自定义 Agent 行内重命名输入框。
@@ -1012,6 +1039,7 @@ impl Default for SettingsUi {
             page: Page::Appearance,
             search: TextField::default(),
             agent_extra_args: TextField::default(),
+            terminal_font_features: TextField::default(),
             custom_agent_rename_idx: None,
             custom_agent_rename: TextField::default(),
             scroll: 0.0,
@@ -1079,6 +1107,7 @@ impl SettingsUi {
         Some(match field {
             SettingsTextField::Search => &self.search,
             SettingsTextField::AgentExtraArgs => &self.agent_extra_args,
+            SettingsTextField::TerminalFontFeatures => &self.terminal_font_features,
             SettingsTextField::CustomAgentRename => &self.custom_agent_rename,
             SettingsTextField::StepperValue(_) => &self.stepper_value,
         })
@@ -1092,6 +1121,7 @@ impl SettingsUi {
         Some(match field {
             SettingsTextField::Search => &mut self.search,
             SettingsTextField::AgentExtraArgs => &mut self.agent_extra_args,
+            SettingsTextField::TerminalFontFeatures => &mut self.terminal_font_features,
             SettingsTextField::CustomAgentRename => &mut self.custom_agent_rename,
             SettingsTextField::StepperValue(_) => &mut self.stepper_value,
         })

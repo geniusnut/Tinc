@@ -136,6 +136,13 @@ impl TincApp {
             let (min_w, min_h) = settings_window_min(zoom);
             window.set_min_inner_size(Some(winit::dpi::LogicalSize::new(min_w, min_h)));
         }
+        if self.focus
+            != Focus::SettingsField(settings::SettingsTextField::TerminalFontFeatures)
+        {
+            self.settings
+                .terminal_font_features
+                .set_text(self.config.terminal_font_features.as_deref().unwrap_or(""));
+        }
         self.settings.invalidate_backdrop();
         self.measure_fonts();
         self.place_traffic_lights();
@@ -544,10 +551,14 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 提交当前持有焦点的设置页单行输入框（`附加 CLI 参数` 或自定义 Agent 重命名）。
+    /// 提交当前持有焦点的设置页单行输入框（附加 CLI 参数、自定义 Agent 重命名、终端字体特性等）。
     pub(super) fn commit_active_settings_field(&mut self) {
         if self.focus == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
             self.commit_agent_extra_args();
+        } else if self.focus
+            == Focus::SettingsField(settings::SettingsTextField::TerminalFontFeatures)
+        {
+            self.commit_terminal_font_features();
         } else if self.focus
             == Focus::SettingsField(settings::SettingsTextField::CustomAgentRename)
         {
@@ -602,6 +613,30 @@ impl TincApp {
         self.settings
             .agent_extra_args
             .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
+    }
+
+    /// 提交设置页「终端字体特性」输入框；空值回退为 `None`，无效项目拒绝并还原已保存值。
+    pub(super) fn commit_terminal_font_features(&mut self) {
+        let raw = self.settings.terminal_font_features.text().trim().to_owned();
+        let valid = raw.is_empty()
+            || winc_config::parse_font_features(Some(raw.as_str())).len()
+                == raw.split(',').count();
+        if !valid {
+            self.cancel_terminal_font_features_edit();
+            return;
+        }
+        self.settings.terminal_font_features.set_text(&raw);
+        let next = (!raw.is_empty()).then_some(raw);
+        if self.config.terminal_font_features != next {
+            self.config.terminal_font_features = next;
+            self.save_config();
+        }
+    }
+
+    /// 取消设置页「终端字体特性」编辑并还原为当前已保存的值。
+    pub(super) fn cancel_terminal_font_features_edit(&mut self) {
+        let current = self.config.terminal_font_features.clone().unwrap_or_default();
+        self.settings.terminal_font_features.set_text(&current);
     }
 
     /// 提交字重步进数值直接编辑；不是数字或超出范围时保留原来的字重并退出编辑。

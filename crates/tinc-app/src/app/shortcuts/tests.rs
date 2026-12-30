@@ -485,3 +485,30 @@ fn global_and_in_app_duplicate_shortcuts_are_deduplicated_in_enum_order() {
     assert_eq!(map.chord(ShortcutAction::ToggleQuickTerminal), None);
     assert!(map.label(ShortcutAction::ToggleQuickTerminal).is_empty());
 }
+
+#[test]
+fn terminal_application_priority_keeps_management_and_clipboard_actions() {
+    use super::{is_reserved_in_application_priority, ShortcutAction};
+    for action in [
+        ShortcutAction::OpenSettings,
+        ShortcutAction::NewTab,
+        ShortcutAction::ClosePane,
+        ShortcutAction::PrevTab,
+        ShortcutAction::NextTab,
+        ShortcutAction::Copy,
+        ShortcutAction::Paste,
+    ] {
+        assert!(is_reserved_in_application_priority(action), "{action:?}");
+    }
+    for action in [
+        ShortcutAction::Find,
+        ShortcutAction::GlobalFind,
+        ShortcutAction::ShowCommands,
+        ShortcutAction::PrevBlock,
+        ShortcutAction::ScrollPageUp,
+        ShortcutAction::OpenInlineAgent,
+        ShortcutAction::ZoomIn,
+    ] {
+        assert!(!is_reserved_in_application_priority(action), "{action:?}");
+    }
+}

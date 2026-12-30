@@ -121,6 +121,12 @@ impl TincApp {
                     {
                         self.commit_agent_extra_args();
                     }
+                    settings::SettingsTextField::TerminalFontFeatures
+                        if hit
+                            != settings::Hit::Reset(settings::SettingKey::TerminalFontFeatures) =>
+                    {
+                        self.commit_terminal_font_features();
+                    }
                     settings::SettingsTextField::CustomAgentRename => {
                         self.commit_custom_agent_rename();
                     }

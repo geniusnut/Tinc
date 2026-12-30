@@ -1176,14 +1176,14 @@ impl TincApp {
                 }
             }
             SubPickerKind::NewShellTab => {
-                for choice in &self.runtime_caches.probes.shells {
+                for choice in self.effective_shells() {
                     items.push((
                         choice.name.clone(),
                         choice.program.clone(),
                         false,
                         SubPickerAction::NewShell {
-                            program: choice.program.clone(),
-                            args: choice.args.clone(),
+                            program: choice.program,
+                            args: choice.args,
                         },
                     ));
                 }

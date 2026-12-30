@@ -178,7 +178,9 @@ impl TincApp {
             return;
         }
         let chord = KeyChord::from_winit(event, m);
-        if chord.is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::OpenSettings, c)) {
+        if chord.is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::OpenSettings, c))
+            && !self.terminal_application_priority_yields_action(ShortcutAction::OpenSettings, m)
+        {
             if self.window_host.flags.is_settings_window || self.settings.open {
                 self.close_settings();
             } else {
@@ -302,6 +304,12 @@ impl TincApp {
                             self.request_redraw();
                             return;
                         }
+                        settings::SettingsTextField::TerminalFontFeatures => {
+                            self.cancel_terminal_font_features_edit();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
                         settings::SettingsTextField::CustomAgentRename => {
                             self.settings.clear_custom_agent_rename();
                             self.set_focus(Focus::Terminal);
@@ -341,6 +349,12 @@ impl TincApp {
                     match field_kind {
                         settings::SettingsTextField::AgentExtraArgs => {
                             self.commit_agent_extra_args();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::TerminalFontFeatures => {
+                            self.commit_terminal_font_features();
                             self.set_focus(Focus::Terminal);
                             self.request_redraw();
                             return;
@@ -430,6 +444,7 @@ impl TincApp {
             && event.logical_key == Key::Named(NamedKey::Enter)
             && self.ime.preedit.is_empty()
             && chord.is_none_or(|c| self.prefs_state.shortcuts.lookup(c, ShortcutScope::Terminal).is_none())
+            && !self.terminal_application_priority_yields_key(m)
         {
             self.execute_header_hit(HeaderHit::ErrorAction);
             return;
@@ -458,6 +473,7 @@ impl TincApp {
         if allow_shortcut {
             if let Some(c) = chord
                 && let Some(action) = self.prefs_state.shortcuts.lookup(c, ShortcutScope::Terminal)
+                && !self.terminal_application_priority_yields_action(action, m)
                 && self.execute_shortcut_action(action)
             {
                 return;
@@ -467,6 +483,7 @@ impl TincApp {
                 && !m.alt_key()
                 && !m.control_key()
                 && m.shift_key()
+                && !self.terminal_application_priority_yields_key(m)
                 && matches!(
                     &event.logical_key,
                     Key::Named(NamedKey::Home | NamedKey::End)
@@ -525,7 +542,8 @@ impl TincApp {
             return;
         }
         // 终端行首 `?` / `？` 触发行内无交互 Agent 快捷指令（不向 PTY 发送 `?`）。
-        if !m.control_key()
+        if !self.terminal_application_priority_active()
+            && !m.control_key()
             && !m.alt_key()
             && !m.super_key()
             && super::inline_agent::is_question_key_event(event)

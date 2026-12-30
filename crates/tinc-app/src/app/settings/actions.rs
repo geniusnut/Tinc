@@ -46,6 +46,13 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
         SettingKey::CursorBlinking => config.terminal_cursor_blinking == Some(false),
         SettingKey::TermLineHeight => prefs.terminal_line_height != 100,
         SettingKey::TermPadding => prefs.terminal_padding != 8,
+        SettingKey::TerminalFontFeatures => config
+            .terminal_font_features
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        SettingKey::TerminalTheme => config
+            .terminal_theme
+            .is_some_and(|v| v != ThemeChoice::Auto),
         SettingKey::Scrollback => config.terminal_scrollback.is_some_and(|v| v != 10_000),
         SettingKey::Contrast => config
             .terminal_minimum_contrast
@@ -74,6 +81,7 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
         SettingKey::RestoreSession => config.terminal_restore_session == Some(false),
         SettingKey::RestoreOutput => config.terminal_restore_output == Some(false),
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
+        SettingKey::TerminalApplicationPriority => config.terminal_application_priority == Some(true),
         SettingKey::CloseOnCleanExit => !prefs.close_on_clean_exit,
         SettingKey::Osc52Write => prefs.osc52_write != Osc52Policy::Ask,
         SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
@@ -447,6 +455,14 @@ pub(crate) fn apply_hit(
                 HitEffect::FocusField(SettingsTextField::AgentExtraArgs)
             }
         }
+        Hit::TerminalFontFeaturesInput => {
+            HitEffect::FocusField(SettingsTextField::TerminalFontFeatures)
+        }
+        Hit::TerminalApplicationPriority => {
+            let on = config.terminal_application_priority == Some(true);
+            config.terminal_application_priority = Some(!on);
+            HitEffect::ConfigChanged
+        }
         Hit::RenameCustomAgent(idx) => {
             if ui.custom_agent_rename_idx == Some(idx) {
                 if commit_custom_agent_rename_in(ui, prefs) {
@@ -528,6 +544,11 @@ pub(crate) fn apply_hit(
                     prefs.terminal_padding = 8;
                     return HitEffect::PrefsChanged;
                 }
+                SettingKey::TerminalFontFeatures => {
+                    config.terminal_font_features = None;
+                    ui.terminal_font_features.set_text("");
+                }
+                SettingKey::TerminalTheme => config.terminal_theme = None,
                 SettingKey::Scrollback => config.terminal_scrollback = None,
                 SettingKey::Contrast => config.terminal_minimum_contrast = None,
                 SettingKey::DefaultShell => config.terminal_shell = None,
@@ -550,6 +571,9 @@ pub(crate) fn apply_hit(
                 SettingKey::RestoreSession => config.terminal_restore_session = None,
                 SettingKey::RestoreOutput => config.terminal_restore_output = None,
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
+                SettingKey::TerminalApplicationPriority => {
+                    config.terminal_application_priority = None;
+                }
                 SettingKey::CloseOnCleanExit => {
                     prefs.close_on_clean_exit = true;
                     return HitEffect::PrefsChanged;
@@ -889,6 +913,14 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 (t!("settings-terminal-option-as-meta-none"), cur == OptionAsMeta::None),
             ]
         }
+        SettingKey::TerminalTheme => {
+            let cur = config.terminal_theme.unwrap_or(ThemeChoice::Auto);
+            vec![
+                (tr("跟随主题", "Follow Theme"), cur == ThemeChoice::Auto),
+                (tr("浅色", "Light"), cur == ThemeChoice::Light),
+                (tr("深色", "Dark"), cur == ThemeChoice::Dark),
+            ]
+        }
         SettingKey::QuickTerminalPosition => {
             let cur = prefs.quick_terminal_position;
             vec![
@@ -1019,6 +1051,16 @@ pub(crate) fn apply_setting_choice(
                 _ => return HitEffect::None,
             };
             config.option_as_meta = (choice != OptionAsMeta::Left).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::TerminalTheme => {
+            let choice = match index {
+                0 => ThemeChoice::Auto,
+                1 => ThemeChoice::Light,
+                2 => ThemeChoice::Dark,
+                _ => return HitEffect::None,
+            };
+            config.terminal_theme = (choice != ThemeChoice::Auto).then_some(choice);
             HitEffect::ConfigChanged
         }
         SettingKey::QuickTerminalPosition => {

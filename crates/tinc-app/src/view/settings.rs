@@ -322,6 +322,9 @@ pub(crate) fn settings_row_state_hash(app: &App, key: SettingKey) -> u64 {
             SettingKey::InlineAgentExtraArgs => {
                 h.str(app.settings.agent_extra_args.text());
             }
+            SettingKey::TerminalFontFeatures => {
+                h.str(app.settings.terminal_font_features.text());
+            }
             _ => {}
         },
     }
@@ -1042,7 +1045,11 @@ fn draw_command_setting_row(
     key: SettingKey,
 ) {
     if key.is_text_field() {
-        draw_agent_extra_args_row(app, frame, row, clip);
+        if key == SettingKey::TerminalFontFeatures {
+            draw_terminal_font_features_row(app, frame, row, clip);
+        } else {
+            draw_agent_extra_args_row(app, frame, row, clip);
+        }
         return;
     }
     match key {
@@ -1050,6 +1057,30 @@ fn draw_command_setting_row(
         SettingKey::StartFolder => draw_start_folder_row(app, frame, row, clip),
         _ => unreachable!("unsupported command setting"),
     }
+}
+
+/// 绘制「终端字体特性」单行输入框（位于独立设置窗口/浮层的 `SettingsUi` 内）。
+fn draw_terminal_font_features_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    clip: Rect,
+) {
+    draw_text_input_row(
+        app,
+        frame,
+        row,
+        clip,
+        TextInputRow {
+            field: SettingsTextField::TerminalFontFeatures,
+            label: SettingKey::TerminalFontFeatures.spec().title,
+            key: Some(SettingKey::TerminalFontFeatures),
+            placeholder: tr("例如 ss01, -calt, cv01=2", "e.g. ss01, -calt, cv01=2"),
+            max_w: 240.0,
+            width_ratio: 0.48,
+            min_w: 120.0,
+        },
+    );
 }
 
 /// 绘制内联分段选择行（含本地后台保活的带说明三档行）。
@@ -1383,6 +1414,7 @@ fn draw_switch_setting_row(
         SettingKey::RestoreSession => Hit::RestoreSession,
         SettingKey::RestoreOutput => Hit::RestoreOutput,
         SettingKey::ConfirmClose => Hit::ConfirmClose,
+        SettingKey::TerminalApplicationPriority => Hit::TerminalApplicationPriority,
         SettingKey::CloseOnCleanExit => Hit::CloseOnCleanExit,
         SettingKey::QuickTerminalAnimate => Hit::QuickTerminalAnimate,
         SettingKey::QuickTerminalHideOnBlur => Hit::QuickTerminalHideOnBlur,

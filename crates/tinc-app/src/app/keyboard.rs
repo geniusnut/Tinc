@@ -492,6 +492,36 @@ impl TincApp {
         true
     }
 
+    /// 终端应用优先是否在当前终端焦点下生效（macOS 的 Cmd 组合键不参与让出）。
+    fn terminal_application_priority_active(&self) -> bool {
+        self.config.terminal_application_priority == Some(true)
+            && self.focus == Focus::Terminal
+            && !self.settings.open
+            && self.settings.recorder.is_none()
+            && self.window_host.confirm.is_none()
+            && self.window_host.popup_menu.is_none()
+    }
+
+    /// 当前快捷键动作是否应让给终端程序（非保留动作且非 macOS Cmd）。
+    pub(super) fn terminal_application_priority_yields_action(
+        &self,
+        action: ShortcutAction,
+        m: winit::keyboard::ModifiersState,
+    ) -> bool {
+        self.terminal_application_priority_active()
+            && !(cfg!(target_os = "macos") && m.super_key())
+            && !shortcuts::is_reserved_in_application_priority(action)
+    }
+
+    /// 当前普通按键/兜底快捷键是否应让给终端程序（非 macOS Cmd）。
+    pub(super) fn terminal_application_priority_yields_key(
+        &self,
+        m: winit::keyboard::ModifiersState,
+    ) -> bool {
+        self.terminal_application_priority_active()
+            && !(cfg!(target_os = "macos") && m.super_key())
+    }
+
     /// 执行由 `ShortcutMap` 命中的快捷键动作；返回 `false` 表示当前终端状态不消费该键（透传 PTY）。
     pub(super) fn execute_shortcut_action(&mut self, action: ShortcutAction) -> bool {
         match action {
@@ -654,6 +684,9 @@ impl TincApp {
         self.settings
             .agent_extra_args
             .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
+        self.settings
+            .terminal_font_features
+            .set_text(self.config.terminal_font_features.as_deref().unwrap_or(""));
         match self.settings.page {
             settings::Page::Agent => self.ensure_installed_agents_probed(),
             settings::Page::Integration => self.spawn_settings_probe(true, false),
@@ -1307,6 +1340,7 @@ impl TincApp {
         match field {
             settings::SettingsTextField::Search => self.settings.scroll = 0.0,
             settings::SettingsTextField::AgentExtraArgs
+            | settings::SettingsTextField::TerminalFontFeatures
             | settings::SettingsTextField::CustomAgentRename
             | settings::SettingsTextField::StepperValue(_) => {}
         }
@@ -1638,6 +1672,7 @@ mod settings_keyboard_ime_tests {
         for focus in [
             Focus::SettingsField(crate::app::settings::SettingsTextField::Search),
             Focus::SettingsField(crate::app::settings::SettingsTextField::AgentExtraArgs),
+            Focus::SettingsField(crate::app::settings::SettingsTextField::TerminalFontFeatures),
         ] {
             assert!(settings_keyboard_nav_yields_to_ime(focus, "ni"));
             assert!(!settings_keyboard_nav_yields_to_ime(focus, ""));

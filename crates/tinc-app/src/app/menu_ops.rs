@@ -12,6 +12,14 @@ const MENU_GAP: f32 = 4.0;
 pub(super) const MENU_BELOW_OFFSET: f32 = MENU_GAP + MENU_TOP_PADDING;
 
 impl TincApp {
+    /// 当前可用的本机 Shell 列表：探测结果叠加 `terminal.shells` 自定义项。
+    pub(crate) fn effective_shells(&self) -> Vec<ShellChoice> {
+        terminal::merge_custom_shells(
+            &self.runtime_caches.probes.shells,
+            &self.config.terminal_shells,
+        )
+    }
+
     /// 执行顶部菜单栏或右键菜单触发的命令。
     pub fn execute_menu_command(&mut self, cmd: MenuCommand) {
         if self.window_host.confirm.is_some() {
@@ -53,7 +61,8 @@ impl TincApp {
             MenuCommand::NewTab => self.new_tab(self.active_cwd()),
             MenuCommand::ReopenClosedTab => self.reopen_closed_tab(),
             MenuCommand::NewTabWithShell(idx) => {
-                if let Some(choice) = self.runtime_caches.probes.shells.get(idx).cloned() {
+                let choice = self.effective_shells().get(idx).cloned();
+                if let Some(choice) = choice {
                     let cwd = self.active_cwd();
                     self.new_tab_with_shell(cwd, Some((choice.program, choice.args)));
                 }
@@ -126,9 +135,13 @@ impl TincApp {
                 focus => {
                     let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
                     if let Some(raw) = text {
-                        let text: std::borrow::Cow<'_, str> = if focus
-                            == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs)
-                            && (raw.contains('\n') || raw.contains('\r'))
+                        let text: std::borrow::Cow<'_, str> = if matches!(
+                            focus,
+                            Focus::SettingsField(
+                                settings::SettingsTextField::AgentExtraArgs
+                                    | settings::SettingsTextField::TerminalFontFeatures
+                            )
+                        ) && (raw.contains('\n') || raw.contains('\r'))
                         {
                             let flat = raw
                                 .split(['\r', '\n'])
@@ -256,8 +269,9 @@ impl TincApp {
                 self.save_config();
             }
             MenuCommand::DefaultShell(i) => {
-                if let Some(choice) = self.runtime_caches.probes.shells.get(i) {
-                    self.config.terminal_shell = Some(settings::format_shell_command(choice));
+                let choice = self.effective_shells().get(i).cloned();
+                if let Some(choice) = choice {
+                    self.config.terminal_shell = Some(settings::format_shell_command(&choice));
                     self.save_config();
                 }
             }
@@ -919,8 +933,9 @@ impl TincApp {
         let Some(rect) = self.settings.rect_of(settings::Hit::DefaultShellMenu) else {
             return;
         };
+        let shells = self.effective_shells();
         let entries =
-            settings::default_shell_menu_entries(&self.runtime_caches.probes.shells, self.config.terminal_shell.as_deref());
+            settings::default_shell_menu_entries(&shells, self.config.terminal_shell.as_deref());
         self.popup_menu_below_right(rect, &entries);
     }
 
@@ -1134,9 +1149,9 @@ impl TincApp {
             MenuCommand::NewTab,
             true,
         )];
-        if self.runtime_caches.probes.shells.len() > 1 {
-            let shell_items = self
-                .runtime_caches.probes.shells
+        let shells = self.effective_shells();
+        if shells.len() > 1 {
+            let shell_items = shells
                 .iter()
                 .enumerate()
                 .map(|(i, choice)| {

@@ -63,16 +63,21 @@ impl SettingKey {
             | K::RestoreSession
             | K::RestoreOutput
             | K::ConfirmClose
+            | K::TerminalApplicationPriority
             | K::CloseOnCleanExit
             | K::QuickTerminalAnimate
             | K::QuickTerminalHideOnBlur
             | K::InlineAgentEnabled
             | K::InlineAgentContinue
             | K::InlineAgentAttachErrorContext => SettingControl::Switch,
-            K::DefaultShell | K::StartFolder | K::InlineAgentExtraArgs => SettingControl::Command,
+            K::DefaultShell
+            | K::StartFolder
+            | K::InlineAgentExtraArgs
+            | K::TerminalFontFeatures => SettingControl::Command,
             K::Language
             | K::OptionAsMeta
             | K::QuickTerminalPosition
+            | K::TerminalTheme
             | K::BellMode
             | K::BellSound
             | K::AgentNotifySound => SettingControl::Choice,
@@ -81,7 +86,7 @@ impl SettingKey {
 
     /// 是否为始终绘制为单行文本输入框的命令类设置项（如附加 CLI 参数）。
     pub(crate) const fn is_text_field(self) -> bool {
-        matches!(self, Self::InlineAgentExtraArgs)
+        matches!(self, Self::InlineAgentExtraArgs | Self::TerminalFontFeatures)
     }
 
     /// 是否为字重步进项（Winc 中仅字重步进可点击数值直接编辑）。
@@ -135,6 +140,7 @@ impl SettingKey {
             K::RestoreSession => config.terminal_restore_session != Some(false),
             K::RestoreOutput => config.terminal_restore_output != Some(false),
             K::ConfirmClose => config.terminal_confirm_close != Some(false),
+            K::TerminalApplicationPriority => config.terminal_application_priority == Some(true),
             K::CloseOnCleanExit => prefs.close_on_clean_exit,
             K::QuickTerminalAnimate => prefs.quick_terminal_animate,
             K::QuickTerminalHideOnBlur => prefs.quick_terminal_hide_on_blur,
@@ -225,6 +231,21 @@ impl SettingKey {
                 tr("窗格内边距", "Pane Padding"),
                 None,
                 "padding margin inset pane 内边距 边距 留白",
+            ),
+            SettingKey::TerminalFontFeatures => (
+                Page::Appearance,
+                tr("终端字体特性", "Terminal Font Features"),
+                Some(tr(
+                    "留空时使用编辑器的 OpenType 特性（如 ss01, -calt, cv01=2）",
+                    "OpenType features for terminal text; empty inherits editor features (e.g. ss01, -calt, cv01=2)",
+                )),
+                "terminal font features opentype ligature ss01 calt cv01 终端 字体 特性 连字",
+            ),
+            SettingKey::TerminalTheme => (
+                Page::Appearance,
+                tr("终端程序主题", "Terminal Program Theme"),
+                None,
+                "terminal theme appearance dark light auto 终端 外观 配色 主题 浅色 深色 跟随",
             ),
             SettingKey::Scrollback => (
                 Page::Terminal,
@@ -332,6 +353,15 @@ impl SettingKey {
                 tr("关闭运行中终端前确认", "Confirm Before Closing Active Terminal"),
                 None,
                 "confirm close 关闭 确认",
+            ),
+            SettingKey::TerminalApplicationPriority => (
+                Page::Terminal,
+                tr("终端程序优先", "Terminal Program Priority"),
+                Some(tr(
+                    "快捷键优先交给终端程序，终端管理和复制、粘贴除外",
+                    "Send shortcuts to the terminal program, except terminal management, copy and paste",
+                )),
+                "terminal application priority shortcut passthrough 终端 应用 优先 快捷键 透传 程序",
             ),
             SettingKey::CloseOnCleanExit => (
                 Page::Terminal,

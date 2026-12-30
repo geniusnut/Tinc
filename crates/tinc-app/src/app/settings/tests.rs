@@ -92,12 +92,15 @@ fn setting_control_classification_matches_rendering_families() {
     assert_eq!(SettingKey::Prompt.control(), SettingControl::Switch);
     assert_eq!(SettingKey::DefaultShell.control(), SettingControl::Command);
     assert_eq!(SettingKey::InlineAgentExtraArgs.control(), SettingControl::Command);
+    assert_eq!(SettingKey::TerminalFontFeatures.control(), SettingControl::Command);
+    assert_eq!(SettingKey::TerminalTheme.control(), SettingControl::Choice);
+    assert_eq!(SettingKey::TerminalApplicationPriority.control(), SettingControl::Switch);
     assert_eq!(SettingKey::Language.control(), SettingControl::Choice);
 
     for &key in ALL_SETTINGS {
         assert_eq!(
             key.is_text_field(),
-            key == SettingKey::InlineAgentExtraArgs,
+            matches!(key, SettingKey::InlineAgentExtraArgs | SettingKey::TerminalFontFeatures),
             "unexpected text-field classification for {key:?}"
         );
         if key.is_text_field() {
@@ -860,6 +863,10 @@ fn settings_cursor_icon_keeps_default_on_controls_and_text_on_inputs() {
         CursorIcon::Text
     );
     assert_eq!(
+        settings_cursor_icon(Some(super::Hit::TerminalFontFeaturesInput)),
+        CursorIcon::Text
+    );
+    assert_eq!(
         settings_cursor_icon(Some(super::Hit::Close)),
         CursorIcon::Default
     );
@@ -1280,4 +1287,95 @@ Options:
         parse_custom_agent_help_flags(rpi_help),
         ("-p".to_owned(), "--continue".to_owned())
     );
+}
+
+#[test]
+fn terminal_theme_application_priority_and_font_features_settings_roundtrip() {
+    use super::{
+        apply_hit, apply_setting_choice, is_changed, setting_choice_label, Hit, HitEffect,
+        SettingsTextField,
+    };
+    let mut ui = SettingsUi::default();
+    ui.open = true;
+    let mut cfg = winc_config::Config::default();
+    let mut prefs = TincPrefs::default();
+    let themes = crate::theme::Themes::built_in();
+
+    assert_eq!(
+        apply_setting_choice(SettingKey::TerminalTheme, 2, &mut cfg, &mut prefs),
+        HitEffect::ConfigChanged
+    );
+    assert_eq!(cfg.terminal_theme, Some(winc_config::ThemeChoice::Dark));
+    assert!(is_changed(&cfg, &prefs, SettingKey::TerminalTheme));
+    assert_eq!(
+        setting_choice_label(
+            SettingKey::TerminalTheme,
+            &cfg,
+            &prefs
+        ),
+        "深色"
+    );
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::Reset(SettingKey::TerminalTheme),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::ConfigChanged
+    );
+    assert_eq!(cfg.terminal_theme, None);
+    assert!(!is_changed(&cfg, &prefs, SettingKey::TerminalTheme));
+
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::TerminalApplicationPriority,
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::ConfigChanged
+    );
+    assert_eq!(cfg.terminal_application_priority, Some(true));
+    assert!(SettingKey::TerminalApplicationPriority.switch_on(&cfg, &prefs));
+    assert!(Hit::TerminalApplicationPriority.is_switch());
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::Reset(SettingKey::TerminalApplicationPriority),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::ConfigChanged
+    );
+    assert_eq!(cfg.terminal_application_priority, None);
+    assert!(!SettingKey::TerminalApplicationPriority.switch_on(&cfg, &prefs));
+
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::TerminalFontFeaturesInput,
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::FocusField(SettingsTextField::TerminalFontFeatures)
+    );
+    cfg.terminal_font_features = Some("ss01, -calt".to_owned());
+    assert!(is_changed(&cfg, &prefs, SettingKey::TerminalFontFeatures));
+    assert_eq!(
+        apply_hit(
+            &mut ui,
+            Hit::Reset(SettingKey::TerminalFontFeatures),
+            &mut cfg,
+            &mut prefs,
+            &themes,
+        ),
+        HitEffect::ConfigChanged
+    );
+    assert_eq!(cfg.terminal_font_features, None);
+    assert!(ui.terminal_font_features.text().is_empty());
 }

@@ -268,6 +268,31 @@ fn shell_choice_from_path(path: &str) -> Option<ShellChoice> {
     })
 }
 
+/// 合并探测到的本机 Shell 与配置的 `terminal.shells` 自定义项：同名时自定义覆盖，自定义项按名称排列。
+pub(crate) fn merge_custom_shells(
+    detected: &[ShellChoice],
+    custom: &std::collections::BTreeMap<String, String>,
+) -> Vec<ShellChoice> {
+    let parsed: Vec<ShellChoice> = custom
+        .iter()
+        .filter_map(|(name, command)| {
+            let (program, args) = command_words(command)?;
+            Some(ShellChoice {
+                name: name.clone(),
+                program,
+                args,
+            })
+        })
+        .collect();
+    let mut out: Vec<ShellChoice> = detected
+        .iter()
+        .filter(|shell| parsed.iter().all(|custom| custom.name != shell.name))
+        .cloned()
+        .collect();
+    out.extend(parsed);
+    out
+}
+
 /// 启动阶段使用的最小本地 Shell 列表：仅读取 `$SHELL` 环境变量，避免首帧前同步扫描 `/etc/shells` 与多处候选路径。
 pub(crate) fn minimal_local_shells() -> Vec<ShellChoice> {
     std::env::var("SHELL")
@@ -320,4 +345,44 @@ pub(crate) fn detect_local_shells() -> Vec<ShellChoice> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::{ShellChoice, merge_custom_shells};
+
+    #[test]
+    fn custom_shells_override_detected_and_are_sorted() {
+        let detected = vec![
+            ShellChoice {
+                name: "zsh".to_owned(),
+                program: "/bin/zsh".to_owned(),
+                args: Vec::new(),
+            },
+            ShellChoice {
+                name: "bash".to_owned(),
+                program: "/bin/bash".to_owned(),
+                args: Vec::new(),
+            },
+        ];
+        let custom = std::collections::BTreeMap::from([
+            ("zsh".to_owned(), "/opt/zsh --login".to_owned()),
+            ("fish".to_owned(), "/usr/bin/fish -i".to_owned()),
+        ]);
+        let merged = merge_custom_shells(&detected, &custom);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].name, "bash");
+        assert_eq!(merged[1].name, "fish");
+        assert_eq!(merged[1].program, "/usr/bin/fish");
+        assert_eq!(merged[1].args, vec!["-i"]);
+        assert_eq!(merged[2].name, "zsh");
+        assert_eq!(merged[2].program, "/opt/zsh");
+        assert_eq!(merged[2].args, vec!["--login"]);
+
+        // 解析不出可执行程序的同名配置不遮蔽已检测到的 shell。
+        let broken = std::collections::BTreeMap::from([("bash".to_owned(), "\"\"".to_owned())]);
+        let merged = merge_custom_shells(&detected, &broken);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[1].name, "bash");
+    }
 }

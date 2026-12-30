@@ -12,6 +12,7 @@ pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
         Some(
             settings::Hit::Search
             | settings::Hit::AgentExtraArgsInput
+            | settings::Hit::TerminalFontFeaturesInput
             | settings::Hit::CustomAgentRenameInput
             | settings::Hit::StepperValueInput(_),
         ) => CursorIcon::Text,

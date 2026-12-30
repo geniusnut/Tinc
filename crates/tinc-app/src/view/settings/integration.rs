@@ -397,10 +397,21 @@ pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: 
         None => std::borrow::Cow::Borrowed(t!("settings-terminal-shell-default")),
         Some(raw) => {
             let matched = command_words(raw).and_then(|(prog, args)| {
-                app.runtime_caches.probes.shells
+                app.runtime_caches
+                    .probes
+                    .shells
                     .iter()
                     .find(|s| s.program == prog && s.args == args)
                     .map(|s| s.name.clone())
+                    .or_else(|| {
+                        app.config.terminal_shells.iter().find_map(|(name, command)| {
+                            let trimmed = command.trim();
+                            (trimmed == raw
+                                || command_words(trimmed)
+                                    .is_some_and(|(p, a)| p == prog && a == args))
+                                .then(|| name.clone())
+                        })
+                    })
             });
             match matched {
                 Some(name) => std::borrow::Cow::Owned(name),
